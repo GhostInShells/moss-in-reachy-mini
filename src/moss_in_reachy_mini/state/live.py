@@ -32,7 +32,7 @@ class LiveState(MiniStateHook):
         super().__init__()
         self.mini = mini
         self.douyin_live = douyin_live
-        self.logger = logger or logging.getLogger("WakenState")
+        self.logger = logger or logging.getLogger("LiveState")
         self.eventbus = eventbus
         self.todolist = todolist
 
