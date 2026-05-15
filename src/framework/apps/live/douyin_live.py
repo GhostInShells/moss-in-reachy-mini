@@ -718,29 +718,10 @@ class DouyinLive(DouyinLiveWebFetcher):
             pass
         else:
             group_by_user = defaultdict(list)
-            small_gift_events = []
             for event in recent_unprocessed_events:
                 event.mark_processed("live")
                 self.event_buffer.mark_processed(event.event_id)
                 group_by_user[(event.user_id, event.user_name)].append(event)
-                if event.event_type == DouyinLiveEventType.small_gift:
-                    small_gift_events.append(event)
-
-            # 小礼物事件发送给MainAgent，通过gift_prompt生成感谢回复
-            if small_gift_events:
-                message_content = [Text(text=self.config.gift_prompt)]
-                for event in small_gift_events:
-                    message_content.append(Text(text=event.to_natural()))
-                await self.eventbus.put(ProgramInputAgentEvent(
-                    message=Message.new(
-                        role="user",
-                        name="__douyin_live_small_gift__"
-                    ).with_content(*message_content),
-                    priority=0,
-                    overdue=0,
-                    agent_id="main",
-                    resume_last_interrupted=True,
-                ).to_agent_event())
 
             # 异步保存到本地文件
             for (user_id, user_name), events in group_by_user.items():
