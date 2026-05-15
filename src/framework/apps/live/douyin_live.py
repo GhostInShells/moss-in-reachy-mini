@@ -388,19 +388,22 @@ class DouyinLive(DouyinLiveWebFetcher):
             event_type = DouyinLiveEventType.super_gift
 
         # 创建合并事件
+        # 小礼物使用P2优先级，放入event_buffer与chat一起批量处理
+        # 中大礼物使用P0优先级，放入realtime_queue立即处理
+        event_priority = Priority.P2 if event_type == DouyinLiveEventType.small_gift else Priority.P0
         event = DouyinLiveEvent(
             user_id=user_id,
             user_name=user_name,
             event_type=event_type,
             content=f"{gift_name}（钻石={gift_cnt}）",
-            priority=Priority.P0
+            priority=event_priority
         )
 
         # 添加到事件缓冲区
         self.event_buffer.add(event)
         self.stats["total_events"] += 1
 
-        # 放入实时处理队列
+        # 中大礼物放入实时处理队列立即响应，小礼物留在buffer中批量处理
         if event_type != DouyinLiveEventType.small_gift:
             self.realtime_queue.put_nowait(event)
 
@@ -715,10 +718,29 @@ class DouyinLive(DouyinLiveWebFetcher):
             pass
         else:
             group_by_user = defaultdict(list)
+            small_gift_events = []
             for event in recent_unprocessed_events:
-                event.mark_processed("live")  # 或者用一个新的方法 mark_analyzed
+                event.mark_processed("live")
                 self.event_buffer.mark_processed(event.event_id)
                 group_by_user[(event.user_id, event.user_name)].append(event)
+                if event.event_type == DouyinLiveEventType.small_gift:
+                    small_gift_events.append(event)
+
+            # 小礼物事件发送给MainAgent，通过gift_prompt生成感谢回复
+            if small_gift_events:
+                message_content = [Text(text=self.config.gift_prompt)]
+                for event in small_gift_events:
+                    message_content.append(Text(text=event.to_natural()))
+                await self.eventbus.put(ProgramInputAgentEvent(
+                    message=Message.new(
+                        role="user",
+                        name="__douyin_live_small_gift__"
+                    ).with_content(*message_content),
+                    priority=0,
+                    overdue=0,
+                    agent_id="main",
+                    resume_last_interrupted=True,
+                ).to_agent_event())
 
             # 异步保存到本地文件
             for (user_id, user_name), events in group_by_user.items():
