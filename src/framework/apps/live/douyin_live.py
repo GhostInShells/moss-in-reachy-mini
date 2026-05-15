@@ -403,7 +403,7 @@ class DouyinLive(DouyinLiveWebFetcher):
         self.event_buffer.add(event)
         self.stats["total_events"] += 1
 
-        # 中大礼物放入实时处理队列立即响应，小礼物留在buffer中批量处理
+        # 放入实时处理队列
         if event_type != DouyinLiveEventType.small_gift:
             self.realtime_queue.put_nowait(event)
 
@@ -719,7 +719,7 @@ class DouyinLive(DouyinLiveWebFetcher):
         else:
             group_by_user = defaultdict(list)
             for event in recent_unprocessed_events:
-                event.mark_processed("live")
+                event.mark_processed("live")  # 或者用一个新的方法 mark_analyzed
                 self.event_buffer.mark_processed(event.event_id)
                 group_by_user[(event.user_id, event.user_name)].append(event)
 
