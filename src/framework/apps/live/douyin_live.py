@@ -9,11 +9,13 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple, Dict, Set
 
-from ghoshell_common.contracts import YamlConfig, Storage, WorkspaceConfigs, FileStorage, LoggerItf
-from ghoshell_moss.contracts.workspace import Workspace
+from ghoshell_common.contracts import YamlConfig, WorkspaceConfigs, FileStorage, LoggerItf
+from ghoshell_moss.contracts.workspace import Workspace, Storage
 from ghoshell_common.helpers import uuid
 from ghoshell_container import INSTANCE, Provider, IoCContainer
-from ghoshell_moss import Message, Text, PyChannel
+from ghoshell_moss import Message, Text, PyChannel, ChannelRuntime, Channel
+from ghoshell_moss.core.concepts.channel import ChannelName
+from ghoshell_moss.core.py_channel import BaseStateChannel, PyChannelBuilder
 from pydantic import Field, BaseModel
 
 from framework.abcd.agent_event import ProgramInputAgentEvent
@@ -888,6 +890,31 @@ class DouyinLive(DouyinLiveWebFetcher):
         chan.build.close(self.stop)
 
         return chan
+
+
+class DouyinLiveChannel(Channel):
+    def __init__(self):
+        self._id = uuid()
+
+    def name(self) -> ChannelName:
+        return "douyin_live"
+
+    def id(self) -> str:
+        return self._id
+
+    def description(self) -> str:
+        return "抖音直播间内可操作的command和上下文获取通道"
+
+    def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
+        chan = PyChannel(name="douyin_live", description="抖音直播间内可操作的command和上下文获取通道", blocking=True)
+
+        # 上下文消息
+        chan.build.context_messages(self.context_messages)
+
+        # 生命周期
+        chan.build.startup(self.start)
+        chan.build.close(self.stop)
+        return chan.bootstrap(container)
 
 
 class DouyinLiveProvider(Provider[DouyinLive]):

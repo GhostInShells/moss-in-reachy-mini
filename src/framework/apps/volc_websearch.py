@@ -1,31 +1,19 @@
-import asyncio
 import json
 from typing import Optional
 
 import aiohttp
-from ghoshell_common.helpers import uuid
-from ghoshell_container import IoCContainer, Provider, INSTANCE
-from ghoshell_moss import Channel, ChannelRuntime, PyChannel, Message, Text, StatefulChannel
+from ghoshell_moss import ChannelRuntime, Message, Text
 from ghoshell_moss.core.concepts.command import CommandTaskResult
+from ghoshell_moss.core.py_channel import BaseStateChannel, PyChannelBuilder
 
 
-class VolcWebsearchChannel(StatefulChannel):
-    def __init__(self, name: str, description: str, api_key: str):
-        self._name = name
-        self._description = description
+class VolcWebsearchChannel(BaseStateChannel):
+    def __init__(self, name: str, description: str, api_key: str) -> None:
         self._api_key = api_key
-        self._id = uuid()
 
-        self._runtime: Optional[ChannelRuntime] = None
-
-    def name(self) -> str:
-        return self._name
-
-    def id(self) -> str:
-        return self._id
-
-    def description(self) -> str:
-        return self._description
+        state = PyChannelBuilder(name=name, description=description, blocking=False)
+        state.command()(self.websearch)
+        super().__init__(state)
 
     async def websearch(self, query: str) -> CommandTaskResult:
         """
@@ -92,12 +80,3 @@ class VolcWebsearchChannel(StatefulChannel):
             except Exception as e:
                 raise Exception(f"请求异常: {str(e)}")
 
-    def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
-        if self._runtime is not None and self._runtime.is_running():
-            return self._runtime
-
-        chan = PyChannel(name=self.name(), description=self.description(), blocking=False)
-        chan.build.command()(self.websearch)
-
-        self._runtime = chan.bootstrap(container=container)
-        return self._runtime
