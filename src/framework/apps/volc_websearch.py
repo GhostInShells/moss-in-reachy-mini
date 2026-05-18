@@ -5,11 +5,11 @@ from typing import Optional
 import aiohttp
 from ghoshell_common.helpers import uuid
 from ghoshell_container import IoCContainer, Provider, INSTANCE
-from ghoshell_moss import Channel, ChannelRuntime, PyChannel, Message, Text
+from ghoshell_moss import Channel, ChannelRuntime, PyChannel, Message, Text, StatefulChannel
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
 
-class VolcWebsearchChannel(Channel):
+class VolcWebsearchChannel(StatefulChannel):
     def __init__(self, name: str, description: str, api_key: str):
         self._name = name
         self._description = description
