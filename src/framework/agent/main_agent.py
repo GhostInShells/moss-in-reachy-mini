@@ -509,7 +509,7 @@ class BaseMainAgent(Agent, ABC):
         self._auto_shutdown = auto_shutdown
         await self.set_state(AgentStateName.IDLE)
 
-        await self.shell.start()
+        # await self.shell.start()
 
         self._main_loop_task = asyncio.create_task(self._main_loop())
         self._add_event_task = asyncio.create_task(self._add_event_loop())
@@ -536,7 +536,7 @@ class BaseMainAgent(Agent, ABC):
             except asyncio.CancelledError:
                 pass
 
-        await self.shell.close()
+        # await self.shell.close()
 
         await self._inform_system("Agent is shutting down")
 

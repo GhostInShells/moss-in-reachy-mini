@@ -1,24 +1,22 @@
 import asyncio
-import json
 import logging
 import os
 import random
 import time
-from typing import List, Optional, AsyncIterator, AsyncIterable, Dict
+from typing import List, Optional, AsyncIterator, AsyncIterable
 
-import openai
 from anthropic.types.beta import BetaThinkingConfigDisabledParam
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss import Message, MOSShell, Text, MessageMeta, Addition
 from ghoshell_moss.ghosts.atom._adapter import messages_to_parts
 from pydantic import Field
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 
 from framework.abcd.agent import Response, ModelConf
 from framework.abcd.agent_event import AgentEventModel, ReactAgentEvent
 from framework.abcd.agent_hub import EventBus
-
-from pydantic_ai import Agent, ModelRequest
-from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 
 
 class AgentEventAddition(Addition):
@@ -86,11 +84,11 @@ class MOSShellResponse(Response):
         return self._logger
 
     # 核心修正：将异步生成器改为实例属性/方法，确保返回AsyncIterable
-    def stream_messages(self) -> AsyncIterable[Message]:
+    def stream_messages(self) -> AsyncIterable[str|Message]:
         """返回异步可迭代对象，用于遍历消息流（类型正确版）"""
 
         # 内部封装异步生成器协程
-        async def _generator() -> AsyncIterator[Message]:
+        async def _generator() -> AsyncIterator[str|Message]:
             if not self.model:
                 self.logger.error("Model configuration is missing for stream generation")
                 return
@@ -105,16 +103,7 @@ class MOSShellResponse(Response):
                         self.inputted()
                     )
                     parts = messages_to_parts(merged)
-                    request = ModelRequest(parts=parts)
-
-                    # 生成首包
-                    head_msg = Message(
-                        meta=MessageMeta(role="assistant")
-                    ).with_additions(
-                        self._event_addition,
-                    )
-                    self._buffered.append(head_msg)
-                    yield head_msg
+                    request = ModelRequest(parts=[UserPromptPart(content=parts)])
 
                     usage_addition = UsageAddition()
                     now = time.time()
@@ -133,8 +122,7 @@ class MOSShellResponse(Response):
                         model=model,
                     )
                     async with agent.run_stream(
-                            message_history=[request],
-                            # deps=self._container,
+                        message_history=[request],
                     ) as stream:
                         async for chunk in stream.stream_text(delta=True):
                             if first:
@@ -149,15 +137,7 @@ class MOSShellResponse(Response):
                             if not chunk:
                                 continue
                             # 生成间包
-                            delta_msg = Message(
-                                meta=MessageMeta(role="assistant")
-                            ).with_additions(
-                                self._event_addition,
-                            ).with_content(
-                                chunk
-                            )
-                            self._buffered.append(delta_msg)
-                            yield delta_msg
+                            yield chunk
                             interpreter.feed(chunk)
 
                         # 解释器完成
@@ -184,7 +164,7 @@ class MOSShellResponse(Response):
                         # 处理观察消息
                         if interpretation.observe:
                             await self.eventbus.put(ReactAgentEvent(
-                                messages=interpretation.execution_messages(),
+                                messages=interpretation.executed_messages(),
                                 priority=1,  # 高优事件
                                 agent_id=self.agent_id,
                             ))

@@ -65,7 +65,7 @@ class Response(ABC):
 class Broadcaster(ABC):
 
     @abstractmethod
-    async def broadcast(self, agent_id: str, message: Union[Message, None]) -> None:
+    async def broadcast(self, agent_id: str, message: Union[Message, str, None]) -> None:
         """
         接受事件, 要足够快!!
         :param agent_id: agent id

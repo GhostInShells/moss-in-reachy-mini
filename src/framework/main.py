@@ -1,38 +1,35 @@
 import asyncio
 import logging
 import os
-import pathlib
 
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.contracts.storage import MemoryStorage
 from ghoshell_container import Container
 from ghoshell_moss import MOSShell, Message, Text, new_ctml_shell
 from ghoshell_moss.bridges.zmq_channel.zmq_channel import ZMQChannelProxy
+from ghoshell_moss.core.blueprint.host import MossRuntime
 from ghoshell_moss.host import Host
-from framework.listener.chat.base import BaseChat
-from framework.listener.chat.console import ConsoleChat
-from framework.speech.example_speech import get_example_speech
+
 from framework.abcd.agent import AgentConfig, ModelConf
 from framework.abcd.agent_event import ProgramInputAgentEvent
 from framework.abcd.agent_hook import AgentHook
 from framework.abcd.agent_hub import EventBus, AgentHub
 from framework.abcd.session import Session
-from framework.agent.agent_fastapi import AgentFastAPI
 from framework.agent.agent_hook import BaseAgentHook
 from framework.agent.agent_hub import AgentHubImpl
-from framework.agent.broadcaster import ChatBroadcasterProvider, LogBroadcasterProvider
+from framework.agent.broadcaster import ChatBroadcasterProvider
+from framework.agent.decision_agent import DecisionAgent, DecisionSession, DecisionAgentHookProvider
 from framework.agent.eventbus import QueueEventBus
 from framework.agent.main_agent import MainAgent
 from framework.agent.utils import setup_chat
 from framework.apps.agent_task import AgentTaskChannelProvider, AgentTaskChannel
 from framework.apps.chinese_chess.channel import IS_ENABLE_CHINESE_CHESS, ChineseChessChannel
 from framework.apps.live.douyin_live import DouyinLiveProvider, DouyinLive
-from framework.agent.decision_agent import DecisionAgent, DecisionSession, DecisionAgentHookProvider
 from framework.apps.memory.storage_memory import StorageMemory
 from framework.apps.session.storage_session import StorageSession
 from framework.apps.utils import AgentConsoleChat
-from framework.apps.volc_websearch import VolcWebsearchChannel
-from framework.listener.chat.console_ptt import ConsolePTTChat
+from framework.listener.chat.base import BaseChat
+from framework.listener.chat.console import ConsoleChat
 from framework.rgb.ws2812 import WS2812Channel
 from moss_in_reachy_mini.audio.mic_hub import MicHubProvider
 from moss_in_reachy_mini.utils import load_instructions
@@ -78,7 +75,7 @@ class DriveSelfState(BaseAgentHook):
                 ))
 
 
-async def build_main_agent(parent: Container, agent_id: str) -> MainAgent:
+async def build_main_agent(parent: Container, agent_id: str, runtime: MossRuntime) -> MainAgent:
     container = Container(parent=parent, name="main_agent")
 
     # broadcaster
@@ -93,9 +90,6 @@ async def build_main_agent(parent: Container, agent_id: str) -> MainAgent:
     # douyin_live
     douyin_live = container.force_fetch(DouyinLive)
 
-    # websearch
-    websearch_chan = container.force_fetch(VolcWebsearchChannel)
-
     # agent task
     agent_task_chan = container.force_fetch(AgentTaskChannel)
 
@@ -107,16 +101,11 @@ async def build_main_agent(parent: Container, agent_id: str) -> MainAgent:
     )
 
     # shell
-    shell = new_ctml_shell(
-        parent_container=container,
-        # speech=get_example_speech(container),
-        experimental=False,
-    )
+    shell = runtime.shell
     shell.main_channel.import_channels(
         memory.as_channel(),
         session.as_channel(),
         douyin_live.as_channel(),
-        websearch_chan,
         agent_task_chan,
         xgo_chan
     )
@@ -192,9 +181,6 @@ async def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgen
     # douyin_live
     douyin_live = container.force_fetch(DouyinLive)
 
-    # websearch
-    websearch_chan = container.force_fetch(VolcWebsearchChannel)
-
     # agent task
     agent_task_chan = container.force_fetch(AgentTaskChannel)
 
@@ -216,7 +202,6 @@ async def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgen
         memory.as_channel(),
         decision_session.as_channel(),
         douyin_live.as_channel(),
-        websearch_chan,
         agent_task_chan,
         reflex_proxy,
     )
@@ -259,7 +244,7 @@ async def main() -> None:
     async with runtime:
         container = runtime.container
         container.set(LoggerItf, logging.getLogger())
-        logging.basicConfig(level=logging.INFO)
+        logging.basicConfig(level=logging.ERROR)
 
         # 公共的依赖
         container.set(StorageMemory, StorageMemory(MemoryStorage(dir_="memory")))
@@ -272,13 +257,6 @@ async def main() -> None:
         session = StorageSession(MemoryStorage(dir_="session"))
         container.set(StorageSession, session)
         container.set(Session, session)
-
-        # websearch
-        container.set(VolcWebsearchChannel, VolcWebsearchChannel(
-            name="websearch",
-            description="A channel for web search",
-            api_key=os.environ["VOLC_WEBSEARCH_API_KEY"],
-        ))
 
         # agent task
         container.register(AgentTaskChannelProvider(
@@ -295,7 +273,7 @@ async def main() -> None:
             ConsoleChat()
         )
 
-        main_agent = await build_main_agent(parent=container, agent_id=main_agent_id)
+        main_agent = await build_main_agent(parent=container, agent_id=main_agent_id, runtime=runtime)
         decision_agent = await build_decision_agent(parent=container, agent_id=decision_agent_id)
 
         agent_hub = AgentHubImpl(

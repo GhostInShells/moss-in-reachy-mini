@@ -34,14 +34,23 @@ class ChatBroadcaster(Broadcaster):
     def __init__(self, chat: BaseChat):
         self._chat = chat
 
-    async def broadcast(self, agent_id: str, message: Union[Message, None]) -> None:
-        for c in message.contents:
-            # 打断完成
-            if InterruptedContent.from_content(c):
+    async def broadcast(self, agent_id: str, message: Union[Message, str, None]) -> None:
+        if isinstance(message, str):
+            self._chat.update_ai_response(message)
+        else:
+            usage = UsageAddition.read(message)
+            if usage:
+                self._chat.update_ai_response(f"\n("
+                                              f"first_token_cost: {usage.first_token_cost:.2f}s, "
+                                              f"total_tokens: {usage.total_tokens},"
+                                              f"prompt_tokens: {usage.prompt_tokens},"
+                                              f"completion_tokens: {usage.completion_tokens}"
+                                              f")")
                 self._chat.finalize_ai_response()
-            if t := Text.from_content(content=c):
-                self._chat.update_ai_response(t.text)
-                self._chat.finalize_ai_response()
+            for c in message.contents:
+                # 打断完成
+                if InterruptedContent.from_content(c):
+                    self._chat.finalize_ai_response()
 
     def bootstrap(self) -> None:
         pass

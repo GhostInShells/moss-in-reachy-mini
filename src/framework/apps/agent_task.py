@@ -239,7 +239,7 @@ class AgentTaskChannel(Channel):
         )
         return [msg]
 
-    async def start_up(self):
+    async def startup(self):
         tasks = self._list_tasks()
 
         updated = []
@@ -293,7 +293,11 @@ class AgentTaskChannelProvider(Provider[AgentTaskChannel]):
         ws = con.force_fetch(Workspace)
         storage: FileStorage|Storage = ws.runtime().sub_storage("agent_tasks")
 
-        websearch_chan = con.force_fetch(VolcWebsearchChannel)
+        websearch_chan = VolcWebsearchChannel(
+            name="websearch",
+            description="A channel for web search",
+            api_key=os.environ["VOLC_WEBSEARCH_API_KEY"],
+        )
 
         async def websearch(ctx: RunContext, query: str) -> CommandTaskResult:
             """Get the latitude and longitude of a location.
