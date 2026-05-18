@@ -1,19 +1,24 @@
 import asyncio
 import json
 import logging
+import os
 import random
 import time
 from typing import List, Optional, AsyncIterator, AsyncIterable, Dict
 
 import openai
+from anthropic.types.beta import BetaThinkingConfigDisabledParam
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss import Message, MOSSShell, Text, MessageMeta, MessageStage, TextDelta, Addition
-from ghoshell_moss.message.adapters.openai_adapter import parse_messages_to_params
+from ghoshell_moss import Message, MOSShell, Text, MessageMeta, Addition
+from ghoshell_moss.ghosts.atom._adapter import messages_to_parts
 from pydantic import Field
 
 from framework.abcd.agent import Response, ModelConf
 from framework.abcd.agent_event import AgentEventModel, ReactAgentEvent
 from framework.abcd.agent_hub import EventBus
+
+from pydantic_ai import Agent, ModelRequest
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 
 
 class AgentEventAddition(Addition):
@@ -42,7 +47,7 @@ class UsageAddition(Addition):
 class MOSShellResponse(Response):
     def __init__(
             self,
-            shell: MOSSShell,
+            shell: MOSShell,
             agent_id: str,
             *,
             event: AgentEventModel,
@@ -91,7 +96,6 @@ class MOSShellResponse(Response):
                 return
 
             try:
-                api_key, base_url, params = self.model.generate_openapi_params()
                 async with self.shell.interpreter_in_ctx() as interpreter:
                     reasoning = False
 
@@ -100,99 +104,68 @@ class MOSShellResponse(Response):
                         self.prompts,
                         self.inputted()
                     )
-
-                    messages = parse_messages_to_params(merged)
-
-                    # 设置流式参数
-                    params.update({
-                        "messages": messages,
-                        "stream": True,
-                        "stream_options": {"include_usage": True}
-                    })
+                    parts = messages_to_parts(merged)
+                    request = ModelRequest(parts=parts)
 
                     # 生成首包
                     head_msg = Message(
-                        meta=MessageMeta(stage=MessageStage.RESPONSE.value, role="assistant")
+                        meta=MessageMeta(role="assistant")
                     ).with_additions(
                         self._event_addition,
-                    ).as_head()
+                    )
                     self._buffered.append(head_msg)
                     yield head_msg
-
-                    # 存储当前模型上下文至md
-                    md_lines = []
-                    for message in messages:
-                        for content in message.get("content", []):
-                            if content["type"] == "text":
-                                md_lines.append(content["text"])
-                            if content["type"] == "image_url":
-                                md_lines.append(content["image_url"]["url"])
-
-                    with open(f"{self.agent_id}_prompt.md", "w", encoding="utf-8") as f:
-                        f.writelines(md_lines)
-
-                    # json.dump(params, open(f"{self.agent_id}_params.json", "w"), ensure_ascii=False, indent=2)
 
                     usage_addition = UsageAddition()
                     now = time.time()
                     first = True
-                    async with openai.AsyncClient(
-                        api_key=api_key,
-                        base_url=base_url,
-                    ) as client:
-                        response_stream = await client.chat.completions.create(**params)
-                        async for chunk in response_stream:
+
+                    model_name = os.environ.get("ANTHROPIC_MODEL")
+                    if not model_name:
+                        raise RuntimeError(f"depending on env ANTHROPIC_MODEL")
+                    model = AnthropicModel(
+                        model_name=model_name,
+                        settings=AnthropicModelSettings(
+                            anthropic_thinking=BetaThinkingConfigDisabledParam(type="disabled"),
+                        ),
+                    )
+                    agent = Agent(
+                        model=model,
+                    )
+                    async with agent.run_stream(
+                            message_history=[request],
+                            # deps=self._container,
+                    ) as stream:
+                        async for chunk in stream.stream_text(delta=True):
                             if first:
                                 first = False
                                 usage_addition.first_token_cost = time.time() - now
-                            # 通常是尾包
-                            if chunk.usage:
-                                usage_addition.total_tokens = chunk.usage.total_tokens
-                                usage_addition.completion_tokens = chunk.usage.completion_tokens
-                                usage_addition.prompt_tokens = chunk.usage.prompt_tokens
                             # 检查中断信号
                             if self._interrupted.is_set():
                                 self.logger.info("Message stream interrupted by user")
                                 break
 
-                            # 大模型内容输出
-                            if chunk.choices:
-                                delta = chunk.choices[0].delta
-                                self.logger.debug(f"Received delta: {delta}")
-
-                                # 处理推理内容
-                                if "reasoning_content" in delta:
-                                    if not reasoning:
-                                        reasoning = True
-                                    reasoning_msg = Message(
-                                        meta=MessageMeta(stage=MessageStage.REASONING.value, role="assistant")
-                                    ).with_additions(
-                                        self._event_addition,
-                                    ).as_delta(TextDelta(content=delta.reasoning_content))
-                                    self._buffered.append(reasoning_msg)
-                                    yield reasoning_msg
-                                    continue
-
-                                # 处理普通内容
-                                content = delta.content
-                                if not content:
-                                    continue
-                                # 生成间包
-                                delta_msg = Message(
-                                    meta=MessageMeta(stage=MessageStage.RESPONSE.value, role="assistant")
-                                ).with_additions(
-                                    self._event_addition,
-                                ).as_delta(TextDelta(content=content))
-                                self._buffered.append(delta_msg)
-                                yield delta_msg
-                                interpreter.feed(content)
+                            # 处理普通内容
+                            if not chunk:
+                                continue
+                            # 生成间包
+                            delta_msg = Message(
+                                meta=MessageMeta(role="assistant")
+                            ).with_additions(
+                                self._event_addition,
+                            ).with_content(
+                                chunk
+                            )
+                            self._buffered.append(delta_msg)
+                            yield delta_msg
+                            interpreter.feed(chunk)
 
                         # 解释器完成
                         interpreter.commit()
                         interpretation = await interpreter.wait_stopped()
                         # 处理尾包
                         completed_msg = Message(
-                            meta=MessageMeta(stage=MessageStage.RESPONSE.value, role="assistant")
+                            meta=MessageMeta(role="assistant")
                         ).with_content(
                             Text(text="".join(interpretation.feed_inputs)),
                         ).with_additions(
@@ -253,9 +226,7 @@ class MOSShellResponse(Response):
             self._interrupted.set()
             self.interrupted = True
             await self.shell.clear()  # 清空shell
-            interrupt_msg = Message.new(
-                role="system"
-            ).with_additions(
+            interrupt_msg = Message.new().with_additions(
                 AgentEventAddition(event_id=self.event.event_id, event_type=self.event.event_type, agent_id=self.agent_id),
             ).with_content(
                 Text(text="[Interrupt]")
@@ -269,7 +240,7 @@ class MOSShellResponse(Response):
 class CTMLResponse(Response):
     def __init__(
             self,
-            shell: MOSSShell,
+            shell: MOSShell,
             agent_id: str,
             *,
             ctml: str,
@@ -318,7 +289,7 @@ class CTMLResponse(Response):
                     interpretation = await interpreter.wait_stopped()
                     # 处理尾包
                     completed_msg = Message(
-                        meta=MessageMeta(stage=MessageStage.RESPONSE.value, role="assistant")
+                        meta=MessageMeta(role="assistant")
                     ).with_content(
                         Text(text=interpreter.executed_tokens()),
                     ).with_additions(
@@ -394,7 +365,7 @@ class CTMLResponse(Response):
 class QuickResponse(CTMLResponse):
     def __init__(
             self,
-            shell: MOSSShell,
+            shell: MOSShell,
             agent_id: str,
             ctml_candidates: List[str],
             *,

@@ -8,7 +8,7 @@ from typing_extensions import Self
 
 from ghoshell_common.contracts.logger import LoggerItf
 from ghoshell_container import Container, IoCContainer
-from ghoshell_moss import Message, Text, MOSSShell
+from ghoshell_moss import Message, Text, MOSShell
 
 from framework.abcd.agent import (
     Agent, Identifier, Broadcaster, AgentStateName, AgentConfig, Response
@@ -32,7 +32,7 @@ class BaseMainAgent(Agent, ABC):
             self,
             container: IoCContainer,
             config: AgentConfig,
-            shell: MOSSShell,
+            shell: MOSShell,
             session: Session,
             state_hook: AgentStateHook=None,
             ctml_candidates: List[str] = None,
@@ -96,7 +96,7 @@ class BaseMainAgent(Agent, ABC):
         """
         语法糖, 用来快速定义 prompt 对象.
         """
-        system_prompt = Message.new(role="system")
+        system_prompt = Message.new(tag="system")
         if self.config.instructions:
             system_prompt.with_content(
                 # instructions
@@ -118,13 +118,13 @@ class BaseMainAgent(Agent, ABC):
         pass
 
     async def _inform_error(self, reason: str) -> None:
-        error = Message.new(role="system").with_content(
+        error = Message.new(tag="system").with_content(
             Text(text=f"Error Occurred: {reason}"),
         )
         await self._broadcaster.broadcast(self._id, error)
 
     async def _inform_system(self, reason: str) -> None:
-        message = Message.new(role="system").with_content(
+        message = Message.new(tag="system").with_content(
             Text(text=f"System Notification: {reason}"),
         )
         await self._broadcaster.broadcast(self._id, message)
@@ -218,7 +218,7 @@ class BaseMainAgent(Agent, ABC):
             )
 
         if vision := VisionAgentEvent.from_agent_event(event):
-            inputs = [Message.new(role="system").with_content(
+            inputs = [Message.new(tag="system").with_content(
                 Text(text=vision.content),
                 *vision.images,
             )]
@@ -313,7 +313,7 @@ class BaseMainAgent(Agent, ABC):
         #     if ctml_results:
         #         await self.eventbus().put(ReactAgentEvent(
         #             event_id=response.response_id,  # 保持同一个会话
-        #             messages=[Message.new(role="assistant").with_content(*ctml_results)]
+        #             messages=[Message.new(tag="assistant").with_content(*ctml_results)]
         #         ))
 
         # if len(outputs) > 0 and outputs[-1].is_completed():
@@ -343,7 +343,7 @@ class BaseMainAgent(Agent, ABC):
         #     if reactable_results:
         #         await self.eventbus().put(ReactAgentEvent(
         #             event_id=response.response_id,  # 保持同一个会话
-        #             messages=[Message.new(role="assistant").with_content(*reactable_results)]
+        #             messages=[Message.new(tag="assistant").with_content(*reactable_results)]
         #         ))
 
     async def _clear_running_response(self, response_id: str) -> None:
@@ -494,7 +494,7 @@ class BaseMainAgent(Agent, ABC):
             self._logger.info("interrupt response set")
 
         # 广播打断完成消息
-        await self._broadcaster.broadcast(self._id, Message.new(role="system").with_content(InterruptedContent()))
+        await self._broadcaster.broadcast(self._id, Message.new(tag="system").with_content(InterruptedContent()))
 
     def _validate_state(self):
         if not AgentStateName.is_available(self._state):
@@ -558,6 +558,6 @@ class MainAgent(BaseMainAgent):
 
     @classmethod
     def new(cls, container: Container, config: AgentConfig) -> Self:
-        shell = container.force_fetch(MOSSShell)
+        shell = container.force_fetch(MOSShell)
         session = container.force_fetch(Session)
         return cls(container=container, config=config, shell=shell, session=session)

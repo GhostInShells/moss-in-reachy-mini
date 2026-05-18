@@ -6,13 +6,11 @@ import pathlib
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.contracts.storage import MemoryStorage
 from ghoshell_container import Container
-from ghoshell_moss import MOSSShell, Message, Text
-from ghoshell_moss import new_ctml_shell
-from ghoshell_moss.transports.zmq_channel import ZMQChannelProxy
-from ghoshell_moss_contrib.agent import ConsoleChat
-from ghoshell_moss_contrib.agent.chat.base import BaseChat
-from ghoshell_moss_contrib.example_ws import workspace_container
-
+from ghoshell_moss import MOSShell, Message, Text, new_ctml_shell
+from ghoshell_moss.bridges.zmq_channel.zmq_channel import ZMQChannelProxy
+from ghoshell_moss.host import Host
+from framework.listener.chat.base import BaseChat
+from framework.listener.chat.console import ConsoleChat
 from framework.speech.example_speech import get_example_speech
 from framework.abcd.agent import AgentConfig, ModelConf
 from framework.abcd.agent_event import ProgramInputAgentEvent
@@ -67,7 +65,7 @@ class DriveSelfState(BaseAgentHook):
 
     async def _run_idle_move(self):
         if self._idle_move_duration > 5:
-            message = Message.new(role="user", name="__drive_self__")
+            message = Message.new(name="__drive_self__")
             message.with_content(
                 Text(text=self.douyin.config.idle_think_prompt)
             )
@@ -110,7 +108,7 @@ async def build_main_agent(parent: Container, agent_id: str) -> MainAgent:
 
     # shell
     shell = new_ctml_shell(
-        container=container,
+        parent_container=container,
         # speech=get_example_speech(container),
         experimental=False,
     )
@@ -142,7 +140,7 @@ async def build_main_agent(parent: Container, agent_id: str) -> MainAgent:
         rgb_chan = WS2812Channel(name="rgb", description="基于ws2812b的rgb")
         shell.main_channel.import_channels(rgb_chan)
 
-    container.set(MOSSShell, shell)
+    container.set(MOSShell, shell)
 
     instructions = load_instructions(
         container,
@@ -211,7 +209,7 @@ async def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgen
     # shell
     shell = new_ctml_shell(
         name="decision_shell",
-        container=container,
+        parent_container=container,
         experimental=False,
     )
     shell.main_channel.import_channels(
@@ -222,7 +220,7 @@ async def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgen
         agent_task_chan,
         reflex_proxy,
     )
-    container.set(MOSSShell, shell)
+    container.set(MOSShell, shell)
     instructions = load_instructions(
         container,
         files=["decision_agent/instructions.md", "decision_agent/give_cues_ctml_guideline.md"],
@@ -255,8 +253,11 @@ async def main() -> None:
     main_agent_id = "main"
     decision_agent_id = "decision"
 
-    ws_dir = pathlib.Path(__file__).parent.parent.joinpath("moss_in_reachy_mini/.workspace")
-    with workspace_container(ws_dir) as container:
+    host = Host()
+    runtime = host.run(run_shell=True, with_primitives=True)
+
+    async with runtime:
+        container = runtime.container
         container.set(LoggerItf, logging.getLogger())
         logging.basicConfig(level=logging.INFO)
 
@@ -290,8 +291,8 @@ async def main() -> None:
         # 控制台语音交互
         container.set(
             BaseChat,
-            ConsolePTTChat(eventbus=eventbus, container=container)
-            # ConsoleChat()
+            # ConsolePTTChat(eventbus=eventbus, container=container),
+            ConsoleChat()
         )
 
         main_agent = await build_main_agent(parent=container, agent_id=main_agent_id)

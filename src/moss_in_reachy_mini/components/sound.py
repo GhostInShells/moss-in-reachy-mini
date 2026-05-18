@@ -159,7 +159,7 @@ class Sound:
         return f"音量已调小到{pct}%"
 
     async def context_messages(self) -> List[Message]:
-        msg = Message.new(role="user", name="__sound__")
+        msg = Message.new(name="__sound__")
         pct = int(self._mixer.volume() * 100)
         status = await asyncio.to_thread(self._player.status)
         msg.with_content(

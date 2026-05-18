@@ -60,7 +60,7 @@ class StorageMemory:
             personality_contents.append(Text(text=f"behavior_preference: {behavior_preference}"))
         if mood_base:
             personality_contents.append(Text(text=f"mood_base: {mood_base}"))
-        msgs.append(Message.new(role="system", name="__personality__").with_content(
+        msgs.append(Message.new(tag="system", name="__personality__").with_content(
             *personality_contents
         ))
 
@@ -74,11 +74,11 @@ class StorageMemory:
             memory_contents.append(Text(text=f"summary_memory: {summary_memory}"))
         if consciousness_memory:
             memory_contents.append(Text(text=f"consciousness_memory: {consciousness_memory}"))
-        msgs.append(Message.new(role="system", name="__memory__").with_content(
+        msgs.append(Message.new(tag="system", name="__memory__").with_content(
             *memory_contents
         ))
 
-        msgs.append(Message.new(role="system", name="__memory_settings__").with_content(
+        msgs.append(Message.new(tag="system", name="__memory_settings__").with_content(
             Text(text=f"Config: {self._meta_config.model_dump_json()}"),
         ))
         return msgs

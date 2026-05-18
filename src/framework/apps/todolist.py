@@ -231,7 +231,7 @@ class TodoList:
             self._save(todos)
 
             await self.eventbus.put(ProgramInputAgentEvent(
-                message=Message.new(role="user", name="__todolist__").with_content(
+                message=Message.new(name="__todolist__").with_content(
                     Text(text=f"任务 {key} 已完成，当前的任务结果是你的旁路大脑完成的，用户并不知道任务结果，你需要自然衔接之前的对话，将任务的结果告诉用户"),
                     Text(text=f"任务名为{todo.title} 描述为{todo.description}"),
                     Text(text=f"任务结果为{todo.result}")
@@ -242,7 +242,7 @@ class TodoList:
     async def context_messages(self):
         text = TodoTreeGenerator(self.todos).generate_tree_text()
         self.logger.debug(f"current todo list=\n{text}")
-        msg = Message.new(role="system", name="__todolist__")
+        msg = Message.new(tag="system", name="__todolist__")
         if text:
             msg.with_content(
                 Text(text="todolist如下所示，任务状态说明：[✓]已完成 [~]执行中 [ ]未开始"),

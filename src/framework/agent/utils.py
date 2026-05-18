@@ -2,11 +2,11 @@ import asyncio
 from typing import Optional
 from typing_extensions import Self
 
-from ghoshell_moss import Message, Text, ContentModel, Delta, DeltaModel
-from ghoshell_moss_contrib.agent.chat.base import BaseChat
+from ghoshell_moss import Message, Text, ContentModel
 
 from framework.abcd.agent_event import AgentEvent, UserInputAgentEvent, InterruptAgentEvent, ProgramInputAgentEvent
 from framework.abcd.agent_hub import EventBus
+from framework.listener.chat.base import BaseChat
 
 
 def get_event(queue: asyncio.Queue) -> Optional[AgentEvent]:
@@ -31,7 +31,7 @@ async def setup_chat(eventbus: EventBus, chat: BaseChat) -> None:
 
     def _callback(user_input):
         asyncio.run_coroutine_threadsafe(eventbus.put(UserInputAgentEvent(
-            message=Message.new(role="user").with_content(Text(text=user_input)),
+            message=Message.new().with_content(Text(text=user_input)),
             priority=99,
         ).to_agent_event()), loop)
 
@@ -71,11 +71,7 @@ class InterruptedContent(ContentModel):
     完成打断
     """
 
-    CONTENT_TYPE = "interrupted"
-
-    def buffer_delta(self, delta: Delta | DeltaModel) -> bool:
-        return False
-
     @classmethod
-    def from_delta(cls, delta: Delta | DeltaModel) -> Self | None:
-        return None
+    def content_type(cls) -> str:
+        return "interrupted"
+

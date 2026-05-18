@@ -134,7 +134,7 @@ ruff format .
 
 4. **Framework Layer** (`src/framework/`):
    - `AgentHub`: Multi-agent coordination with event bus
-   - `MOSSShell`: Core shell implementation from ghoshell_moss
+   - `MOSShell`: Core shell implementation from ghoshell_moss
    - `Container`: Dependency injection infrastructure
    - Apps: `live`, `memory`, `session`, `news`, `todolist`
 

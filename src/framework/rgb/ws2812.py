@@ -73,7 +73,7 @@ class WS2812Channel(Channel):
         chan.build.command()(self.breath)
         chan.build.command()(self.bpm_flash)
 
-        chan.build.start_up(self.on_start_up)
+        chan.build.startup(self.on_start_up)
         chan.build.close(self.on_close)
 
         self._runtime = chan.bootstrap(container)

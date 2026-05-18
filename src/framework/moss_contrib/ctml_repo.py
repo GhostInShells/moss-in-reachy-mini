@@ -3,7 +3,7 @@ import os
 
 from ghoshell_common.contracts import Storage, Workspace
 from ghoshell_container import Provider, IoCContainer, INSTANCE
-from ghoshell_moss import CommandToken, ChannelCtx, MOSSShell, CommandStackResult, PyCommand, CommandTask, Message
+from ghoshell_moss import CommandToken, ChannelCtx, MOSShell, CommandStackResult, PyCommand, CommandTask, Message
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
 
@@ -68,7 +68,7 @@ name list: {self.list_ctml_names()}
 
     async def execute_ctml(self, name: str):
         ctml_text = self._storage.get(f"{name}.ctml").decode()
-        shell = ChannelCtx.get_contract(MOSSShell)
+        shell = ChannelCtx.get_contract(MOSShell)
         ignore = os.getenv("CTML_IGNORE_WRONG_COMMAND", "true").lower() in ("1", "true", "yes")
 
         async def on_result(got: list[CommandTask]) -> CommandStackResult | CommandTaskResult | None:
@@ -79,7 +79,7 @@ name list: {self.list_ctml_names()}
             return CommandTaskResult(
                 observe=False,
                 messages=[
-                    Message.new(role="system").with_content("finish execute ctml {}".format(name)),
+                    Message.new(tag="system").with_content("finish execute ctml {}".format(name)),
                 ],
             )
 

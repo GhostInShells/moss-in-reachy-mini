@@ -54,12 +54,12 @@ class LiveState(BaseAgentHook):
         # ============ 添加直播间的事件更新信息 ============
         recent_unprocessed_events = await self.douyin_live.get_unprocessed_events()
         if recent_unprocessed_events:
-            message = Message.new(role="user", name="__live_idle_driver__")
+            message = Message.new(name="__live_idle_driver__")
             message.with_content(
                 Text(text=f"\n发现{len(recent_unprocessed_events)}个未处理事件，请回应："),
                 *[Text(text=f"- {event.to_natural()}") for event in recent_unprocessed_events],
             )
-            prompt = Message.new(role="user", name="__live_idle_driver_prompt__").with_content(
+            prompt = Message.new(name="__live_idle_driver_prompt__").with_content(
                 Text(text=self.douyin_live.config.idle_task_prompt),
             )
             now = int(time.time())
@@ -78,7 +78,7 @@ class LiveState(BaseAgentHook):
             ))
         # 4 * 3秒内被打断就略过
         elif self._idle_move_duration > 4 * self.douyin_live.config.idle_task_threshold:
-            message = Message.new(role="user", name="__live_idle_driver__")
+            message = Message.new(name="__live_idle_driver__")
             message.with_content(
                 Text(text=self.douyin_live.config.idle_think_prompt)
             )

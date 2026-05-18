@@ -18,10 +18,10 @@ async def test_storage_session():
     # 验证第一次存取数据逻辑
     await memory.save_turn(
         inputs=[
-            Message.new(role="user").with_content(Text(text="hello"))
+            Message.new().with_content(Text(text="hello"))
         ],
         outputs=[
-            Message.new(role="assistant").with_content(Text(text="world"))
+            Message.new(tag="assistant").with_content(Text(text="world"))
         ]
     )
     history = await memory.get_session_history()
@@ -30,10 +30,10 @@ async def test_storage_session():
     # 验证后续存取数据逻辑
     await memory.save_turn(
         inputs=[
-            Message.new(role="user").with_content(Text(text="hello2"))
+            Message.new().with_content(Text(text="hello2"))
         ],
         outputs=[
-            Message.new(role="assistant").with_content(Text(text="world2"))
+            Message.new(tag="assistant").with_content(Text(text="world2"))
         ]
     )
     history = await memory.get_session_history()

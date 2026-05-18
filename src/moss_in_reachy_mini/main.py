@@ -4,16 +4,16 @@ import pathlib
 
 from ghoshell_common.contracts import LoggerItf, Workspace
 from ghoshell_container import Container, IoCContainer, get_container
-from ghoshell_moss import MOSSShell, new_ctml_shell
+from ghoshell_moss import MOSShell, new_ctml_shell
 from ghoshell_moss.speech import BaseTTSSpeech
 from ghoshell_moss.speech.player.pyaudio_player import PyAudioStreamPlayer
 from ghoshell_moss.transports.zmq_channel import ZMQChannelProxy, ZMQChannelHub
 from ghoshell_moss.transports.zmq_channel.zmq_hub import ZMQHubConfig, ZMQProxyConfig
 from ghoshell_moss_contrib.agent import ConsoleChat
-from ghoshell_moss_contrib.agent.chat.base import BaseChat
 from reachy_mini import ReachyMini
 
 from framework.apps.chinese_chess.channel import IS_ENABLE_CHINESE_CHESS, ChineseChessChannel
+from framework.listener.chat.base import BaseChat
 from framework.rgb.ws2812 import WS2812Channel
 from moss_in_reachy_mini.audio.mixer import AudioMixer
 from framework.abcd.agent import AgentConfig, ModelConf
@@ -126,7 +126,7 @@ def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgent:
         douyin_live = container.force_fetch(DouyinLive)
         shell.main_channel.import_channels(douyin_live.as_channel())
 
-    container.set(MOSSShell, shell)
+    container.set(MOSShell, shell)
     instructions = load_instructions(
         container,
         files=[
@@ -243,7 +243,7 @@ async def build_main_agent(parent: Container, agent_id: str) -> MainAgent:
         doc=ctml_repo.execute_ctml_docstring,  # 动态加载docstring
     )(ctml_repo.execute_ctml)
 
-    container.set(MOSSShell, shell)
+    container.set(MOSShell, shell)
 
     # Agent
     instructions = load_instructions(

@@ -131,7 +131,7 @@ class StorageSession(Session):
         # 记忆放到了MainAgent里组织顺序
         # msgs = await self.get_session_history()
 
-        return [Message.new(role="system", name="__session_settings__").with_content(
+        return [Message.new(tag="system", name="__session_settings__").with_content(
             Text(text=f"Config: {self._meta_config.model_dump_json()}"),
         )]
 

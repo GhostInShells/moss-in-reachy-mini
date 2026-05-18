@@ -39,7 +39,7 @@ class AgentFastAPI:
                 priority = data.get("priority", 1)
                 enqueue = []
                 if text:
-                    message = Message.new(role="user", name="__user__").with_content(
+                    message = Message.new(name="__user__").with_content(
                         Text(text=text)
                     )
                     await self._eventbus.put(

@@ -2,7 +2,7 @@ from typing import Union, List, Optional
 from typing_extensions import Self
 
 from ghoshell_container import IoCContainer, Provider, INSTANCE
-from ghoshell_moss import MOSSShell, Message, Text, PyChannel
+from ghoshell_moss import MOSShell, Message, Text, PyChannel
 
 from framework.abcd.agent import AgentConfig, Response
 from framework.abcd.agent_event import AgentEvent, ProgramInputAgentEvent
@@ -27,7 +27,7 @@ class DecisionAgent(BaseMainAgent):
             self,
             container: IoCContainer,
             config: AgentConfig,
-            shell: MOSSShell,
+            shell: MOSShell,
             main_session: Session,
             decision_session: DecisionSession,
     ):
@@ -44,7 +44,7 @@ class DecisionAgent(BaseMainAgent):
         :param text__:
         """
         await self._eventbus.put(ProgramInputAgentEvent(
-            message=Message.new(role="user", name="__decision_agent_cues__").with_content(
+            message=Message.new(name="__decision_agent_cues__").with_content(
                 Text(text=CUES_PROMPT),
                 Text(text=text__)
             ),
@@ -58,7 +58,7 @@ class DecisionAgent(BaseMainAgent):
         main_session = container.force_fetch(Session)
         decision_session = container.force_fetch(DecisionSession)
         hook = container.force_fetch(DecisionAgentHook)
-        shell = container.force_fetch(MOSSShell)
+        shell = container.force_fetch(MOSShell)
         ins = cls(
             container=container,
             config=config,
@@ -145,7 +145,7 @@ class DecisionAgentHook(BaseAgentHook):
 
     async def _run_idle_move(self):
         # ============ 添加主脑上下文更新信息 ============
-        message = Message.new(role="user", name="__decision_agent__")
+        message = Message.new(name="__decision_agent__")
         session_history = await self.main_session.get_session_history()
         if session_history:
             latest = session_history[-1]

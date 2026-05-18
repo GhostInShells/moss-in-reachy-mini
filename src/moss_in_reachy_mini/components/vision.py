@@ -8,7 +8,7 @@ from typing import List
 from PIL import Image
 from ghoshell_common.contracts import Storage, Workspace, LoggerItf, FileStorage
 from ghoshell_container import Provider, IoCContainer, INSTANCE
-from ghoshell_moss import Message, Base64Image, Text, PyChannel, CommandTask, CommandStackResult, ChannelCtx, MOSSShell
+from ghoshell_moss import Message, Base64Image, Text, PyChannel, CommandTask, CommandStackResult, ChannelCtx, MOSShell
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
 from framework.abcd.agent_event import VisionAgentEvent, CTMLAgentEvent, ReactAgentEvent
@@ -74,7 +74,7 @@ class Vision:
 
         return CommandTaskResult(
             observe=True,
-            messages=[Message.new(role="user", name="__look__").with_content(
+            messages=[Message.new(name="__look__").with_content(
                 Text(text=content),
                 *frames
             )]
@@ -158,7 +158,7 @@ class Vision:
             ))
 
     async def context_messages(self):
-        msg = Message.new(role="system", name="__reachy_mini_vision__").with_content(
+        msg = Message.new(tag="system", name="__reachy_mini_vision__").with_content(
             Text(text="This image shows your appearance"),
             Base64Image.from_pil_image(self.appearance_img),
         )
@@ -187,7 +187,7 @@ class Vision:
                 Text(text="No vision available")
             )
 
-        face_known_user_msg = Message.new(role="system", name="__reachy_mini_face_known_user__").with_content(
+        face_known_user_msg = Message.new(tag="system", name="__reachy_mini_face_known_user__").with_content(
             Text(text=f"These are face known users: {', '.join(self.face_recognizer.get_known_faces())}"),
         )
 

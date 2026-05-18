@@ -7,7 +7,8 @@ from datetime import datetime
 from typing import Optional, List, Literal, Dict, Coroutine, Any, Callable
 
 from anthropic.types.beta import BetaThinkingConfigEnabledParam
-from ghoshell_common.contracts import Storage, FileStorage, Workspace, LoggerItf
+from ghoshell_common.contracts import Storage, FileStorage, LoggerItf
+from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_common.helpers import uuid
 from ghoshell_container import IoCContainer, Provider, INSTANCE
 from ghoshell_moss import Channel, ChannelRuntime, PyChannel, Message, Text
@@ -221,7 +222,7 @@ class AgentTaskChannel(Channel):
         return None
 
     async def context_messages(self):
-        msg = Message.new(role="user", name=f"__agent_task_{self._name}__")
+        msg = Message.new(name=f"__agent_task_{self._name}__")
 
         tasks = self._list_tasks()
 
@@ -270,7 +271,7 @@ class AgentTaskChannel(Channel):
         # chan.build.command()(self.get_output)
         chan.build.context_messages(self.context_messages)
 
-        chan.build.start_up(self.start_up)
+        chan.build.startup(self.startup)
         chan.build.close(self.close)
 
         self._runtime = chan.bootstrap(container=container)
@@ -313,7 +314,7 @@ class AgentTaskChannelProvider(Provider[AgentTaskChannel]):
         eventbus = con.force_fetch(EventBus)
         async def task_done_callback(task: Task, task_output: TaskOutputWithFileContents):
             await eventbus.put(ProgramInputAgentEvent(
-                message=Message.new(role="user", name=f"__agent_task_{task.name}__").with_content(
+                message=Message.new(name=f"__agent_task_{task.name}__").with_content(
                     Text(text=f"任务ID：{task.id}，任务名：{task.name}，任务描述：{task.prompt}，状态：{task.status}"),
                     Text(text=f"任务总结：{task_output.summary} 任务提示：{task_output.tips}"),
                     *[

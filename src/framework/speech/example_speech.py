@@ -1,8 +1,8 @@
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import get_container, Container
-from ghoshell_moss import Speech
-from ghoshell_moss.speech import BaseTTSSpeech
-from ghoshell_moss.speech.player.pyaudio_player import PyAudioStreamPlayer
+from ghoshell_moss.contracts.speech import Speech
+from ghoshell_moss.core.speech import BaseTTSSpeech
+from ghoshell_moss.core.speech.player.pyaudio_player import PyAudioStreamPlayer
 from framework.speech.xiaomi_tts import XiaomiTTS, XiaomiTTSConf
 
 

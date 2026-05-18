@@ -128,7 +128,7 @@ class Head:
         await self.mini.async_play_move(breathing_move)
 
     async def context_messages(self):
-        msg = Message.new(role="user", name="__reachy_mini_head__")
+        msg = Message.new(name="__reachy_mini_head__")
 
         # 始终从 camera_worker 获取最新帧，确保 LLM 知道当前画面中的人
         frame = self._camera_worker.get_latest_frame()

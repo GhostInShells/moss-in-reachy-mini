@@ -9,7 +9,8 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple, Dict, Set
 
-from ghoshell_common.contracts import YamlConfig, Storage, WorkspaceConfigs, FileStorage, Workspace, LoggerItf
+from ghoshell_common.contracts import YamlConfig, Storage, WorkspaceConfigs, FileStorage, LoggerItf
+from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_common.helpers import uuid
 from ghoshell_container import INSTANCE, Provider, IoCContainer
 from ghoshell_moss import Message, Text, PyChannel
@@ -754,7 +755,7 @@ class DouyinLive(DouyinLiveWebFetcher):
         messages = []
 
         # 1. 概览消息（包含统计信息）
-        overview_msg = Message.new(role="user", name="__douyin_live_overview__").with_content(
+        overview_msg = Message.new(name="__douyin_live_overview__").with_content(
             Text(text="=== 直播间状态概览 ==="),
             Text(text=f"当前在线人数：{self.current_users}，累计观看：{self.total_users}"),
             Text(text=f"最近{self.config.max_events_in_snapshot}个事件统计："),
@@ -776,7 +777,7 @@ class DouyinLive(DouyinLiveWebFetcher):
 
         # 2. 事件详情消息
         # if recent_events:
-        #     msg = Message.new(role="user", name=f"__douyin_live_interaction__")
+        #     msg = Message.new(name=f"__douyin_live_interaction__")
         #     for event in recent_events:
         #         msg.with_content(
         #             Text(text=f"[{'已处理' if event.processed else '未处理'}] {event.to_natural()}")
@@ -883,7 +884,7 @@ class DouyinLive(DouyinLiveWebFetcher):
         chan.build.context_messages(self.context_messages)
 
         # 生命周期
-        chan.build.start_up(self.start)
+        chan.build.startup(self.start)
         chan.build.close(self.stop)
 
         return chan

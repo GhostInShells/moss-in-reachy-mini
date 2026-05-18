@@ -107,7 +107,7 @@ class Body:
         if not AVAILABLE_MOVES.get(name):
             return CommandTaskResult(
                 observe=False,
-                messages=[Message.new(role="user", name="__emotion__").with_content(
+                messages=[Message.new(name="__emotion__").with_content(
                     Text(text=f"本轮你生成的dance={name}是错误的，下次记得使用列表里正确的dance")
                 )]
             )
@@ -141,7 +141,7 @@ class Body:
         if not name:
             return CommandTaskResult(
                 observe=False,
-                messages=[Message.new(role="user", name="__emotion__").with_content(
+                messages=[Message.new(name="__emotion__").with_content(
                     Text(text=f"本轮你生成的emoji={emoji}是错误的，下次记得使用列表里正确的emoji")
                 )]
             )
@@ -149,7 +149,7 @@ class Body:
         if not params:
             return CommandTaskResult(
                 observe=False,
-                messages=[Message.new(role="user", name="__emotion__").with_content(
+                messages=[Message.new(name="__emotion__").with_content(
                     Text(text=f"本轮你生成的emoji={emoji}是错误的，下次记得使用列表里正确的emoji")
                 )]
             )

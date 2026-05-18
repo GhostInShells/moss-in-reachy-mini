@@ -113,7 +113,7 @@ class ChineseChessChannel(Channel):
         chan.build.command()(self.set_best_move_depth)
 
         chan.build.context_messages(self.context_messages)
-        chan.build.start_up(self.on_start_up)
+        chan.build.startup(self.on_start_up)
         chan.build.close(self.disconnect)
         self._runtime = chan.bootstrap(container=container)
         return self._runtime
@@ -320,7 +320,7 @@ class ChineseChessChannel(Channel):
         return best_move, board_str
 
     async def context_messages(self) -> List[Message]:
-        msg = Message.new(role="user", name="__chess__")
+        msg = Message.new(name="__chess__")
         game_state = self.current_game_state
         if game_state and game_state.is_playing():
             # 红黑方信息 - 用更自然的语气

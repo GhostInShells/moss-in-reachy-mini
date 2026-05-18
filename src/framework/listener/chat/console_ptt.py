@@ -6,6 +6,8 @@ from typing import List, Dict, Optional, Any
 from datetime import datetime
 import traceback
 
+from framework.listener.chat.base import BaseChat
+
 try:
     from pynput import keyboard
     HAS_PYNPUT = os.getenv("ENABLE_PYNPUT", "") == "1"
@@ -15,8 +17,6 @@ except ImportError:
 
 import numpy as np
 from ghoshell_container import IoCContainer
-from ghoshell_moss_contrib.agent.depends import check_agent
-from ghoshell_moss_contrib.agent.chat.base import BaseChat
 from ghoshell_common.contracts import LoggerItf
 from reachy_mini import ReachyMini
 
@@ -24,12 +24,11 @@ from framework.abcd.agent_event import AsrInvokeAgentEvent
 from framework.abcd.agent_hub import EventBus
 from moss_in_reachy_mini.audio.mic_hub import MicHub
 
-if check_agent():
-    from rich.markdown import Markdown
-    from rich.console import Console
-    from rich.panel import Panel
-    from rich.prompt import Prompt
-    from framework.listener.async_concepts import AsyncListenerService, AsyncListenerStateName, Recognition
+from rich.markdown import Markdown
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Prompt
+from framework.listener.async_concepts import AsyncListenerService, AsyncListenerStateName, Recognition
 
 
 class ThreadedListenerService:

@@ -465,7 +465,7 @@ class MusicSearch:
                 f"\n可以问问用户还想听什么。"
             )
         await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
+            messages=[Message.new(tag="system").with_content(Text(text=prompt))],
             priority=0,
         ))
 
@@ -478,7 +478,7 @@ class MusicSearch:
             f"\n**只说一句过渡语，不要输出dance/emotion等CTML动作标签**，编舞请求会单独发给你。"
         )
         await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
+            messages=[Message.new(tag="system").with_content(Text(text=prompt))],
             priority=1,
         ))
 
@@ -593,7 +593,7 @@ class MusicSearch:
             )
         logger.info("Pushing rich choreography for %s (BPM=%d, %.1fs)", title, bpm, duration_s)
         await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
+            messages=[Message.new(tag="system").with_content(Text(text=prompt))],
             priority=0,
         ))
 
@@ -664,7 +664,7 @@ class MusicSearch:
         )
         logger.info("Pushing loop unit for %s (BPM=%d, loop=%.1fs)", title, bpm, loop_dur)
         await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
+            messages=[Message.new(tag="system").with_content(Text(text=prompt))],
             priority=0,
         ))
 
@@ -753,7 +753,7 @@ class MusicSearch:
         """Return context messages about current music playback state."""
         if self._current_song is None:
             return []
-        msg = Message.new(role="user", name="__music__")
+        msg = Message.new(name="__music__")
         title = self._current_song.get("title", "")
         artist = self._current_song.get("artist", "")
         bpm = self._current_song.get("bpm", 0)

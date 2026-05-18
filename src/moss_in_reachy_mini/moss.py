@@ -111,7 +111,7 @@ class MossInReachyMini:
         messages = []
 
         # state context_messages
-        state_message = Message.new(role="user", name="__reachy_mini_state__").with_content(
+        state_message = Message.new(name="__reachy_mini_state__").with_content(
             Text(text=f"You are under {self._state.NAME} state"),
         )
         now = int(time.time())
@@ -350,7 +350,7 @@ class MossInReachyMini:
         reachy_mini.build.idle(self.head.on_idle)
 
         # 挂载启动和退出到MOSS生命周期
-        reachy_mini.build.start_up(self.bootstrap)
+        reachy_mini.build.startup(self.bootstrap)
         reachy_mini.build.close(self.aclose)
 
         return reachy_mini

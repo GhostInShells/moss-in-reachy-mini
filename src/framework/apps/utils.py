@@ -3,8 +3,8 @@ import enum
 import json
 
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss_contrib.agent import ConsoleChat
-from rich.layout import Layout
+
+from framework.listener.chat.console import ConsoleChat
 
 
 class EnumEncoder(json.JSONEncoder):

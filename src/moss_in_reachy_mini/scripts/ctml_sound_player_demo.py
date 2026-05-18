@@ -34,7 +34,7 @@ import traceback
 from pathlib import Path
 
 from ghoshell_container import IoCContainer
-from ghoshell_moss import MOSSShell, new_chan
+from ghoshell_moss import MOSShell, new_chan
 from ghoshell_moss.core.ctml.shell import new_ctml_shell
 from ghoshell_moss_contrib.example_ws import workspace_container
 from reachy_mini import ReachyMini
@@ -125,7 +125,7 @@ def _default_ctml(*, sound_file: str, pause_after: float, resume_after: float, s
     return "\n".join(chunks)
 
 
-async def _run_ctml(shell: MOSSShell, ctml: str) -> dict[str, str]:  # type: ignore[no-untyped-def]
+async def _run_ctml(shell: MOSShell, ctml: str) -> dict[str, str]:  # type: ignore[no-untyped-def]
     interpreter = await shell.interpreter(kind="clear")
     async with interpreter:
         interpreter.feed(ctml)

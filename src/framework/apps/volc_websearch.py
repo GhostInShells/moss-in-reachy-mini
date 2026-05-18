@@ -79,7 +79,7 @@ class VolcWebsearchChannel(Channel):
 
                     return CommandTaskResult(
                         result=res,
-                        messages=[Message.new(role="user", name="__websearch_result__").with_content(
+                        messages=[Message.new(name="__websearch_result__").with_content(
                             Text(text="基于搜索结果进行**整合分析**，而不仅仅是转述；以及此次结果react行为避免**继续搜索**。"),
                         )],
                         observe=True,

@@ -72,10 +72,10 @@ class ChessPlayingState(BaseAgentHook):
 
             # 发送到事件总线，低优先级
             await self.eventbus.put(ProgramInputAgentEvent(
-                prompt=Message.new(role="user", name="__chess_interaction__").with_content(
+                prompt=Message.new(name="__chess_interaction__").with_content(
                     Text(text="对手正在思考，我们趁这个空档看看直播间的小伙伴们说了什么。用轻松的语气和观众互动一下，可以回应他们的留言或者调侃几句。")
                 ),
-                message=Message.new(role="user", name="__chess_interaction__").with_content(
+                message=Message.new(name="__chess_interaction__").with_content(
                     *message_content
                 ),
                 agent_id="",  # 主脑
@@ -97,8 +97,8 @@ class ChessPlayingState(BaseAgentHook):
         #     pieces_str_list.append(f"{coord}: {pieces[coord]}")
         # pieces_str = ", ".join(pieces_str_list)
 
-        message = Message.new(role="user", name="__chess_move__")
-        prompt = Message.new(role="user", name="__chess_move__")
+        message = Message.new(name="__chess_move__")
+        prompt = Message.new(name="__chess_move__")
 
         if self.chess_channel.current_game_state.board_state.move_history:
             player_last_move = self.chess_channel.current_game_state.board_state.move_history[-1]

@@ -4,12 +4,12 @@ from typing import Union
 
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import Provider, IoCContainer, INSTANCE
-from ghoshell_moss import Message, TextDelta, Text, MessageStage
-from ghoshell_moss_contrib.agent.chat.base import BaseChat
+from ghoshell_moss import Message, Text
 
 from framework.abcd.agent import Broadcaster
 from framework.agent.response import UsageAddition
 from framework.agent.utils import InterruptedContent
+from framework.listener.chat.base import BaseChat
 
 
 class LogBroadcaster(Broadcaster):
@@ -35,31 +35,13 @@ class ChatBroadcaster(Broadcaster):
         self._chat = chat
 
     async def broadcast(self, agent_id: str, message: Union[Message, None]) -> None:
-        if message.role == "assistant" and message.seq == "head":
-            self._chat.start_ai_response()
-        if message.role == "assistant" and message.seq == "delta":
-            chunk = TextDelta.from_delta(message.delta)
-            if chunk:
-                is_thinking = message.meta.stage == MessageStage.REASONING.value
-                display_text = chunk.content
-                if display_text:
-                    self._chat.update_ai_response(chunk=display_text, is_thinking=is_thinking)
-        if message.role == "assistant" and message.is_done():
-            usage = UsageAddition.read(message)
-            if usage:
-                self._chat.update_ai_response(f"\n("
-                                              f"first_token_cost: {usage.first_token_cost:.2f}s, "
-                                              f"total_tokens: {usage.total_tokens},"
-                                              f"prompt_tokens: {usage.prompt_tokens},"
-                                              f"completion_tokens: {usage.completion_tokens}"
-                                              f")")
-            self._chat.finalize_ai_response()
-
-        if message.role == "system":
-            for content in message.contents:
-                # 打断完成
-                if InterruptedContent.from_content(content):
-                    self._chat.finalize_ai_response()
+        for c in message.contents:
+            # 打断完成
+            if InterruptedContent.from_content(c):
+                self._chat.finalize_ai_response()
+            if t := Text.from_content(content=c):
+                self._chat.update_ai_response(t.text)
+                self._chat.finalize_ai_response()
 
     def bootstrap(self) -> None:
         pass

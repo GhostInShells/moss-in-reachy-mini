@@ -1,7 +1,8 @@
 import json
 from typing import List
 
-from ghoshell_common.contracts import Workspace, FileStorage, Storage, YamlConfig
+from ghoshell_common.contracts import FileStorage, Storage, YamlConfig
+from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_container import Container, IoCContainer
 from pydantic import Field
 

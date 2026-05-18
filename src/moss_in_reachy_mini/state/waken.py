@@ -111,7 +111,7 @@ class WakenState(BaseAgentHook):
             if random.random() < per_loop_prob:
                 await self.eventbus.put(
                     ReactAgentEvent(
-                        messages=[Message.new(role="system").with_content(Text(text=random.choice(Proactive_Prompts)))],
+                        messages=[Message.new(tag="system").with_content(Text(text=random.choice(Proactive_Prompts)))],
                         priority=-1,
                     )
                 )

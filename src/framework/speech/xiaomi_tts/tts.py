@@ -8,7 +8,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.helpers import uuid
 from pydantic import BaseModel, Field
 
-from ghoshell_moss.core.concepts.speech import TTS, AudioFormat, TTSAudioCallback, TTSBatch, TTSInfo, TTSItem
+from ghoshell_moss.contracts.speech import TTS, AudioFormat, TTSAudioCallback, TTSBatch, TTSInfo, TTSItem
 from ghoshell_moss.core.helpers.asyncio_utils import ThreadSafeEvent
 from framework.speech.xiaomi_tts.protocol import (
     extract_audio_chunk,

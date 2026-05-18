@@ -5,7 +5,7 @@ import traceback
 from pathlib import Path
 
 from ghoshell_container import IoCContainer
-from ghoshell_moss import MOSSShell
+from ghoshell_moss import MOSShell
 from ghoshell_moss.core.ctml.shell import new_ctml_shell
 from ghoshell_moss_contrib.example_ws import workspace_container
 from reachy_mini import ReachyMini
@@ -76,7 +76,7 @@ def _register_providers(
     container.register(MossInReachyMiniProvider())
 
 
-async def _run_ctml(shell: MOSSShell, ctml: str) -> dict[str, str]:
+async def _run_ctml(shell: MOSShell, ctml: str) -> dict[str, str]:
     interpreter = await shell.interpreter(kind="clear")
     async with interpreter:
         interpreter.feed(ctml)

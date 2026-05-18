@@ -107,7 +107,7 @@ class NewsAPI:
 
         # if self._eventbus:
         #     await self._eventbus.put(ReactAgentEvent(
-        #         messages=[Message.new(role="system").with_content(
+        #         messages=[Message.new(tag="system").with_content(
         #             Text(text=f"get_news查到{page}页的相关新闻，总共有{total}条，当前页新闻详情如下，如果有和主题无关的内容，请忽略。"),
         #             *[
         #                 Text(text=f"title={item.title}\nauthor={item.author}\ndescription={item.description}\ncontent={item.fullContent}")
