@@ -7,8 +7,8 @@ from datetime import datetime
 from typing import Optional, List, Literal, Dict, Coroutine, Any, Callable
 
 from anthropic.types.beta import BetaThinkingConfigEnabledParam
-from ghoshell_common.contracts import Storage, FileStorage, LoggerItf
-from ghoshell_moss.contracts.workspace import Workspace
+from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts.workspace import Workspace, Storage
 from ghoshell_common.helpers import uuid
 from ghoshell_container import IoCContainer, Provider, INSTANCE
 from ghoshell_moss import Channel, ChannelRuntime, PyChannel, Message, Text
@@ -54,7 +54,7 @@ class AgentTaskChannel(Channel):
             description: str,
             instructions: str,
             tools: List[Tool]=None,
-            storage: FileStorage=None,
+            storage: Storage=None,
             task_done_callback: Callable[[Task, TaskOutputWithFileContents], Coroutine[Any, Any, None]]=None,
             logger: LoggerItf=None,
     ) -> None:
@@ -291,7 +291,7 @@ class AgentTaskChannelProvider(Provider[AgentTaskChannel]):
 
     def factory(self, con: IoCContainer) -> INSTANCE:
         ws = con.force_fetch(Workspace)
-        storage: FileStorage|Storage = ws.runtime().sub_storage("agent_tasks")
+        storage: Storage = ws.runtime().sub_storage("agent_tasks")
 
         websearch_chan = VolcWebsearchChannel(
             name="websearch",

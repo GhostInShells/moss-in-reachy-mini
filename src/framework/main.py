@@ -4,18 +4,15 @@ import os
 
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.contracts.storage import MemoryStorage
-from ghoshell_container import Container
-from ghoshell_moss import MOSShell, Message, Text, new_ctml_shell
+from ghoshell_container import Container, IoCContainer
+from ghoshell_moss import MOSShell, new_ctml_shell
 from ghoshell_moss.bridges.zmq_channel.zmq_channel import ZMQChannelProxy
 from ghoshell_moss.core.blueprint.host import MossRuntime
 from ghoshell_moss.host import Host
 
 from framework.abcd.agent import AgentConfig, ModelConf
-from framework.abcd.agent_event import ProgramInputAgentEvent
-from framework.abcd.agent_hook import AgentHook
 from framework.abcd.agent_hub import EventBus, AgentHub
 from framework.abcd.session import Session
-from framework.agent.agent_hook import BaseAgentHook
 from framework.agent.agent_hub import AgentHubImpl
 from framework.agent.broadcaster import ChatBroadcasterProvider
 from framework.agent.decision_agent import DecisionAgent, DecisionSession, DecisionAgentHookProvider
@@ -24,7 +21,6 @@ from framework.agent.main_agent import MainAgent
 from framework.agent.utils import setup_chat
 from framework.apps.agent_task import AgentTaskChannelProvider, AgentTaskChannel
 from framework.apps.chinese_chess.channel import IS_ENABLE_CHINESE_CHESS, ChineseChessChannel
-from framework.apps.live.douyin_live import DouyinLiveProvider, DouyinLive
 from framework.apps.memory.storage_memory import StorageMemory
 from framework.apps.session.storage_session import StorageSession
 from framework.apps.utils import AgentConsoleChat
@@ -35,47 +31,7 @@ from moss_in_reachy_mini.audio.mic_hub import MicHubProvider
 from moss_in_reachy_mini.utils import load_instructions
 
 
-class DriveSelfState(BaseAgentHook):
-
-    NAME = "live"
-    out_switchable = False
-
-    def __init__(
-            self,
-            eventbus: EventBus,
-            douyin: DouyinLive,
-            logger: LoggerItf=None,
-    ):
-        super().__init__()
-        self.logger = logger or logging.getLogger("LiveState")
-        self.eventbus = eventbus
-        self.douyin = douyin
-
-    def get_hook(self) -> AgentHook:
-        return self
-
-    async def on_self_enter(self):
-        pass
-
-    async def on_self_exit(self):
-        pass
-
-    async def _run_idle_move(self):
-        if self._idle_move_duration > 5:
-            message = Message.new(name="__drive_self__")
-            message.with_content(
-                Text(text=self.douyin.config.idle_think_prompt)
-            )
-            if not message.is_empty():
-                await self.eventbus.put(ProgramInputAgentEvent(
-                    message=message,
-                    agent_id="", # 默认主脑
-                    priority=0,  # 普通队列，可被高优事件打断
-                    overdue=20,
-                ))
-
-
-async def build_main_agent(parent: Container, agent_id: str, runtime: MossRuntime) -> MainAgent:
+async def build_main_agent(parent: IoCContainer, agent_id: str, runtime: MossRuntime) -> MainAgent:
     container = Container(parent=parent, name="main_agent")
 
     # broadcaster
@@ -86,9 +42,6 @@ async def build_main_agent(parent: Container, agent_id: str, runtime: MossRuntim
 
     # session
     session = container.force_fetch(StorageSession)
-
-    # douyin_live
-    douyin_live = container.force_fetch(DouyinLive)
 
     # agent task
     agent_task_chan = container.force_fetch(AgentTaskChannel)
@@ -105,7 +58,6 @@ async def build_main_agent(parent: Container, agent_id: str, runtime: MossRuntim
     shell.main_channel.import_channels(
         memory.as_channel(),
         session.as_channel(),
-        douyin_live.as_channel(),
         agent_task_chan,
         xgo_chan
     )
@@ -164,7 +116,7 @@ async def build_main_agent(parent: Container, agent_id: str, runtime: MossRuntim
     return agent
 
 
-async def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgent:
+async def build_decision_agent(parent: IoCContainer, agent_id: str) -> DecisionAgent:
     container = Container(parent=parent, name="decision_agent")
 
     # chat
@@ -177,9 +129,6 @@ async def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgen
     # session
     decision_session = DecisionSession(MemoryStorage(dir_="decision_session"))
     container.set(DecisionSession, decision_session)
-
-    # douyin_live
-    douyin_live = container.force_fetch(DouyinLive)
 
     # agent task
     agent_task_chan = container.force_fetch(AgentTaskChannel)
@@ -201,7 +150,6 @@ async def build_decision_agent(parent: Container, agent_id: str) -> DecisionAgen
     shell.main_channel.import_channels(
         memory.as_channel(),
         decision_session.as_channel(),
-        douyin_live.as_channel(),
         agent_task_chan,
         reflex_proxy,
     )
@@ -248,9 +196,6 @@ async def main() -> None:
 
         # 公共的依赖
         container.set(StorageMemory, StorageMemory(MemoryStorage(dir_="memory")))
-        eventbus = QueueEventBus()
-        container.set(EventBus, eventbus)
-        container.register(DouyinLiveProvider())
         container.register(MicHubProvider())
 
         # main session
@@ -289,7 +234,7 @@ async def main() -> None:
 
         await asyncio.gather(
             agent_hub.bootstrap(),
-            setup_chat(eventbus, container.force_fetch(BaseChat)),
+            setup_chat(container.force_fetch(EventBus), container.force_fetch(BaseChat)),
         )
 
 

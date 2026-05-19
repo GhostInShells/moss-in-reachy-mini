@@ -2,18 +2,20 @@ import json
 from typing import Optional
 
 import aiohttp
+from ghoshell_container import IoCContainer
 from ghoshell_moss import ChannelRuntime, Message, Text
 from ghoshell_moss.core.concepts.command import CommandTaskResult
-from ghoshell_moss.core.py_channel import BaseStateChannel, PyChannelBuilder
+from ghoshell_moss.core.py_channel import PyChannel
 
 
-class VolcWebsearchChannel(BaseStateChannel):
+class VolcWebsearchChannel(PyChannel):
     def __init__(self, name: str, description: str, api_key: str) -> None:
+        super().__init__(name=name, description=description, blocking=False)
         self._api_key = api_key
 
-        state = PyChannelBuilder(name=name, description=description, blocking=False)
-        state.command()(self.websearch)
-        super().__init__(state)
+    def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
+        self.build.command()(self.websearch)
+        return super().bootstrap(container)
 
     async def websearch(self, query: str) -> CommandTaskResult:
         """
@@ -79,4 +81,5 @@ class VolcWebsearchChannel(BaseStateChannel):
                 raise Exception(f"响应JSON解析错误: {str(e)}")
             except Exception as e:
                 raise Exception(f"请求异常: {str(e)}")
+
 

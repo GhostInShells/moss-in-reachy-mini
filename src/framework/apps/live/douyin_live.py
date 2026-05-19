@@ -892,29 +892,23 @@ class DouyinLive(DouyinLiveWebFetcher):
         return chan
 
 
-class DouyinLiveChannel(Channel):
+class DouyinLiveChannel(PyChannel):
     def __init__(self):
         self._id = uuid()
-
-    def name(self) -> ChannelName:
-        return "douyin_live"
-
-    def id(self) -> str:
-        return self._id
-
-    def description(self) -> str:
-        return "抖音直播间内可操作的command和上下文获取通道"
+        super().__init__(
+            name="douyin_live",
+            description="抖音直播间",
+            blocking=True,
+        )
 
     def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
-        chan = PyChannel(name="douyin_live", description="抖音直播间内可操作的command和上下文获取通道", blocking=True)
-
+        live = container.force_fetch(DouyinLive)
         # 上下文消息
-        chan.build.context_messages(self.context_messages)
-
+        self.build.context_messages(live.context_messages)
         # 生命周期
-        chan.build.startup(self.start)
-        chan.build.close(self.stop)
-        return chan.bootstrap(container)
+        self.build.startup(live.start)
+        self.build.close(live.stop)
+        return super().bootstrap(container)
 
 
 class DouyinLiveProvider(Provider[DouyinLive]):

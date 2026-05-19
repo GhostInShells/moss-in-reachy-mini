@@ -1,6 +1,8 @@
 import asyncio
 from typing import Union, TypedDict
 
+from ghoshell_container import Provider, IoCContainer, INSTANCE
+
 from framework.abcd.agent_hub import EventBus
 from framework.abcd.agent_event import AgentEvent, AgentEventModel
 
@@ -28,3 +30,12 @@ class QueueEventBus(EventBus):
 
     def on_get(self, callback) -> None:
         self.get_callback = callback
+
+
+class EventBusProvider(Provider[EventBus]):
+
+    def singleton(self) -> bool:
+        return True
+
+    def factory(self, con: IoCContainer) -> EventBus:
+        return QueueEventBus()
