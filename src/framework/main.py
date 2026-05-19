@@ -19,7 +19,7 @@ from framework.agent.decision_agent import DecisionAgent, DecisionSession, Decis
 from framework.agent.eventbus import QueueEventBus
 from framework.agent.main_agent import MainAgent
 from framework.agent.utils import setup_chat
-from framework.apps.agent_task import AgentTaskChannelProvider, AgentTaskChannel
+from framework.apps.agent_task import AgentTaskChannel
 from framework.apps.chinese_chess.channel import IS_ENABLE_CHINESE_CHESS, ChineseChessChannel
 from framework.apps.memory.storage_memory import StorageMemory
 from framework.apps.session.storage_session import StorageSession
@@ -204,7 +204,7 @@ async def main() -> None:
         container.set(Session, session)
 
         # agent task
-        container.register(AgentTaskChannelProvider(
+        container.set(AgentTaskChannel, AgentTaskChannel(
             name="task",
             description="擅长处理复杂任务，所有复杂任务都可以代理给这个channel来异步完成",
             instructions="你是一个任务助手，你需要通过给你的目标，规划路径并拆解子任务，最终完成这个目标，你的每个任务内容都需要用文件存储起来",

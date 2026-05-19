@@ -4,14 +4,14 @@ import logging
 import os
 import traceback
 from datetime import datetime
-from typing import Optional, List, Literal, Dict, Coroutine, Any, Callable
+from typing import Optional, List, Literal, Dict
 
 from anthropic.types.beta import BetaThinkingConfigEnabledParam
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss.contracts.workspace import Workspace, Storage
 from ghoshell_common.helpers import uuid
-from ghoshell_container import IoCContainer, Provider, INSTANCE
-from ghoshell_moss import Channel, ChannelRuntime, PyChannel, Message, Text
+from ghoshell_container import IoCContainer
+from ghoshell_moss import ChannelRuntime, PyChannel, Message, Text
+from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 from pydantic import BaseModel, Field, PrivateAttr
 from pydantic_ai import Tool, RunContext
@@ -30,7 +30,6 @@ class TaskOutput(BaseModel):
     tips: List[str] = Field(default_factory=list, description="The tips of the task")
 
 
-
 class TaskOutputWithFileContents(TaskOutput):
     file_contents: Dict[str, str] = Field(description="The file contents of the files output")
 
@@ -46,36 +45,55 @@ class Task(BaseModel):
     error: str = Field(default="", description="The error output of the task")
 
 
-class AgentTaskChannel(Channel):
+class AgentTaskChannel(PyChannel):
 
     def __init__(
-            self,
-            name: str,
-            description: str,
-            instructions: str,
-            tools: List[Tool]=None,
-            storage: Storage=None,
-            task_done_callback: Callable[[Task, TaskOutputWithFileContents], Coroutine[Any, Any, None]]=None,
-            logger: LoggerItf=None,
+        self,
+        name: str,
+        description: str,
+        instructions: str,
+        agent_id: str,
     ) -> None:
-        self._id = uuid()
-        self._name = name
-        self._description = description
-        self._tools = tools or []
+        super().__init__(name=name, description=description, blocking=False)
         self._instructions = instructions
-        self._storage = storage
-        self.logger = logger or logging.getLogger("AgentTaskChannel")
+        self._agent_id = agent_id
+        self._storage = None
+        self._task_done_callback = None
+        self._agent = None
+        self._deps = None
+        self._logger = logging.getLogger("AgentTaskChannel")
 
-        root_dir = storage.abspath()
-        self.deps = create_default_deps(backend=LocalBackend(root_dir=root_dir))
-        self.agent = create_deep_agent(
-            instructions=instructions + self.inner_instructions(),
+    def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
+        ws = container.force_fetch(Workspace)
+        self._storage = ws.runtime().sub_storage("agent_tasks")
+        if env_logger := container.get(LoggerItf):
+            self._logger = env_logger
+
+        websearch_chan = VolcWebsearchChannel(
+            name="websearch",
+            description="The websearch channel",
+            api_key=os.environ["VOLC_WEBSEARCH_API_KEY"],
+        )
+
+        async def websearch(ctx: RunContext, query: str) -> CommandTaskResult:
+            return await websearch_chan.websearch(query)
+
+        tool = Tool(
+            function=websearch,
+            name=websearch_chan.name(),
+            description=websearch_chan.description(),
+        )
+
+        root_dir = self._storage.abspath()
+        self._deps = create_default_deps(backend=LocalBackend(root_dir=root_dir))
+        self._agent = create_deep_agent(
+            instructions=self._instructions + self.inner_instructions(),
             model=os.environ["PYDANTIC_AI_MODEL"],
-            include_todo=True,  # Task planning
-            include_filesystem=True,  # File read/write/edit/execute
-            include_subagents=True,  # Delegate to subagents
-            include_skills=True,  # Domain-specific skills from SKILL.md files
-            tools=self._tools,
+            include_todo=True,
+            include_filesystem=True,
+            include_subagents=True,
+            include_skills=True,
+            tools=[tool],
             output_type=TaskOutput,
             model_settings=AnthropicModelSettings(
                 anthropic_thinking=BetaThinkingConfigEnabledParam(
@@ -85,9 +103,31 @@ class AgentTaskChannel(Channel):
             ),
         )
 
-        self.task_done_callback = task_done_callback
+        eventbus = container.force_fetch(EventBus)
 
-        self._runtime: Optional[ChannelRuntime] = None
+        async def task_done_callback(task: Task, task_output: TaskOutputWithFileContents):
+            await eventbus.put(ProgramInputAgentEvent(
+                message=Message.new(name=f"__agent_task_{task.name}__").with_content(
+                    Text(text=f"任务ID：{task.id}，任务名：{task.name}，任务描述：{task.prompt}，状态：{task.status}"),
+                    Text(text=f"任务总结：{task_output.summary} 任务提示：{task_output.tips}"),
+                    *[
+                        Text(text=f"任务生成文件名：{filename}，任务生成文件内容：{content}")
+                        for filename, content in task_output.file_contents.items()
+                    ]
+                ),
+                agent_id=self._agent_id,
+                priority=1,
+            ))
+
+        self._task_done_callback = task_done_callback
+
+        self.build.command()(self.start)
+        self.build.command()(self.rerun)
+        self.build.context_messages(self.context_messages)
+        self.build.startup(self.startup)
+        self.build.close(self.close)
+
+        return super().bootstrap(container)
 
     def _get_task(self, task_id: str) -> Optional[Task]:
         tasks = self._list_tasks()
@@ -136,32 +176,23 @@ class AgentTaskChannel(Channel):
         ]
         return "\n".join(prompts)
 
-    def id(self) -> str:
-        return self._id
-
-    def name(self) -> str:
-        return self._name
-
-    def description(self) -> str:
-        return self._description
-
     async def _run(self, task: Task):
         try:
-            result = await self.agent.run(task.prompt, deps=self.deps)
+            result = await self._agent.run(task.prompt, deps=self._deps)
             task.output = result.output
             task.status = "done"
         except asyncio.CancelledError as e:
             task.status = "cancelled"
-            self.logger.warning(f"Task cancelled: {e}")
+            self._logger.warning(f"Task cancelled: {e}")
         except Exception as e:
             task.status = "error"
             task.error = str(traceback.format_exc())
-            self.logger.error(f"Error running task {task.id}: {e}")
+            self._logger.error(f"Error running task {task.id}: {e}")
         finally:
             self._update_tasks(task)
-            if self.task_done_callback:
+            if self._task_done_callback:
                 output = await self.get_output(task_id=task.id)
-                await self.task_done_callback(task, output)
+                await self._task_done_callback(task, output)
 
     async def start(self, name: str, prompt: str):
         """
@@ -222,7 +253,7 @@ class AgentTaskChannel(Channel):
         return None
 
     async def context_messages(self):
-        msg = Message.new(name=f"__agent_task_{self._name}__")
+        msg = Message.new(name=f"__agent_task_{self.name()}__")
 
         tasks = self._list_tasks()
 
@@ -260,84 +291,3 @@ class AgentTaskChannel(Channel):
                 updated.append(t)
 
         self._update_tasks(*updated)
-
-    def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
-        if self._runtime is not None and self._runtime.is_running():
-            return self._runtime
-
-        chan = PyChannel(name=self.name(), description=self.description())
-        chan.build.command()(self.start)
-        chan.build.command()(self.rerun)
-        # chan.build.command()(self.get_output)
-        chan.build.context_messages(self.context_messages)
-
-        chan.build.startup(self.startup)
-        chan.build.close(self.close)
-
-        self._runtime = chan.bootstrap(container=container)
-        return self._runtime
-
-
-class AgentTaskChannelProvider(Provider[AgentTaskChannel]):
-
-    def __init__(self, name: str, description: str, instructions: str, agent_id: str):
-        self._name = name
-        self._description = description
-        self._instructions = instructions
-        self._agent_id = agent_id
-
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        ws = con.force_fetch(Workspace)
-        storage: Storage = ws.runtime().sub_storage("agent_tasks")
-
-        websearch_chan = VolcWebsearchChannel(
-            name="websearch",
-            description="A channel for web search",
-            api_key=os.environ["VOLC_WEBSEARCH_API_KEY"],
-        )
-
-        async def websearch(ctx: RunContext, query: str) -> CommandTaskResult:
-            """Get the latitude and longitude of a location.
-
-            Args:
-                ctx: The context.
-                query: A description of a location.
-            """
-            # NOTE: the response here will be random, and is not related to the location description.
-            return await websearch_chan.websearch(query)
-
-        tool = Tool(
-            function=websearch,
-            name=websearch_chan.name(),
-            description=websearch_chan.description(),
-        )
-
-        eventbus = con.force_fetch(EventBus)
-        async def task_done_callback(task: Task, task_output: TaskOutputWithFileContents):
-            await eventbus.put(ProgramInputAgentEvent(
-                message=Message.new(name=f"__agent_task_{task.name}__").with_content(
-                    Text(text=f"任务ID：{task.id}，任务名：{task.name}，任务描述：{task.prompt}，状态：{task.status}"),
-                    Text(text=f"任务总结：{task_output.summary} 任务提示：{task_output.tips}"),
-                    *[
-                        Text(text=f"任务生成文件名：{filename}，任务生成文件内容：{content}")
-                        for filename, content in task_output.file_contents.items()
-                    ]
-                ),
-                agent_id=self._agent_id,
-                priority=1,  # 优先
-            ))
-
-        logger = con.get(LoggerItf)
-        return AgentTaskChannel(
-            name=self._name,
-            description=self._description,
-            instructions=self._instructions,
-            tools=[tool],
-            storage=storage,
-            task_done_callback=task_done_callback,
-            logger=logger,
-        )
-
