@@ -59,7 +59,7 @@ class WakenState(BaseAgentHook):
         self.mini.wake_up()
         await self.head_tracker.start()
         await self.eventbus.put(CTMLAgentEvent(
-            ctml="<reachy_mini:head_reset idle_mode=\"breathing\" />"
+            ctml="<reachy_mini:head_reset idle_mode=\"breathing\" /><say>hello 我是小灵 大家好</say>"
         ))
         self._base_proactive_prob = 0.001
         self._stranger_cooldown_until = 0.0

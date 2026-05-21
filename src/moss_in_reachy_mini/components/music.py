@@ -19,7 +19,7 @@ from ghoshell_moss import Message, Text
 from reachy_mini_dances_library import DanceMove
 from reachy_mini_dances_library.collection.dance import AVAILABLE_MOVES
 
-from framework.abcd.agent_event import CTMLAgentEvent, ReactAgentEvent
+from framework.abcd.agent_event import CTMLAgentEvent, ReactAgentEvent, ProgramInputAgentEvent
 from framework.abcd.agent_hub import EventBus
 from framework.moss_contrib.ctml_repo import CtmlRepo
 from moss_in_reachy_mini.components.sound import Sound
@@ -41,7 +41,7 @@ _AUTO_SLOW_DANCES = [
 _AUTO_RGB_MODES = ["all", "alter", "running", "gradient", "meteor", "sparkle", "bounce", "strobe", "fire", "chase_clear", "cylon", "heartbeat", "disco", "rainbow_pulse"]
 
 _BILIBILI_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
     "Referer": "https://www.bilibili.com",
 }
 
@@ -102,6 +102,7 @@ class MusicSearch:
         self._sound = sound
         self._eventbus = eventbus
         self._ctml_repo = ctml_repo
+        self._emotion_descriptions: dict[str, str] = self._load_emotion_descriptions(workspace)
         self._cache_dir = Path(workspace.runtime().abspath()) / "music_cache"
         self._cache_dir.mkdir(parents=True, exist_ok=True)
         self._index_path = self._cache_dir / "index.json"
@@ -158,6 +159,27 @@ class MusicSearch:
                 logger.warning("Failed to load music cache index, starting fresh")
         return {}
 
+    @staticmethod
+    def _load_emotion_descriptions(workspace: Workspace) -> dict[str, str]:
+        """从 reachy_mini_emotions/*.json 读取每个 emotion 的 description 字段。返回 {name: description}"""
+        result = {}
+        try:
+            storage = workspace.configs().sub_storage("reachy_mini_emotions")
+            for filename in storage.dir("", False):
+                if not filename.endswith(".json"):
+                    continue
+                name = filename[:-5]  # strip .json
+                try:
+                    data = json.loads(storage.get(filename))
+                    desc = data.get("description", "")
+                    if desc:
+                        result[name] = desc
+                except Exception:
+                    pass
+        except Exception:
+            logger.warning("Failed to load emotion descriptions")
+        return result
+
     def _save_index(self) -> None:
         self._index_path.write_text(
             json.dumps(self._index, ensure_ascii=False, indent=2),
@@ -184,6 +206,9 @@ class MusicSearch:
         if self._session is None:
             self._session = requests.Session()
             self._session.headers.update(_BILIBILI_HEADERS)
+            sessdata = os.getenv("BILIBILI_SESSDATA", "")
+            if sessdata:
+                self._session.cookies.set("SESSDATA", sessdata, domain=".bilibili.com")
             try:
                 self._session.get("https://www.bilibili.com", timeout=10)
             except Exception:
@@ -198,9 +223,12 @@ class MusicSearch:
         url = "https://api.bilibili.com/x/web-interface/search/type"
         params = {"search_type": "video", "keyword": query, "page_size": count}
         try:
-            resp = self._get_session().get(url, params=params, timeout=10).json()
-        except Exception:
-            logger.exception("Bilibili search request failed")
+            resp = self._get_session().get(
+                url, params=params, timeout=10,
+                headers={"Referer": "https://search.bilibili.com"},
+            ).json()
+        except Exception as e:
+            logger.warning("Bilibili search request failed: %s", e)
             return []
 
         if resp.get("code") != 0 or not resp.get("data", {}).get("result"):
@@ -517,83 +545,148 @@ class MusicSearch:
 
     async def _push_rich_choreography_event(self, song: dict, remaining_s: float | None = None, save_name: str | None = None) -> None:
         """rich 模式：让 LLM 一次性编排整首歌，直接内联输出执行。"""
+        from moss_in_reachy_mini.components.body import EMOJI_MAP
         title = song.get("title", "")
         artist = song.get("artist", "")
         bpm = song.get("bpm", 0)
         duration_s = remaining_s if remaining_s is not None else song.get("duration_s", 0)
         beat_dur = round(60.0 / bpm, 2) if bpm > 0 else 0.5
+        bar_dur = round(beat_dur * 4, 2)
 
-        # Build dance duration table (fixed at DanceMove.default_bpm=114)
+        # 根据 BPM 判断歌曲能量风格
+        if bpm >= 130:
+            energy = "高能快歌"
+            style_hint = "节奏密集、爆发力强"
+        elif bpm >= 90:
+            energy = "中等节奏"
+            style_hint = "律动感强、张弛有度"
+        else:
+            energy = "慢歌/抒情"
+            style_hint = "情感丰富、节奏舒缓"
+
+        # Build dance duration table with style tags (全部 20 种，标签仅供参考)
         internal_beat_dur = 60.0 / DanceMove.default_bpm
+        _DANCE_STYLE = {
+            "headbanger_combo":    "高能爆发",
+            "chicken_peck":        "高能爆发",
+            "yeah_nod":            "高能爆发",
+            "neck_recoil":         "高能爆发",
+            "grid_snap":           "高能爆发",
+            "sharp_side_tilt":     "高能爆发",
+            "side_to_side_sway":   "律动流畅",
+            "groovy_sway_and_roll":"律动流畅",
+            "chin_lead":           "律动流畅",
+            "uh_huh_tilt":         "律动流畅",
+            "side_glance_flick":   "律动流畅",
+            "pendulum_swing":      "律动流畅",
+            "simple_nod":          "趣味个性",
+            "head_tilt_roll":      "趣味个性",
+            "dizzy_spin":          "趣味个性",
+            "stumble_and_recover": "趣味个性",
+            "polyrhythm_combo":    "长段展示",
+            "interwoven_spirals":  "长段展示",
+            "side_peekaboo":       "长段展示",
+            "jackson_square":      "长段展示",
+        }
         dance_lines = []
         for name, move in AVAILABLE_MOVES.items():
             _func, _params, meta = move
             beats = meta.get("default_duration_beats", 4)
-            dance_dur = round(internal_beat_dur * beats, 1)
-            total_dur = round(dance_dur + _HEAD_RESET_OVERHEAD, 1)
-            dance_lines.append(f"  {name}: {total_dur}s")
+            total_dur = round(internal_beat_dur * beats + _HEAD_RESET_OVERHEAD, 1)
+            tag = _DANCE_STYLE.get(name, "")
+            dance_lines.append(f"  {name}: {total_dur}s [{tag}]")
         dance_table = "\n".join(dance_lines)
 
+        # 构建 emoji → 动作描述 的完整列表（从 json 文件读取）
+        from moss_in_reachy_mini.components.body import EMOJI_MAP
+        all_valid = set(EMOJI_MAP.keys())
+        # name→emoji 反查表
+        name_to_emoji = {v: k for k, v in EMOJI_MAP.items()}
+        emoji_lines = []
+        for name, desc in sorted(self._emotion_descriptions.items()):
+            emoji = name_to_emoji.get(name)
+            if emoji and emoji in all_valid:
+                emoji_lines.append(f"  {emoji} ({name}): {desc}")
+        emoji_table = "\n".join(emoji_lines)
+
+        # 估算段落时间轴
+        intro_end = round(duration_s * 0.12, 1)
+        verse_end = round(duration_s * 0.45, 1)
+        chorus_end = round(duration_s * 0.75, 1)
+        bridge_end = round(duration_s * 0.88, 1)
+        outro_end = round(duration_s, 1)
+
         prompt = (
-            f"歌曲 {title} - {artist} 正在播放（BPM={bpm}，剩余时长{duration_s}秒）。\n"
-            f"请编排覆盖整首歌剩余时长的舞蹈动作序列。\n"
+            f"歌曲《{title}》- {artist} 正在播放。\n"
+            f"风格：{energy}（BPM={bpm}，{style_hint}）\n"
+            f"剩余时长：{duration_s}秒，每拍：{beat_dur}s，每小节（4拍）：{bar_dur}s\n"
             f"\n"
-            f"=== 节拍信息 ===\n"
-            f"每拍时长: {beat_dur}s（BPM={bpm}）\n"
-            f"系统会自动将每个动作对齐到最近的节拍点。\n"
-            f"=== RGB灯光（当有rgb通道时，必须输出多个rgb:bpm_flash命令，穿插在整个编排中）===\n"
-            f"- <rgb:bpm_flash bpm=... mode=... duration=...>\n"
-            f"- 每个bpm_flash的duration不要超过{round(beat_dur * 16, 1)}秒（约16拍），每隔{round(beat_dur * 8, 1)}~{round(beat_dur * 16, 1)}秒切换一次mode\n"
-            f"- 模式选用指南（根据音乐情绪和段落选择）：\n"
-            f"  * all       全带随机色每拍暴闪 → 最高能，适合副歌高潮、drop段\n"
-            f"  * disco     每拍4次快速换色   → 强烈节奏感，适合快节奏舞曲、高潮\n"
-            f"  * strobe    每拍3次快闪        → 极端刺激，适合EDM drop、最高潮的短暂瞬间\n"
-            f"  * meteor    4路流星积累        → 动感速度感，适合副歌上升段、rap段\n"
-            f"  * sparkle   散点随机亮         → 闪烁星光感，适合副歌、欢快段落\n"
-            f"  * alter     全带整体换色       → 稳定律动感，适合主歌、mid段\n"
-            f"  * running   单点跑马积累       → 逐渐铺满的期待感，适合前奏、intro\n"
-            f"  * chase_clear 单点清屏移动     → 极简追逐感，适合安静段落、间奏\n"
-            f"  * bounce    两点从两端汇聚     → 对称律动，适合bridge、过渡段\n"
-            f"  * cylon     红点来回弹跳       → 机械感，适合电子感强的段落\n"
-            f"  * heartbeat 双脉冲心跳         → 情感张力，适合情绪爆发前的蓄力段\n"
-            f"  * rainbow_pulse 彩虹色逐拍推进 → 梦幻色彩，适合欢快轻盈的段落\n"
-            f"  * gradient  亮度50/100交替     → 最柔和律动，适合慢歌、轻柔段落\n"
-            f"  * fire      暖色循环           → 热烈温暖，适合慢歌高潮、情感段落\n"
-            f"=== 机械臂（**必须**加入到可用动作CTML命令）\n"
-            f"- <jetarm:motion ...>"
+            f"=== 动作语义 ===\n"
+            f"你有三类物理动作可以自由组合，每类都有明确的身体语言意图：\n"
             f"\n"
-            f"=== 动作时长表（固定，不随歌曲BPM变化）===\n"
+            f"【dance】持续 2.6~5.8s 的完整律动段，身体做节拍性的循环或连续运动。\n"
+            f"  用在：需要持续律动感的拍段，一个 dance 覆盖 1~2 小节\n"
+            f"\n"
+            f"【emotion】持续约 1.5s 的瞬间姿态定格，像舞台上的一个 pose 或表情瞬间。\n"
+            f"  emotion 是比 dance 更短、更灵活的动作单元，可以单独使用，也可以连续叠加 2~3 个。\n"
+            f"  多个 emotion 连续叠加：快速变换 pose，制造高密度的表情变化\n"
+            f"  emotion 在节拍强点出现：踩准拍点的一瞬间定格，比 dance 更精准地命中节拍\n"
+            f"  用在：段落开头的姿态宣示、强拍节点的爆发、dance 之间的衔接、尾奏的收束\n"
+            f"\n"
+            f"【head_move + antennas_move】身体局部的细节律动，叠加在 dance/emotion 空隙里。\n"
+            f"  head_move（yaw -60~+60°，pitch -40~+40°）：甩头、点头、侧看，强化节拍感\n"
+            f"  antennas_move（left/right 0.0~1.0）：天线摆动，增加活泼感和情绪层次\n"
+            f"  参数每次都要变，不要重复相同数值\n"
+            f"\n"
+            f"=== 段落策略（仅参考，按你对歌曲的感受调整）===\n"
+            f"  前奏 0s~{intro_end}s：antennas 低压蓄力，sleep 留白，RGB: running/chase_clear\n"
+            f"  主歌 {intro_end}s~{verse_end}s：律动流畅类 dance + 情感/开放类 emotion 自由组合\n"
+            f"  副歌 {verse_end}s~{chorus_end}s：爆发舞动类 emotion 密集出现，高能 dance，RGB: all/disco/strobe\n"
+            f"  bridge {chorus_end}s~{bridge_end}s：个性/意外类 emotion，antennas 大幅摆动，RGB: heartbeat/rainbow_pulse\n"
+            f"  尾奏 {bridge_end}s~{outro_end}s：sleep 留白，收势类 emotion 结束\n"
+            f"\n"
+            f"=== 舞蹈动作库（全部可用）===\n"
             f"{dance_table}\n"
-            f"  emotion: ~1.5s\n"
-            f"  head_move: 由duration参数决定\n"
-            f"  antennas_move: 由duration参数决定\n"
             f"\n"
-            f"=== 可用动作CTML命令 ===\n"
-            f"- <jetarm:motion ...> 机械臂舞蹈动作\n"
-            f'- <reachy_mini:dance name="..."/>  舞蹈动作\n'
-            f'- <reachy_mini:emotion emoji="..."/>  表情动作\n'
-            f'- <reachy_mini:head_move yaw=".." pitch=".." duration=".."/>  头部律动\n'
-            f'- <reachy_mini:antennas_move left=".." right=".." duration=".."/>  天线摆动\n'
-            f'- <sleep duration=".."/>  节拍停顿（用beat的倍数：{beat_dur}s=一拍，{round(beat_dur * 2, 2)}s=两拍）\n'
+            f"=== emotion 动作库（全部可用，每种都是真实物理动作）===\n"
+            f"{emoji_table}\n"
+            f"用法：<reachy_mini:emotion emoji=\"💃\"/>\n"
             f"\n"
-            f"=== 编排要求 ===\n"
-            f"1. 直接输出完整的动作序列，总时长覆盖{duration_s}秒（不要使用loop，逐个写出每个动作）\n"
-            f"2. 动作要多样化，不要连续重复相同动作，尽量用到不同的dance\n"
-            f"3. 用<sleep duration=\"{beat_dur}\"/>在动作间插入节拍停顿，踩准节奏\n"
-            f"4. head_move和antennas_move穿插在dance之间增加表现力\n"
-            f"5. 根据歌曲风格搭配（快歌→headbanger_combo/chicken_peck，慢歌→pendulum_swing/side_to_side_sway）\n"
-            f"6. 高潮段密集动作，安静段多用sleep留白\n"
-            f"7. 不要说话，只输出CTML动作标签\n"
-            f"8. 必须使用机械臂动作\n"
+            f"=== RGB 灯光（随段落切换，每段 duration ≤ {round(beat_dur * 16, 1)}s）===\n"
+            f"<rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
+            f"  前奏/间奏: running, chase_clear, bounce\n"
+            f"  主歌: alter, gradient, heartbeat, cylon\n"
+            f"  副歌/高潮: all, disco, strobe, meteor, sparkle\n"
+            f"  bridge: heartbeat, rainbow_pulse, fire\n"
+            f"  慢歌通用: fire, gradient, rainbow_pulse\n"
+            f"\n"
+            f"=== 机械臂（**必须**穿插）===\n"
+            f"<jetarm:motion .../>\n"
+            f"=== 机器狗（**必须**穿插）===\n"
+            f"叫声：<xgo:bark .../>\n"
+            f"动作：<xgo:action .../>或者是<xgo:move .../>\n"
+            f"\n"
+            f"=== 节拍停顿 ===\n"
+            f"<sleep duration=\"{beat_dur}\"/>（一拍）  <sleep duration=\"{bar_dur}\"/>（一小节）\n"
+            f"\n"
+            f"=== 编排原则 ===\n"
+            f"1. 总时长覆盖 {duration_s}s，逐个写出每个动作，不要用 loop\n"
+            f"2. 根据音乐感受自由决定每个位置用 dance 还是 emotion，不受固定比例约束\n"
+            f"   —— 副歌高潮可以连续多个 emotion 密集爆发，主歌可以 dance 为主偶尔插 emotion\n"
+            f"   —— 让每个动作的出现都有音乐上的理由，而不是按规则填空\n"
+            f"3. dance 尽量用到多种不同动作，不连续重复同一个\n"
+            f"4. emotion 的 emoji 尽量丰富多变，同一 emoji 不要反复出现\n"
+            f"5. 不同段落的动作组合要有明显的情绪对比\n"
+            f"6. 不要说话，只输出 CTML 动作标签\n"
         )
         if save_name:
             prompt += (
-                f"8. **必须**：把所有动作序列整体包在 <save_ctml name=\"{save_name}\">...</save_ctml> 里，"
+                f"11. **必须**：把所有动作序列整体包在 <save_ctml name=\"{save_name}\">...</save_ctml> 里，"
                 f"系统会自动保存并执行\n"
             )
         logger.info("Pushing rich choreography for %s (BPM=%d, %.1fs)", title, bpm, duration_s)
-        await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
+        await self._eventbus.put(ProgramInputAgentEvent(
+            prompt=Message.new(role="system").with_content(Text(text=prompt)),
             priority=0,
         ))
 
@@ -774,7 +867,7 @@ class MusicSearch:
     # Public async API (exposed as CTML commands)
     # ------------------------------------------------------------------
 
-    async def play_music(self, query: str, count: int = 1, duration: float = -1.0, continuous: bool = False, refresh: bool = False) -> str:
+    async def play_music(self, query: str, count: int = 1, duration: float = -1.0) -> str:
         """搜索并播放音乐。query 必须是具体的「歌手+歌名」或「歌名」。
 
         禁止将用户的模糊描述（如"下雨天适合听的歌"）直接作为 query。
@@ -783,11 +876,9 @@ class MusicSearch:
         :param query: 具体歌名或歌手+歌名，如"周杰伦 晴天"、"光年之外"
         :param count: 播放歌曲数量，默认1
         :param duration: 不要传此参数，除非用户明确要求只听指定秒数。默认-1播完整首歌
-        :param continuous: 连续播放模式。当用户要求播放多首歌曲时设为True，播完后系统会提示你继续选歌
-        :param refresh: 强制重新生成编排并覆盖已保存的版本（rich模式有效）。用户说"重新编排"/"换个动作"时设为True
         """
-        continuous = continuous == "True"
-
+        continuous = False
+        refresh = False
         self._loop = asyncio.get_running_loop()
         self._refresh = refresh
 
