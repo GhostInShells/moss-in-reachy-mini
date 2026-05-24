@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from ghoshell_common.contracts import FileStorage, Workspace
-from ghoshell_container import Container, IoCContainer, Provider
+from ghoshell_moss.contracts import Workspace, Storage
+from ghoshell_container import Container, IoCContainer
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.mic_hub import MicHub, MicSubscription

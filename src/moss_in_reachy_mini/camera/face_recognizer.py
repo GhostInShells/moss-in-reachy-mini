@@ -15,8 +15,7 @@ from typing import Dict, List, Optional, Tuple, Any
 
 import cv2
 import numpy as np
-from ghoshell_common.contracts import Storage, LoggerItf
-from ghoshell_container import IoCContainer, Container
+from ghoshell_moss.contracts import Storage
 from insightface.app import FaceAnalysis
 from insightface.data import image
 from numpy.typing import NDArray
@@ -41,23 +40,10 @@ class FaceRecognizer:
             recognition_threshold: float = 0.5,
             device: str = "cpu",
             known_faces_storage: Optional[Storage] = None,
-            container: IoCContainer = None,
     ):
-        """
-        初始化人脸识别器
-
-        Args:
-            model_name: InsightFace模型名称
-            det_thresh: 检测阈值
-            det_size: 检测尺寸
-            recognition_threshold: 识别阈值
-            device: 设备 (cpu/cuda)
-            known_faces_storage: 已知人脸数据存储
-        """
         self.recognition_threshold = recognition_threshold
         self.device = device
-        self.container = Container(parent=container)
-        self.logger = self.container.get(LoggerItf) or logging.getLogger("FaceRecognizer")
+        self.logger = logging.getLogger("FaceRecognizer")
 
         # 初始化InsightFace应用
         try:

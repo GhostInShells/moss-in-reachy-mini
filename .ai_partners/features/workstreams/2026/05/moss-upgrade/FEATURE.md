@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: body/reachy-mini app 创建。Conversation 用户/AI 消息区分修复（_TurnRecord 新增 user_input 字段，存储层分离用户输入和系统上下文，model_history 使用纯用户文字重建历史）。下一步删除 framework/main.py 和 DecisionAgent。'
+status_note: '2026-05-24: 删除 AgentHub 体系（framework/abcd, framework/agent, framework/main.py, moss_in_reachy_mini/main.py, scripts, .workspace, old tests/examples）。清理共享文件中的 IoC Provider 类。framework/listener 只保留新异步代码。moss_in_reachy_mini/ 下硬件事关保留，后续处理。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -68,8 +68,16 @@ mode（运行场景，MOSS.modes.*）
 - [x] `Inject` descriptor（`framework/inject.py`，统一两阶段注入，消除 `= None`）
 - [x] experiment mode instructions / SystemPrompter 规则（`.moss_ws/MOSS.md` 正文作为 project prompt 注入；memory rules 已接入）
 - [x] MOSS Conversation 验证（Moment/Reaction/ModelContext + compact）
-- [ ] 删除 `framework/main.py`
-- [ ] 删除 `DecisionAgent` 相关代码
+- [x] 删除 `framework/main.py`
+- [x] 删除 `DecisionAgent` / `AgentHub` / `EventBus` / IoC Provider 体系
+- [x] `framework/listener/` 清理：只保留新异步代码（async_concepts, async_listener_service, async_states, async_pyaudio_input, async_volcengine_bm），删除 chat/ states/ callbacks/ lisenter_impl/ volcengine_bm/ concepts/trace.py
+- [x] `moss_in_reachy_mini/main.py`（旧入口）、scripts/、.workspace/ 删除
+- [x] `moss_in_reachy_mini/components/vision.py, music.py`、`state/chess.py, live.py`、`utils.py`、`audio/mic_hub.py`（Provider 已清理）删除
+- [x] `moss_in_reachy_mini/camera/` Provider 清理（CameraWorkerProvider, FrameHubProvider），face_recognizer 去 IoC 容器
+- [x] `moss_in_reachy_mini/components/sound.py`、`audio/mixer.py, player.py, file_player.py` 删除（未被新 MOSS 引用）
+- [x] `moss_in_reachy_mini/video/` Provider 清理（VideoRecorderWorkerProvider），导入切换到 MOSS
+- [x] 旧测试（tests/framework/）、旧示例（examples/）、旧文档（main_prompt.md, music_and_dance.md）删除
+- [ ] `moss_in_reachy_mini/components/vision.py, music.py`、`state/chess.py, live.py` 后续处理（仍引用 EventBus，未被新 body app 导入）
 
 **决策变更：** Websearch / Agent task 不拆 app，直接放 manifest channels。原因：它们都是 `PyChannel`，纯工具无硬件依赖，不需要独立进程生命周期。拆 app 的收益在硬件外设（躯体、直播源）上更大。
 

@@ -9,8 +9,6 @@ from typing import Literal, Optional
 import numpy as np
 import scipy.signal as signal
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_container import IoCContainer, Provider
-
 from framework.listener.async_concepts import AsyncAudioInput
 from framework.listener.configs import ListenerConfig
 

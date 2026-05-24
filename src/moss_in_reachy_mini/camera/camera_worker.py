@@ -12,8 +12,6 @@ import threading
 
 import cv2
 import numpy as np
-from ghoshell_common.contracts import Workspace
-from ghoshell_container import Provider, IoCContainer, INSTANCE
 from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation as R
 
@@ -271,21 +269,3 @@ class CameraWorker:
                 time.sleep(0.1)  # Longer sleep on error
 
         logger.debug("Camera worker thread exited")
-
-
-class CameraWorkerProvider(Provider[CameraWorker]):
-
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        mini = con.force_fetch(ReachyMini)
-        frame_hub = con.force_fetch(FrameHub)
-
-        ws = con.force_fetch(Workspace)
-        face_recognizer_storage = ws.configs().sub_storage("face_recognizer")
-
-        face_recognizer = FaceRecognizer(
-            known_faces_storage=face_recognizer_storage,
-        )
-        return CameraWorker(reachy_mini=mini, frame_hub=frame_hub, face_recognizer=face_recognizer)

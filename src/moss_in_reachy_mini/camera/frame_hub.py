@@ -4,7 +4,6 @@ import time
 from typing import Optional
 
 import numpy as np
-from ghoshell_container import IoCContainer, Provider
 from reachy_mini import ReachyMini
 
 logger = logging.getLogger(__name__)
@@ -63,12 +62,3 @@ class FrameHub:
             except Exception:
                 logger.exception("FrameHub error")
                 time.sleep(0.1)
-
-
-class FrameHubProvider(Provider[FrameHub]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> FrameHub:
-        mini = con.force_fetch(ReachyMini)
-        return FrameHub(mini)
