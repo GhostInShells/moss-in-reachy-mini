@@ -130,24 +130,22 @@ moss-run-ghost lynn --mode live_bilibili  # B站
 - [x] 6.3 Experiment mode channels（websearch、agent_task 入 `channels.py`）
 - [ ] 6.1 Conversation 实装
 
-### 7. Voice Input App（ConsolePTTChat → 独立 app）🔴
+### 7. Voice Input App（ConsolePTTChat → 独立 app）🟢
 
 将 `ConsolePTTChat` 的语音输入链路拆为独立 app `input/voice`，通过 **InputSignal 推送**给 ghost 的 mindflow。文字显示部分由 TUI 接管。
 
-**拆解原则：**
-
-| 保留（移入 app） | 丢弃（TUI 替代） |
-|---|---|
-| ThreadedListenerService（独立线程音频循环） | Rich console 流式显示 |
-| MicHub / PyAudio 音频采集 | conversation_history 管理 |
-| VAD 语音活动检测 | start/update/finalize_ai_response |
-| Volcengine BigModel ASR | add_user_message 显示 |
-| pynput PTT 触发（media_play_pause / Enter） | on_input_callback → EventBus |
+**进度（2026-05-24）：**
+- [x] ThreadedListenerService 提取（独立线程音频循环，与主 event loop 解耦）
+- [x] VoiceStatusDisplay 最小状态 TUI（idle/recording/sending 三态，流式覆盖打印 partial，_r\033[K 清行后打印 final）
+- [x] VoiceCallback（on_recognition is_last=True → add_input_signal + 1.5s dedup；is_last=False → show_partial）
+- [x] pynput PTT 触发（`VOICE_PTT_KEY` env var，默认 `media_play_pause`）
+- [x] `moss apps init input/voice` 创建 app，`moss apps test` 验证
+- [x] 通过 `matrix.session.add_input_signal(text)` 推送 InputSignal → Zenoh → Mindflow → ghost
 
 **Signal 通路：**
 
 ```
-pynput → MicHub → VAD → ASR → InputSignal → Signal → Zenoh topic → Mindflow.add_signal()
+pynput → MicHub → VAD → ASR → add_input_signal() → Zenoh → Mindflow.add_signal()
   → Input Nucleus (匹配 'input') → Impulse → challenge attention → ghost 思考
 ```
 
@@ -159,22 +157,32 @@ pynput → MicHub → VAD → ASR → InputSignal → Signal → Zenoh topic →
 ```
 .moss_ws/apps/input/voice/
 ├── APP.md          # app 元信息
-└── main.py         # 入口：Matrix.discover().run(provide_voice_input)
+└── main.py         # 入口：Matrix.discover().run(main)
 ```
 
 **启动方式：**
 ```bash
 moss-run-ghost lynn --mode experiment     # 启动 TUI + ghost
-python .moss_ws/apps/input/voice/main.py  # 独立进程，启动语音输入
+moss apps test input/voice                # 测试语音输入 app
 ```
 
-语音 app 可独立启停，不影响 ghost/TUI 运行。语音识别文本通过 Zenoh topic 以 `InputSignal` 形式推入 mindflow，与 TUI 文字输入走相同的 signal→impulse→attention 链路。
+语音 app 可独立启停，不影响 ghost/TUI 运行。语音识别文本通过 `matrix.session.add_input_signal()` 推入 mindflow，与 TUI 文字输入走相同的 signal→impulse→attention 链路。
 
 **与 ConsolePTTChat 的关键差异：**
 - 旧：`handle_voice_input()` → `on_input_callback()` → EventBus → AgentHub → MainAgent
-- 新：ASR 文本 → `InputSignal().to_signal(text)` → `TopicService.pub()` → Zenoh → Mindflow → ghost
+- 新：ASR 文本 → `matrix.session.add_input_signal(text)` → Zenoh → Mindflow → ghost
 - 旧：`ChatBroadcaster` → `update_ai_response()` → Rich console 流式显示
 - 新：ghost 输出由 TUI 渲染，voice app 不参与显示
+
+**拆解原则：**
+
+| 保留（移入 app） | 丢弃（TUI 替代） |
+|---|---|
+| ThreadedListenerService（独立线程音频循环） | Rich console 流式显示 |
+| MicHub / PyAudio 音频采集 | conversation_history 管理 |
+| VAD 语音活动检测 | start/update/finalize_ai_response |
+| Volcengine BigModel ASR | add_user_message 显示 |
+| pynput PTT 触发（media_play_pause / Enter） | on_input_callback → EventBus |
 
 ---
 
