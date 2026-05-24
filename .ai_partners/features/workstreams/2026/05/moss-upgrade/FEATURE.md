@@ -1,0 +1,163 @@
+---
+created: 2026-05-24
+depends: []
+description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆为 app，memory 用 scope 隔离
+milestone: null
+priority: P1
+status: in-progress
+status_note: 架构方向已确定，等待执行
+title: Moss Upgrade
+updated: '2026-05-24'
+---
+
+# Moss Upgrade
+
+## 背景
+
+项目从旧版 ghoshell_moss 升级到 v0.1.0-beta。新版提供 ghost runtime（自描述 Agent 运行时，内置 session/TUI）、mode（运行时场景切换）、app（独立进程外设）三层体系。
+
+当前入口：
+- `framework/main.py`：新版极简验证，`Host()` 启动但依赖手动注册，未入 mode
+- `moss_in_reachy_mini/main.py`：老版完整机器人，旧胶水代码
+
+## 三层架构
+
+```
+env manifests（共享基础设施，MOSS.manifests.*）
+├── zenoh, session, logger, tts, audio_player   ← infrastructure
+├── StorageMemory（文件存储，session_scope 隔离） ← 所有 mode 共享
+├── VolcWebsearchChannel                          ← 可复用
+└── AppStoreChannel
+
+apps（独立进程外设，apps/）
+├── body/reachy-mini     ← 躯体 channel 树（states/components/sound/music）
+├── live/douyin          ← 抖音直播
+├── live/bilibili        ← B站直播
+└── framework/memory      ← 现有
+
+mode（运行场景，MOSS.modes.*）
+├── experiment: framework/*                       纯软件，无躯体
+├── default:    framework/*, body/reachy-mini     桌面陪伴
+├── live_douyin:    framework/*, body/reachy-mini, live/douyin
+└── live_bilibili:  framework/*, body/reachy-mini, live/bilibili
+```
+
+## 目标
+
+### 1. Ghost Runtime 替换 AgentHub 体系
+
+用 MOSS ghost runtime 替换当前 `MainAgent`/`DecisionAgent`/`AgentHub`/`EventBus` 整套自建体系。
+
+**替换对照：**
+
+| 旧 | → 新 |
+|----|------|
+| `MainAgent.new()` / `DecisionAgent.new()` | ghost 定义 + `host.run_ghost()` |
+| `AgentHub` / `EventBus` | ghost runtime 内置事件 |
+| `StorageSession`（会话记录） | MOSS Conversation（Moment/Reaction/ModelContext）+ 轮次裁剪 |
+| `shell.main_channel.import_channels(...)` | ghost 声明依赖，自动注入 |
+| `common_dependencies()` 手动注册 | mode providers 自动发现 |
+
+**思路：** 不改核心业务逻辑（state、component 内部实现），只替换外层胶水代码。先 framework/experiment 模式跑通，再 extend 到 reachy mini。
+
+### 2. Memory 放 env manifest，session_scope 隔离
+
+`StorageMemory` 注册在 env manifests，所有 mode 共享同一个 Provider 声明。但路径动态绑定 `session_scope`，运行时切换。
+
+```
+.moss_ws/runtime/
+├── default/memory/     --scope default
+├── test/memory/        --scope test
+└── live/memory/        --scope live
+```
+
+```bash
+moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记忆
+```
+
+**为什么放 env 不放 mode：** 所有 mode 都需要 memory，只是数据不同。Provider 共享，数据通过 scope 隔离。保留了旧项目中切换 memory 文件夹的能力。
+
+### 3. 躯体拆为 App
+
+`MossInReachyMini` 整个类变成 `body/reachy-mini` app。通过 `matrix.provide_channel()` 把 `reachy_mini` channel 树挂上 Matrix。ghost 不 import 躯体代码，只消费 channel。
+
+- 没有躯体 app 的 mode（experiment），ghost 照样跑
+- `REACHY_MINI_MODE` env var 的 if/else 全部消失，变成 mode 选择
+- 加新躯体平台（未来的其他机器人）= 加一个 app 目录 + 一个 mode，ghost 零改动
+
+### 4. 直播源拆为 App，统一 Channel 契约
+
+每个直播平台一个 app（`live/douyin`、`live/bilibili`），提供相同契约的 channel（弹幕、礼物、直播间状态）。ghost 不感知底层平台。
+
+**切换方式：**
+
+```bash
+moss-run-ghost reachy-mini --mode live_douyin    # 抖音
+moss-run-ghost reachy-mini --mode live_bilibili  # B站
+```
+
+新增直播平台 = 一个 app 目录 + 一个 mode 声明，ghost 零改动。
+
+### 5. 可复用 Provider 放 env，专属放 mode
+
+- **env manifests**：`StorageMemory`、`VolcWebsearchChannel`、`AgentTaskChannel` 等 framework 和 reachy mini 都用的模块
+- **mode manifests**：mode 专属的 chat 实现（ConsoleChat/ConsolePTTChat）、ghost 定义
+- **apps**：独立生命周期的外设（躯体、直播源）
+
+### 6. moss-run-ghost TUI 跑通最小实现
+
+将 `framework/main.py` 的极简验证完整迁移到 MOSS 体系，`moss-run-ghost <ghost> --mode experiment` 启动 TUI 正常对话。experiment mode = 无躯体无直播，纯 framework 层。
+
+#### 6.1 Conversation 实装
+
+实现 MOSS Conversation（Moment/Reaction/ModelContext）+ ConversationStore，对标本项目的旧 Session。支持轮次裁剪（compact），历史过长时自动压缩早期轮次。
+
+#### 6.2 Memory 入 env manifest
+
+`StorageMemory` 注册在 env manifests，路径绑定 `session_scope` 实现数据隔离。framework 和后续 reachy mini 共用同一套 Provider，通过 `--scope` 切换记忆。
+
+#### 6.3 Experiment mode 声明 framework providers
+
+将 `framework/main.py` 中手动注册的 Provider（AgentTaskChannel、ChatBroadcaster、CtmlRepo 等）迁入 `MOSS.modes.experiment/providers.py`，manifest 自动发现替代手动注册。`VolcWebsearchChannel` 等共享模块放 env。
+
+#### 6.4 定义 framework ghost
+
+定义项目 ghost（可在 experiment mode 下运行），声明依赖的 channel、nuclei。ghost 封装原 `MainAgent` 的思考逻辑。
+
+#### 6.5 TUI 验证
+
+`moss-run-ghost <ghost> --mode experiment` 启动 TUI，验证能正常对话，Conversation 正确存储和裁剪。
+
+## 关键决策
+
+1. **Ghost runtime 全量替换**，不做兼容并存
+2. **Conversation 需要实装**：MOSS conversation（Moment 轮次 + Reaction 结果 + ModelContext）对标本项目旧 Session。ghost 当前未内置实现，需自行实现 ConversationStore + 轮次裁剪（save compact）
+3. **Memory 放 env**，session_scope 隔离数据，保留切换记忆的能力
+4. **躯体 = app**，mode 决定是否接躯体
+5. **直播源 = app**，统一 channel 契约，mode 决定接哪个平台
+6. **文字输入用 TUI**（moss-run-ghost 内置），**语音输入做成 app + nuclei**（独立 ASR 进程，signal 推给 ghost）
+7. **experiment mode → framework 先跑，default mode → reachy mini 后续**
+8. **渐进式**：先纯软件后硬件，核心业务逻辑不变
+
+## 输入渠道
+
+| 输入 | 形式 | 原因 |
+|------|------|------|
+| 文字 | TUI（moss-run-ghost 内置） | 一对一对话，天然匹配 |
+| 语音 | app（如 `input/voice`） | 独立进程采集+ASR，nuclei signal 推送；可启停、可切换 |
+
+## Ghost + Mode + Apps 关系
+
+```
+moss-run-ghost <ghost> --mode <mode>
+
+ghost = 大脑（谁在思考）
+mode  = 外设组合（接躯体？接哪个直播？）
+```
+
+| Mode | Apps 组合 | 场景 |
+|------|----------|------|
+| `experiment` | framework/* | 纯聊验证，无躯体无直播 |
+| `default` | framework/*, body/reachy-mini | 桌面陪伴，有躯体 |
+| `live_douyin` | framework/*, body/reachy-mini, live/douyin | 抖音开播 |
+| `live_bilibili` | framework/*, body/reachy-mini, live/bilibili | B站开播 |

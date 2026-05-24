@@ -11,9 +11,6 @@ from ghoshell_moss.host.providers.audio_player_provider import PyAudioPlayerProv
 from ghoshell_moss.core.resources.memory_registry import InMemoryResourceRegistryProvider
 from ghoshell_moss.host.fractal.zenoh_fractal import ZenohFractalHubProvider, ZenohFractalCellContractProvider
 
-from framework.agent.eventbus import EventBusProvider
-from framework.apps.live.douyin_live import DouyinLiveProvider
-
 moss_session_provider = WorkspaceSessionProvider()
 
 config_store_provider = HostEnvConfigStoreProvider()
@@ -37,9 +34,3 @@ resources_provider = InMemoryResourceRegistryProvider()
 fractal_hub_provider = ZenohFractalHubProvider()
 
 fractal_node_provider = ZenohFractalCellContractProvider()
-
-# MainAgent，待用ghost runtime替代
-eventbus = EventBusProvider()
-
-# 通用功能
-douyin_live_provider = DouyinLiveProvider()
