@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: Douyin 直播拆为 live/douyin app（EventBus 移除 → on_event 回调 → matrix.session.add_input_signal 推 ghost，ConfigType + YamlConfigStore 加载配置）。待人工端到端验证（需抖音开播环境）。'
+status_note: '2026-05-24: body/reachy-mini app 创建（moss apps init）。MossInReachyMini + 状态/组件 全部去 IoC/EventBus，EventBus 替换为直接回调（switch_state/emotion/head_reset）。主动交互/陌生人检测/music 暂留，后续走 Signal。app 通过 matrix.provide_channel() 暴露 reachy_mini channel。待硬件端到端验证。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -104,7 +104,27 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] 无串口不注册命令，仅 context_message 告知 LLM"RGB 不可用"
 - [ ] **TODO: 硬件 RGB 灯带实测**（需人工接 USB 串口灯带验证）
 
-**Reachy Mini 躯体（body/reachy-mini）🔴：** 待迁移。
+**Reachy Mini 躯体（body/reachy-mini）🟡：** 代码就位，待硬件验证。
+- [x] `moss apps init body/reachy_mini` 创建 app
+- [x] **去 IoC/EventBus**：`MossInReachyMini` 直接构造，`register_states()` 延迟注册打破循环依赖（states 需要 moss.switch_state 回调）
+- [x] **状态重构**：WakenState/BoringState/TeachingState/EnrollingState 全部移除 EventBus，替换为直接回调（`switch_state`/`emotion`/`head_reset`/`stop_tracking`/`start_tracking`）
+- [x] **组件清理**：Body（直接接收 emotions dict）、Head、Antennas、HeadTracker 均移除 IoC Provider
+- [x] **Channel 契约**：`reachy_mini` channel 提供 dance/emotion/head_move/head_reset/start_tracking_face/stop_tracking_face/antennas_move/antennas_reset/switch_state + context_messages + idle + lifecycle
+- [x] `moss apps list` 发现 app
+- [ ] **暂留**：主动交互 prompt、陌生人检测通知、music 播放 → 后续走 Signal 推 ghost
+- [ ] **TODO: 硬件端到端验证**（需 Reachy Mini 实机）
+- [ ] **TODO: 删除旧 `MossInReachyMiniProvider`、各 `Provider` 的引用**（旧 `main.py`、`ctml_video_recorder_demo.py` 仍 import 已删除的 Provider）
+
+**⚠️ 待解决：状态体系冲突**
+
+当前 `body/reachy-mini` 的状态机（`WakenState`/`BoringState`/`AsleepState` 等）继承自旧的 `BaseAgentHook(AgentHook)`，这套体系管理的是**硬件层**行为（电机启停、idle move、人脸追踪）。而 MOSS ghost runtime 自带一套 attention/nuclei/impulse 状态体系，管理的是**认知层**注意力和思维流转。
+
+两者的关系尚未理清：
+- 旧 `BaseAgentHook.on_idle()`/`on_responding()` 对应 ghost 的 attention 状态变化
+- 旧 `EventBus` 推 CTML 切状态 → 已改为直接回调，但状态切换的触发源（什么时候从 Waken → Boring → Asleep）仍由 idle loop 驱动
+- MOSS nuclei 的 `impulse → challenge attention` 链路可能是更自然的替代方案
+
+**后续方向：** 考虑将躯体状态接入 MOSS nuclei 体系，用 impulse 驱动状态切换，而非自行维护 idle loop 定时器。
 
 ### 4. 直播源拆为 App，统一 Channel 契约 🟡
 

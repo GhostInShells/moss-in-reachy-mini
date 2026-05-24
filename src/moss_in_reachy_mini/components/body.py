@@ -1,7 +1,4 @@
-from typing import List
-
-from ghoshell_container import IoCContainer, Provider, INSTANCE
-from ghoshell_moss import Command, PyCommand, Message, Text
+from ghoshell_moss import Message, Text
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 from reachy_mini import ReachyMini
 from reachy_mini.motion.recorded_move import RecordedMove
@@ -10,7 +7,6 @@ from reachy_mini_dances_library import DanceMove
 from reachy_mini_dances_library.collection.dance import AVAILABLE_MOVES
 
 from moss_in_reachy_mini.moves.head_move import HeadMove
-from moss_in_reachy_mini.utils import load_emotions
 
 
 EMOJI_MAP = {
@@ -99,9 +95,13 @@ EMOJI_MAP = {
 
 
 class Body:
-    def __init__(self, mini: ReachyMini, container: IoCContainer):
+    def __init__(self, mini: ReachyMini, emotions: dict = None):
         self.mini = mini
-        self._emotions_storage, self._emotions = load_emotions(container)
+        if emotions is not None:
+            self._emotions_storage = None
+            self._emotions = emotions
+        else:
+            self._emotions_storage, self._emotions = {}, {}
 
     async def dance(self, name: str):
         if not AVAILABLE_MOVES.get(name):
@@ -170,24 +170,5 @@ class Body:
         # return f"Name choices in \n{"\n".join(emotion_docstrings)}\n"
         return f"必须使用以下列表给定的emoji：{','.join(EMOJI_MAP.keys())}；万不可传非列表内的emoji"
 
-    def as_commands(self) -> List[Command]:
-        return [
-            PyCommand(
-                func=self.dance,
-                name="dance",
-                doc=self.dance_docstring(),
-            ),
-            PyCommand(
-                func=self.emotion,
-                name="emotion",
-                doc=self.emotion_docstring(),
-            )
-        ]
 
-class BodyProvider(Provider[Body]):
-    def singleton(self) -> bool:
-        return True
 
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        mini = con.force_fetch(ReachyMini)
-        return Body(mini, con)

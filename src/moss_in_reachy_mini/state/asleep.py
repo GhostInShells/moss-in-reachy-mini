@@ -1,5 +1,3 @@
-from ghoshell_container import Provider, IoCContainer
-from ghoshell_moss import Text, Message, PyChannel
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.state.abcd import BaseAgentHook
@@ -23,12 +21,3 @@ class AsleepState(BaseAgentHook):
 
     async def _run_idle_move(self):
         pass
-
-
-class AsleepStateProvider(Provider[AsleepState]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> AsleepState:
-        mini = con.force_fetch(ReachyMini)
-        return AsleepState(mini=mini)

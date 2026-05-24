@@ -3,13 +3,9 @@ import logging
 import time
 import numpy as np
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_container import Provider, Container, IoCContainer, INSTANCE
 from reachy_mini import ReachyMini
 from reachy_mini.utils import create_head_pose
-from reachy_mini.utils.interpolation import linear_pose_interpolation, delta_angle_between_mat_rot
 
-from framework.abcd.agent_hub import EventBus
-from framework.abcd.agent_event import VisionAgentEvent
 from moss_in_reachy_mini.camera.camera_worker import CameraWorker
 from moss_in_reachy_mini.camera.model import CameraFrame
 
@@ -18,10 +14,9 @@ from scipy.spatial.transform import Rotation as R
 
 class HeadTracker:
 
-    def __init__(self, mini: ReachyMini, camera_worker: CameraWorker, container: IoCContainer=None):
+    def __init__(self, mini: ReachyMini, camera_worker: CameraWorker, logger: LoggerItf = None):
         self._mini = mini
-        self._container = Container(parent=container)
-        self.logger = self._container.get(LoggerItf) or logging.getLogger("HeadTracker")
+        self.logger = logger or logging.getLogger("HeadTracker")
         self._camera_worker = camera_worker
 
         self.latest_frame: CameraFrame | None = None
@@ -73,14 +68,10 @@ class HeadTracker:
                     self.set_target_track_name("")
                     # 重置时间
                     self.track_lost_start_at = 0
-                    eventbus = self._container.get(EventBus)
-                    if eventbus:
-                        await eventbus.put(VisionAgentEvent(
-                            content=f"人脸跟随的目标{self.latest_frame.track_name}已丢失超过{self.track_lost_threshold}秒，你需要根据最新的视觉信息判断是换个人看，还是说只是遮挡了面部或者做点动作说点话来主动交互",
-                            images=[self.latest_frame.to_base64_image()],
-                            priority=-1,
-                            issuer="HeadTracker",
-                        ))
+                    self.logger.info(
+                        "Track lost: %s for > %ds",
+                        self.latest_frame.track_name, self.track_lost_threshold,
+                    )
                     return
                 continue
 
@@ -124,16 +115,6 @@ class HeadTracker:
     async def start(self):
         self._camera_worker.start()
 
-
-
-class HeadTrackerProvider(Provider[HeadTracker]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        mini = con.force_fetch(ReachyMini)
-        camera_worker = con.force_fetch(CameraWorker)
-        return HeadTracker(mini, camera_worker, con)
 
 
 class SmoothFilter:

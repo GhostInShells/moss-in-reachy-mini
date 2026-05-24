@@ -1,25 +1,26 @@
 import asyncio
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Optional
+from typing import Awaitable, Optional
 
 import cv2
-from ghoshell_common.contracts import LoggerItf, Workspace, Storage, FileStorage
-from ghoshell_container import IoCContainer, Provider
+from ghoshell_common.contracts import LoggerItf, Storage, FileStorage
 from reachy_mini import ReachyMini
 
-from framework.abcd.agent_event import CTMLAgentEvent
-from framework.abcd.agent_hub import EventBus
 from moss_in_reachy_mini.camera.camera_worker import CameraWorker
 from moss_in_reachy_mini.camera.face_recognizer import FaceRecognizer
 from moss_in_reachy_mini.state.abcd import BaseAgentHook
+
+# SwitchState callback type
+SwitchStateFn = Callable[[str, bool], Awaitable[None]]
 
 
 class EnrollingState(BaseAgentHook):
     """人脸注册状态"""
 
     NAME = "enrolling"
-    in_switchable = False  # 只能通过 start_face_registration 进入，不能直接 switch_state
+    in_switchable = False
     out_switchable = True
 
     def __init__(
@@ -27,8 +28,11 @@ class EnrollingState(BaseAgentHook):
         mini: ReachyMini,
         camera_worker: CameraWorker,
         face_recognizer: FaceRecognizer,
-        eventbus: EventBus,
-        storage: FileStorage|Storage,
+        storage: FileStorage | Storage,
+        switch_state: SwitchStateFn,
+        stop_tracking_fn=None,
+        head_reset_fn=None,
+        start_tracking_fn=None,
         logger: LoggerItf = None,
     ):
         super().__init__()
@@ -36,26 +40,28 @@ class EnrollingState(BaseAgentHook):
         self.camera_worker = camera_worker
         self.face_recognizer = face_recognizer
         self.logger = logger or logging.getLogger("EnrollingState")
-        self.eventbus = eventbus
         self.storage = storage
         self.target_name: Optional[str] = None
 
+        self._switch_state = switch_state
+        self._stop_tracking = stop_tracking_fn
+        self._head_reset = head_reset_fn
+        self._start_tracking = start_tracking_fn
+
         self._max_retries = 2
-        self._pose_wait_seconds = 8  # 拍照前等待用户调整姿势（需覆盖流式 TTS 播报时间 + 用户反应时间）
-        self._face_detect_attempts = 5  # 拍照时等待检测到人脸的最大尝试次数
-        self._verify_attempts = 3  # 验证识别时的最大尝试次数
+        self._pose_wait_seconds = 8
+        self._face_detect_attempts = 5
+        self._verify_attempts = 3
         self._registration_task: Optional[asyncio.Task] = None
         self._cancelled = False
 
     async def on_self_enter(self):
         self._cancelled = False
         self.mini.enable_motors()
-        await self.eventbus.put(CTMLAgentEvent(
-            ctml="""
-            <reachy_mini:stop_tracking_face />
-            <reachy_mini:head_reset idle_mode="hold" />
-            """
-        ))
+        if self._stop_tracking:
+            await self._stop_tracking()
+        if self._head_reset:
+            await self._head_reset(idle_mode="hold")
         self._registration_task = asyncio.create_task(self._start_registration_process())
 
     async def on_self_exit(self):
@@ -209,45 +215,19 @@ class EnrollingState(BaseAgentHook):
         return False
 
     async def _speak(self, text: str):
-        """通过 <say> CTML 标签直接触发 TTS，不经过 LLM"""
+        """TTS 播报 — 暂时仅打日志，后续接入 Signal 驱动 ghost 播报。"""
         if self._cancelled:
             return
-        await self.eventbus.put(CTMLAgentEvent(ctml=f"<say>{text}</say>"))
+        self.logger.info("Enrolling TTS: %s", text)
 
     async def _return_to_waken_state(self):
-        """返回唤醒状态"""
         if self._cancelled:
             return
-        await self.eventbus.put(CTMLAgentEvent(ctml='<reachy_mini:switch_state state_name="waken" />'))
+        await self._switch_state("waken", True)
 
     async def _return_to_waken_and_track(self):
-        """返回唤醒状态并自动开始追踪刚录入的用户"""
         if self._cancelled:
             return
-        await self.eventbus.put(CTMLAgentEvent(ctml=(
-            '<reachy_mini:switch_state state_name="waken" />'
-            f'<reachy_mini:start_tracking_face name="{self.target_name}"/>'
-        )))
-
-
-class EnrollingStateProvider(Provider[EnrollingState]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> EnrollingState:
-        mini = con.force_fetch(ReachyMini)
-        camera_worker = con.force_fetch(CameraWorker)
-        face_recognizer = camera_worker.face_recognizer
-        eventbus = con.force_fetch(EventBus)
-        workspace = con.force_fetch(Workspace)
-        storage = workspace.runtime().sub_storage("vision").sub_storage("faces")
-        logger = con.get(logging.Logger)
-
-        return EnrollingState(
-            mini=mini,
-            camera_worker=camera_worker,
-            face_recognizer=face_recognizer,
-            eventbus=eventbus,
-            storage=storage,
-            logger=logger,
-        )
+        await self._switch_state("waken", True)
+        if self._start_tracking:
+            await self._start_tracking(name=self.target_name)

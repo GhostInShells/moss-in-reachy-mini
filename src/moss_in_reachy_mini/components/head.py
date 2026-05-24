@@ -4,7 +4,6 @@ import logging
 from typing import Optional
 
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_container import Container, IoCContainer, Provider, INSTANCE
 from ghoshell_moss import PyChannel, Message, Text
 from reachy_mini import ReachyMini
 from reachy_mini.utils import create_head_pose
@@ -167,13 +166,3 @@ class Head:
             self.logger.info("Head on_idle task cancelled successfully")
 
 
-class HeadProvider(Provider[Head]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        mini = con.force_fetch(ReachyMini)
-        head_tracker = con.force_fetch(HeadTracker)
-        camera_worker = con.force_fetch(CameraWorker)
-        logger = con.get(LoggerItf)
-        return Head(mini, head_tracker, camera_worker, logger)
