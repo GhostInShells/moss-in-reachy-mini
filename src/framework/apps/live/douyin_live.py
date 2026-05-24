@@ -2,24 +2,19 @@ import asyncio
 import enum
 import json
 import logging
-import os
 import random
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Dict, Set
+from typing import Awaitable, Callable, List, Optional, Tuple, Dict, Set
 
-from ghoshell_common.contracts import YamlConfig, WorkspaceConfigs, FileStorage, LoggerItf
-from ghoshell_moss.contracts.workspace import Workspace, Storage
+from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.helpers import uuid
-from ghoshell_container import INSTANCE, Provider, IoCContainer
-from ghoshell_moss import Message, Text, PyChannel, ChannelRuntime, Channel
-from ghoshell_moss.core.concepts.channel import ChannelName
-from ghoshell_moss.core.py_channel import BaseStateChannel, PyChannelBuilder
+from ghoshell_moss.contracts import ConfigType
+from ghoshell_moss.contracts.workspace import Storage
+from ghoshell_moss import Message
 from pydantic import Field, BaseModel
 
-from framework.abcd.agent_event import ProgramInputAgentEvent
-from framework.abcd.agent_hub import EventBus
 from framework.apps.live.DouyinLiveWebFetcher.liveMan import DouyinLiveWebFetcher
 from framework.apps.live.DouyinLiveWebFetcher.protobuf.douyin import ChatMessage, GiftMessage, LikeMessage, \
     MemberMessage, \
@@ -29,8 +24,10 @@ from framework.apps.live.barrage_classify.config import Priority
 from framework.apps.utils import EnumEncoder
 
 
-class DouyinLiveConfig(YamlConfig):
-    relative_path = "douyin_live_config.yaml"
+class DouyinLiveConfig(ConfigType):
+    @classmethod
+    def conf_name(cls) -> str:
+        return "douyin_live/douyin_live_config"
 
     live_id: str = Field(default="", description="douyin live id")
 
@@ -87,6 +84,7 @@ class DouyinLiveEventType(enum.Enum):
 
 # ========== 直播间的历史记录 ==========
 class DouyinLiveEvent(BaseModel):
+
     # 唯一标识符，用于去重
     event_id: str = Field(default_factory=uuid, description="事件唯一ID")
 
@@ -248,10 +246,11 @@ class EventBuffer:
 
 class DouyinLive(DouyinLiveWebFetcher):
 
-    def __init__(self, eventbus: EventBus, history_storage: Storage, config: DouyinLiveConfig,
+    def __init__(self, on_event: Callable[["DouyinLiveEvent", "DouyinLiveUserHistory", str], Awaitable[None]],
+                 history_storage: Storage, config: DouyinLiveConfig,
                  logger: LoggerItf = None):
         super().__init__(config.live_id, logger=logger)
-        self.eventbus = eventbus
+        self._on_event = on_event
         self.history_storage = history_storage.sub_storage(f"live_id_{config.live_id}")
         self.config = config
         self.logger = logger or logging.getLogger("DouyinLive")
@@ -600,7 +599,7 @@ class DouyinLive(DouyinLiveWebFetcher):
 
     # ========= 实时处理 =========
     async def _run_realtime_processing(self):
-        """处理实时事件（P0和礼物）"""
+        """处理实时事件（P0和礼物），通过 _on_event 回调推送"""
         try:
             while True:
                 event = await self.realtime_queue.get()
@@ -611,7 +610,7 @@ class DouyinLive(DouyinLiveWebFetcher):
                     self.realtime_queue.task_done()
                     continue
 
-                # 标记为已处理（由MainAgent处理）
+                # 标记为已处理
                 event.mark_processed("main")
                 self.event_buffer.mark_processed(event.event_id)
                 self.stats["processed_events"] += 1
@@ -619,56 +618,19 @@ class DouyinLive(DouyinLiveWebFetcher):
                 # 获取用户历史
                 user_history = await self.get_user_history(event.user_id, event.user_name)
 
-                # 构建消息内容
-                message_content = []
-
-                # 根据事件类型选择不同的prompt
+                # 根据事件类型选择 prompt
                 if event.event_type in [
                     DouyinLiveEventType.super_gift,
                     DouyinLiveEventType.medium_gift,
-                    # DouyinLiveEventType.small_gift, 小礼物不打断感谢了
                 ]:
                     prompt = self.config.gift_prompt
-                    priority = 99  # 礼物最高优先级
-                    message_content.append(Text(text=prompt))
-                    overdue = 0
-                    can_resume = True
                 elif event.event_type == DouyinLiveEventType.chat:
                     prompt = self.config.p0_prompt
-                    priority = 1  # P0事件优先级
-                    message_content.append(Text(text=prompt))
-                    overdue = self.config.p0_overdue
-                    can_resume = False
                 else:
                     continue
 
-                # 添加当前事件
-                message_content.append(Text(text=event.to_natural()))
-
-                # 添加用户历史信息（如果存在）
-                if user_history.history:
-                    # 获取用户最近的历史事件（排除当前事件，最多10个）
-                    recent_history = user_history.get_history_events(max_count=self.config.max_user_history_size)
-                    if recent_history:
-                        message_content.append(Text(text=f"\n以下是用户 {event.user_name} 的历史交互记录，你不需要回答历史交互的具体内容，只需要关注用户的互动行为和情感状态："))
-                        for hist_event in recent_history:
-                            message_content.append(Text(text=f"  - {hist_event.to_natural()}"))
-
-                # 如果是核心用户，添加综合评价
-                if user_history.assessment and user_history.assessment.ai_profile:
-                    message_content.append(Text(text=f"\n用户 {event.user_name} 的综合评价：{user_history.assessment.ai_profile}"))
-
-                # 发送到事件总线
-                await self.eventbus.put(ProgramInputAgentEvent(
-                    message=Message.new(
-                        role="user",
-                        name=f"__douyin_live_{event.event_type.value}__"
-                    ).with_content(*message_content),
-                    priority=priority,
-                    overdue=overdue,
-                    agent_id="main",  # 指定由MainAgent处理
-                    resume_last_interrupted=can_resume,
-                ).to_agent_event())
+                # 通过回调推送给外部（MOSS app 负责转为 signal）
+                await self._on_event(event, user_history, prompt)
 
                 # 保存用户历史
                 self.save_queue.put_nowait((event.user_id, event.user_name, [event]))
@@ -878,54 +840,3 @@ class DouyinLive(DouyinLiveWebFetcher):
         """
         async with self._snapshot_lock:
             return self._current_snapshot.copy()
-
-    def as_channel(self):
-        chan = PyChannel(name="douyin_live", description="抖音直播间内可操作的command和上下文获取通道", blocking=True)
-
-        # 上下文消息
-        chan.build.context_messages(self.context_messages)
-
-        # 生命周期
-        chan.build.startup(self.start)
-        chan.build.close(self.stop)
-
-        return chan
-
-
-class DouyinLiveChannel(PyChannel):
-    def __init__(self):
-        self._id = uuid()
-        super().__init__(
-            name="douyin_live",
-            description="抖音直播间",
-            blocking=True,
-        )
-
-    def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
-        live = container.force_fetch(DouyinLive)
-        # 上下文消息
-        self.build.context_messages(live.context_messages)
-        # 生命周期
-        self.build.startup(live.start)
-        self.build.close(live.stop)
-        return super().bootstrap(container)
-
-
-class DouyinLiveProvider(Provider[DouyinLive]):
-
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        eventbus = con.force_fetch(EventBus)
-        ws = con.force_fetch(Workspace)
-        _storage: FileStorage | Storage = ws.configs().sub_storage("douyin_live")
-        config = WorkspaceConfigs(_storage).get_or_create(DouyinLiveConfig())
-        logger = con.get(LoggerItf)
-
-        return DouyinLive(
-            eventbus=eventbus,
-            history_storage=ws.runtime().sub_storage(os.environ.get("REACHY_MINI_MEMORY", "memory")),
-            config=config,
-            logger=logger
-        )

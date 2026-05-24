@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: Conversation 本地存储完善（.convo_index.yml 当前指针 + conversations.jsonl 全量索引，同 scope 重启自动续聊）。Storage 路径统一为 runtime/{module}/{scope}/（memory、agent_tasks、conversations）。下一步删除 framework/main.py 和 DecisionAgent。'
+status_note: '2026-05-24: Douyin 直播拆为 live/douyin app（EventBus 移除 → on_event 回调 → matrix.session.add_input_signal 推 ghost，ConfigType + YamlConfigStore 加载配置）。待人工端到端验证（需抖音开播环境）。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -32,14 +32,12 @@ env manifests（共享基础设施，MOSS.manifests.*）
 apps（独立进程外设，apps/）
 ├── body/reachy-mini     ← 躯体 channel 树（states/components/sound/music）
 ├── live/douyin          ← 抖音直播
-├── live/bilibili        ← B站直播
 └── framework/memory      ← 现有
 
 mode（运行场景，MOSS.modes.*）
 ├── experiment: framework/*                       纯软件，无躯体
 ├── default:    framework/*, body/reachy-mini     桌面陪伴
-├── live_douyin:    framework/*, body/reachy-mini, live/douyin
-└── live_bilibili:  framework/*, body/reachy-mini, live/bilibili
+└── live_douyin:    framework/*, body/reachy-mini, live/douyin
 ```
 
 ## 目标
@@ -108,15 +106,30 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 
 **Reachy Mini 躯体（body/reachy-mini）🔴：** 待迁移。
 
-### 4. 直播源拆为 App，统一 Channel 契约 🔴
+### 4. 直播源拆为 App，统一 Channel 契约 🟡
 
 每个直播平台一个 app（`live/douyin`、`live/bilibili`），提供相同契约的 channel（弹幕、礼物、直播间状态）。ghost 不感知底层平台。
+
+**Douyin（live/douyin）🟡：**
+- [x] `DouyinLive` 去 EventBus：`__init__` 接收 `on_event` async callback，`_run_realtime_processing()` 通过回调推送
+- [x] 删除 `DouyinLiveChannel`、`DouyinLiveProvider`、`as_channel()`（旧 IoC/EventBus 胶水）
+- [x] `DouyinLiveConfig` 迁移到 `ConfigType` + `conf_name()`（替代 `YamlConfig.relative_path`）
+- [x] 创建 `.moss_ws/apps/live/douyin/`（`APP.md` + `main.py`）
+- [x] MOSS app 事件通路：`on_event` 回调 → `matrix.session.add_input_signal(priority=99 for gifts)` → ghost
+- [x] Channel context_messages 提供直播间状态快照
+- [x] `live_id` 为空时优雅降级（channel 正常提供但不连接 WebSocket）
+- [ ] **人工端到端验证**：在抖音开播环境下，启动 `moss-run-ghost lynn --mode experiment`，确认：
+  - douyin_live channel 被发现并注入 ghost
+  - WebSocket 连接成功，收到弹幕/礼物/进入/关注事件
+  - 事件以 input signal 形式推给 ghost，ghost 能正常响应（感谢礼物、回应弹幕等）
+  - 礼物事件 priority=99，弹幕事件正常优先级
+  - 用户历史正确持久化到 `runtime/douyin_live/`
+  - `moss apps test live/douyin` 能独立启动和停止
 
 **切换方式：**
 
 ```bash
 moss-run-ghost lynn --mode live_douyin    # 抖音
-moss-run-ghost lynn --mode live_bilibili  # B站
 ```
 
 新增直播平台 = 一个 app 目录 + 一个 mode 声明，ghost 零改动。
@@ -234,6 +247,16 @@ articulate()
 - 配置放 `configs/conversation/` 而非 runtime storage，`max_turns` 是项目级设置
 - Storage 路径统一为 `runtime/{module}/{scope}/`（memory、agent_tasks、conversations），`sessions/` 留给 MOSS 框架自身
 
+### 已知问题：用户/AI 消息区分
+
+**现状：** `_TurnRecord` 存储 `(moment_json, logos_text)` 对。重建时 `moment_to_request(moment)` 将 Moment 转为 `ModelRequest`（user role），logos 转为 `ModelResponse`（assistant role）。pydantic-ai 层面 user/assistant 角色交替是正确的。
+
+**问题：** 当 Moment 包含 outcomes（工具执行反馈）或 perspectives（记忆上下文）时，`moment.as_request_messages()` 将所有内容（outcomes、perspectives、percepts）展平为一个 `ModelRequest` 的 `UserContent` 列表。消息级别的 `meta.tag`（区分 `system`/`user`）在 `messages_to_parts()` 适配器中被丢弃。模型看到一坨混合文本，无法区分"用户真正输入了什么"和"系统注入了什么上下文"。
+
+**改善方向：**
+- 存储层分离用户输入和系统上下文，而非整体序列化 Moment
+- 或者在重建时使用 role-aware 的消息转换，保留 MOSS `Message.meta.tag` 到 pydantic-ai 消息角色的映射
+
 ---
 
 ## 关键决策
@@ -251,7 +274,7 @@ articulate()
 
 ## 小提示
 
-- **import 规范**：`Storage`、`Workspace` 从 `ghoshell_moss.contracts` 引入（它 re-export 了 `ghoshell_common` 的同名类），不要直接依赖 `ghoshell_common.contracts`。`YamlConfig`、`WorkspaceConfigs` 等工具类仍从 `ghoshell_common` 引入。
+- **import 规范**：`Storage`、`Workspace`、`ConfigType`、`YamlConfigStore` 从 `ghoshell_moss.contracts` 引入，不要直接依赖 `ghoshell_common.contracts`。`LoggerItf` 从 `ghoshell_common.contracts` 引入。
 - **Channel 注入**：所有 channel 使用 `framework.inject.Inject` descriptor 标记容器注入依赖，`inject_from(self, container)` 在 `bootstrap()` 中统一 resolve。`self._ws: Workspace | None = None` → `_ws = Inject(Workspace)`。`Inject` 是 non-data descriptor，注入前误访问抛 `NotInjectedError`。
 
 ## 输入渠道
@@ -275,4 +298,3 @@ mode  = 外设组合（接躯体？接哪个直播？）
 | `experiment` | framework/* | 纯聊验证，无躯体无直播 |
 | `default` | framework/*, body/reachy-mini | 桌面陪伴，有躯体 |
 | `live_douyin` | framework/*, body/reachy-mini, live/douyin | 抖音开播 |
-| `live_bilibili` | framework/*, body/reachy-mini, live/bilibili | B站开播 |
