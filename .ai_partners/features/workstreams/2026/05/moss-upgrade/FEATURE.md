@@ -126,6 +126,54 @@ moss-run-ghost lynn --mode live_bilibili  # B站
 - [ ] 6.3 Experiment mode 声明 framework providers
 - [ ] 6.1 Conversation 实装
 
+### 7. Voice Input App（ConsolePTTChat → 独立 app）🔴
+
+将 `ConsolePTTChat` 的语音输入链路拆为独立 app `input/voice`，通过 **InputSignal 推送**给 ghost 的 mindflow。文字显示部分由 TUI 接管。
+
+**拆解原则：**
+
+| 保留（移入 app） | 丢弃（TUI 替代） |
+|---|---|
+| ThreadedListenerService（独立线程音频循环） | Rich console 流式显示 |
+| MicHub / PyAudio 音频采集 | conversation_history 管理 |
+| VAD 语音活动检测 | start/update/finalize_ai_response |
+| Volcengine BigModel ASR | add_user_message 显示 |
+| pynput PTT 触发（media_play_pause / Enter） | on_input_callback → EventBus |
+
+**Signal 通路：**
+
+```
+pynput → MicHub → VAD → ASR → InputSignal → Signal → Zenoh topic → Mindflow.add_signal()
+  → Input Nucleus (匹配 'input') → Impulse → challenge attention → ghost 思考
+```
+
+- 使用 MOSS 内置 `InputSignal`（`signal_name='input'`，`priority=NOTICE`）
+- 不定义新 signal 类型，voice input 和 TUI 文字 input 收敛到同一个 `InputSignal`
+- Ghost 不感知输入来源（TUI 还是语音）
+
+**App 结构：**
+```
+.moss_ws/apps/input/voice/
+├── APP.md          # app 元信息
+└── main.py         # 入口：Matrix.discover().run(provide_voice_input)
+```
+
+**启动方式：**
+```bash
+moss-run-ghost lynn --mode experiment     # 启动 TUI + ghost
+python .moss_ws/apps/input/voice/main.py  # 独立进程，启动语音输入
+```
+
+语音 app 可独立启停，不影响 ghost/TUI 运行。语音识别文本通过 Zenoh topic 以 `InputSignal` 形式推入 mindflow，与 TUI 文字输入走相同的 signal→impulse→attention 链路。
+
+**与 ConsolePTTChat 的关键差异：**
+- 旧：`handle_voice_input()` → `on_input_callback()` → EventBus → AgentHub → MainAgent
+- 新：ASR 文本 → `InputSignal().to_signal(text)` → `TopicService.pub()` → Zenoh → Mindflow → ghost
+- 旧：`ChatBroadcaster` → `update_ai_response()` → Rich console 流式显示
+- 新：ghost 输出由 TUI 渲染，voice app 不参与显示
+
+---
+
 ## 关键决策
 
 1. **Ghost 名 = Lynn（小灵）**，Reachy Mini 只是可插拔外设，不是 ghost 的核心
@@ -138,6 +186,10 @@ moss-run-ghost lynn --mode live_bilibili  # B站
 9. **文字输入用 TUI**（moss-run-ghost 内置），**语音输入做成 app + nuclei**（独立 ASR 进程，signal 推给 ghost）
 10. **experiment mode → framework 先跑，default mode → reachy mini 后续**
 11. **渐进式**：先纯软件后硬件，核心业务逻辑不变
+
+## 小提示
+
+- **import 规范**：`Storage`、`Workspace` 从 `ghoshell_moss.contracts` 引入（它 re-export 了 `ghoshell_common` 的同名类），不要直接依赖 `ghoshell_common.contracts`。`YamlConfig`、`WorkspaceConfigs` 等工具类仍从 `ghoshell_common` 引入。
 
 ## 输入渠道
 

@@ -1,4 +1,6 @@
 from ghoshell_moss.host.app_store_channel import AppStoreChannel
 
-# 定义环境发现的 apps.
+from framework.apps.memory.storage_memory import SimpleMemoryChannel
+
 apps = AppStoreChannel(name='apps')
+memory = SimpleMemoryChannel()
