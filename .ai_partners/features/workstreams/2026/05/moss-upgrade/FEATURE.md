@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: 2026-05-24: Lynn ghost + soul + channels 全部就位。websearch/agent_task 入 manifest，Inject descriptor 统一两阶段注入模式。下一步 experiment mode instructions + Conversation 验证。
+status_note: 2026-05-24: Lynn ghost + soul + channels 全部就位。websearch/agent_task 入 manifest，Inject descriptor 统一两阶段注入模式。SystemPrompter/instructions 已通过 MOSS.md project prompt 接入。下一步 Conversation 验证。
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -68,7 +68,7 @@ mode（运行场景，MOSS.modes.*）
 - [x] Websearch channel（`VolcWebsearchChannel` → `channels.py` manifest，API key 从 env 注入）
 - [x] Agent task channel（`AgentTaskChannel` → `channels.py` manifest，去 EventBus，`Inject` + `session_scope`）
 - [x] `Inject` descriptor（`framework/inject.py`，统一两阶段注入，消除 `= None`）
-- [ ] experiment mode instructions / SystemPrompter 规则
+- [x] experiment mode instructions / SystemPrompter 规则（`.moss_ws/MOSS.md` 正文作为 project prompt 注入；memory rules 已接入）
 - [ ] MOSS Conversation 验证（Moment/Reaction/ModelContext + compact）
 - [ ] 删除 `framework/main.py`
 - [ ] 删除 `DecisionAgent` 相关代码
