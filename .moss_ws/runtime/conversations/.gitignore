@@ -1,2 +1,4 @@
-*.convo.yaml
+*
+!.gitignore
+!README.md
 !uuid.convo.yaml

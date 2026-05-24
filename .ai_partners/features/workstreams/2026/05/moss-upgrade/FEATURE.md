@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: RGB 灯带拆为 body/rgb app（new_channel + matrix.provide_channel，无串口不注册命令）。删除旧 reflex_gui/streamlit_ui/news/zmq_test。下一步 Conversation 验证。'
+status_note: '2026-05-24: Conversation 本地存储完善（.convo_index.yml 当前指针 + conversations.jsonl 全量索引，同 scope 重启自动续聊）。Storage 路径统一为 runtime/{module}/{scope}/（memory、agent_tasks、conversations）。下一步删除 framework/main.py 和 DecisionAgent。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -69,7 +69,7 @@ mode（运行场景，MOSS.modes.*）
 - [x] Agent task channel（`AgentTaskChannel` → `channels.py` manifest，去 EventBus，`Inject` + `session_scope`）
 - [x] `Inject` descriptor（`framework/inject.py`，统一两阶段注入，消除 `= None`）
 - [x] experiment mode instructions / SystemPrompter 规则（`.moss_ws/MOSS.md` 正文作为 project prompt 注入；memory rules 已接入）
-- [ ] MOSS Conversation 验证（Moment/Reaction/ModelContext + compact）
+- [x] MOSS Conversation 验证（Moment/Reaction/ModelContext + compact）
 - [ ] 删除 `framework/main.py`
 - [ ] 删除 `DecisionAgent` 相关代码
 
@@ -80,10 +80,10 @@ mode（运行场景，MOSS.modes.*）
 `StorageMemory` 注册在 env manifests，所有 mode 共享同一个 Provider 声明。但路径动态绑定 `session_scope`，运行时切换。
 
 ```
-.moss_ws/runtime/sessions/
-├── default/simple_memory/     --scope default
-├── test/simple_memory/        --scope test
-└── live/simple_memory/        --scope live
+.moss_ws/runtime/memory/
+├── default/     --scope default
+├── test/        --scope test
+└── live/        --scope live
 ```
 
 ```bash
@@ -136,7 +136,7 @@ moss-run-ghost lynn --mode live_bilibili  # B站
 - [x] 6.5 TUI 验证
 - [x] 6.2 Memory 入 env manifest（`SimpleMemoryChannel` + `Inject` + `session_scope`）
 - [x] 6.3 Experiment mode channels（websearch、agent_task 入 `channels.py`）
-- [ ] 6.1 Conversation 实装
+- [x] 6.1 Conversation 实装
 
 ### 7. Voice Input App（ConsolePTTChat → 独立 app）🟢
 
@@ -192,6 +192,48 @@ moss apps test input/voice                # 测试语音输入 app
 | Volcengine BigModel ASR | add_user_message 显示 |
 | pynput PTT 触发（media_play_pause / Enter） | on_input_callback → EventBus |
 
+### 8. Conversation 本地存储 + 轮次裁剪 🟢
+
+基于 `ghoshell_moss` 的 `Conversation`/`ConversationStore` ABC 实现本地文件持久化。`LynnGhost` 继承 `Atom`，覆写 `model_history()` 和 `save_model_request()` 接入 ConversationStore。
+
+**存储路径：**
+
+```
+runtime/conversations/{scope}/
+├── .convo_index.yml         # current_id 指针，重启续聊
+├── conversations.jsonl       # 全量索引（ConversationMeta 列表）
+└── {uuid}.convo.json         # 对话内容（_FileData: meta + turns）
+```
+
+启动时 `store.get_current()` 读 `.convo_index.yml` → 加载对应对话文件，同 scope 重启自动续聊。`create()` 生成新 UUID，更新 index + jsonl。`switch(id)` 切换活跃对话。
+
+**配置：** `.moss_ws/configs/conversation/conversation.yml`
+
+```yaml
+max_turns: 20  # 保留的最大轮次，超过截断
+```
+
+**关键文件：**
+- `src/framework/apps/conversation/local_store.py` — `LocalConversation` + `LocalConversationStore`（index/jsonl 读写、get_current/create/switch/list_all）
+- `.moss_ws/src/MOSS/ghosts/lynn.py` — `LynnGhost(Atom)` + `LynnMeta(AtomMeta)`，`_get_conversation()` 调用 `store.get_current()`
+- `.moss_ws/configs/conversation/conversation.yml` — 轮次配置
+
+**数据流：**
+```
+articulate()
+  → model_history(): Conversation.turns → Moment.model_validate_json → ModelRequest/ModelResponse
+  → [model call]
+  → save_model_request(moment, response): append_with_logos(moment, logos) → flush()
+```
+
+**设计决策：**
+- `LynnGhost` 覆写两个方法，不改 `Atom` 源码（`Atom` 在 ghoshell_moss wheel 中）
+- 每轮存储 `(moment_json, logos_text)` 对，直接可重建 pydantic-ai `ModelMessage` 列表
+- `.convo_index.yml` 做当前指针，符合 MOSS `ConversationStore` ABC 的 key-value 理念，指针属于应用层补充
+- `conversations.jsonl` 做全量索引（MOSS 原生约定），支持 list/limit/order
+- 配置放 `configs/conversation/` 而非 runtime storage，`max_turns` 是项目级设置
+- Storage 路径统一为 `runtime/{module}/{scope}/`（memory、agent_tasks、conversations），`sessions/` 留给 MOSS 框架自身
+
 ---
 
 ## 关键决策
@@ -199,7 +241,7 @@ moss apps test input/voice                # 测试语音输入 app
 1. **Ghost 名 = Lynn（小灵）**，Reachy Mini 只是可插拔外设，不是 ghost 的核心
 2. **DecisionAgent 丢弃**，不迁移
 3. **Ghost runtime 全量替换**，不做兼容并存
-5. **Conversation 需要实装**：MOSS conversation（Moment 轮次 + Reaction 结果 + ModelContext）对标本项目旧 Session。ghost 当前未内置实现，需自行实现 ConversationStore + 轮次裁剪（save compact）
+5. **Conversation 已实装**：`LocalConversationStore` + `LynnGhost` 覆写 `model_history()`/`save_model_request()`，轮次通过 `configs/conversation/conversation.yml` 配置，数据存 `.moss_ws/runtime/conversations/`。替换旧 `StorageSession`（JSON blob + TurnAddition）。
 6. **Memory 放 env**，session_scope 隔离数据，保留切换记忆的能力
 7. **躯体 = app**，mode 决定是否接躯体
 8. **直播源 = app**，统一 channel 契约，mode 决定接哪个平台

@@ -33,7 +33,7 @@ def _read_md(storage: Storage, filename: str) -> str:
 class SimpleMemoryChannel(PyChannel):
     """Memory channel — session_scope 隔离的文件持久化记忆。
 
-    路径约定: .moss_ws/runtime/<session_scope>/simple_memory/
+    路径约定: .moss_ws/runtime/memory/<session_scope>/
     """
 
     _ws = Inject(Workspace)
@@ -55,7 +55,7 @@ class SimpleMemoryChannel(PyChannel):
 
     def _storage(self) -> Storage:
         scope = self._session.session_scope
-        return self._ws.runtime().sub_storage("sessions").sub_storage(scope).sub_storage("simple_memory")
+        return self._ws.runtime().sub_storage("memory").sub_storage(scope)
 
     def _meta(self) -> MetaConfig:
         if self._meta_config is None:

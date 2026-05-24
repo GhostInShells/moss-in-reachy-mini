@@ -69,7 +69,7 @@ class AgentTaskChannel(PyChannel):
 
     def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
         inject_from(self, container)
-        self._storage = self._ws.runtime().sub_storage("sessions").sub_storage(self._session.session_scope).sub_storage("agent_tasks")
+        self._storage = self._ws.runtime().sub_storage("agent_tasks").sub_storage(self._session.session_scope)
         if env_logger := container.get(LoggerItf):
             self._logger = env_logger
 
