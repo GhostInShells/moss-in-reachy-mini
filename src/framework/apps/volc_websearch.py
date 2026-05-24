@@ -3,9 +3,9 @@ from typing import Optional
 
 import aiohttp
 from ghoshell_container import IoCContainer
-from ghoshell_moss import ChannelRuntime, Message, Text
+from ghoshell_moss import Message, Text, PyChannel
+from ghoshell_moss.core.concepts.channel import ChannelRuntime
 from ghoshell_moss.core.concepts.command import CommandTaskResult
-from ghoshell_moss.core.py_channel import PyChannel
 
 
 class VolcWebsearchChannel(PyChannel):

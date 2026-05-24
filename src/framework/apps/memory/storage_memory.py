@@ -1,10 +1,13 @@
-import asyncio
+from typing import Optional
 
+from ghoshell_container import IoCContainer
 from ghoshell_moss import Message, Text, PyChannel
 from ghoshell_moss.contracts import ConfigType, YamlConfigStore, Workspace, Storage
 from ghoshell_moss.core.blueprint.session import Session
-from ghoshell_moss.core.concepts.channel import ChannelCtx
+from ghoshell_moss.core.concepts.channel import ChannelRuntime
 from pydantic import Field
+
+from framework.inject import Inject, inject_from
 
 
 class MetaConfig(ConfigType):
@@ -33,6 +36,9 @@ class SimpleMemoryChannel(PyChannel):
     路径约定: .moss_ws/runtime/<session_scope>/simple_memory/
     """
 
+    _ws = Inject(Workspace)
+    _session = Inject(Session)
+
     def __init__(
         self,
         name: str = "memory",
@@ -40,23 +46,22 @@ class SimpleMemoryChannel(PyChannel):
     ):
         super().__init__(name=name, description=description)
         self._meta_config: MetaConfig | None = None
-        self._setup()
+
+    def bootstrap(self, container: Optional[IoCContainer] = None) -> ChannelRuntime:
+        inject_from(self, container)
+        self.build.command()(self.refresh)
+        self.build.context_messages(self.context_messages)
+        return super().bootstrap(container)
 
     def _storage(self) -> Storage:
-        ws = ChannelCtx.get_contract(Workspace)
-        session = ChannelCtx.get_contract(Session)
-        scope = session.session_scope
-        return ws.runtime().sub_storage("sessions").sub_storage(scope).sub_storage("simple_memory")
+        scope = self._session.session_scope
+        return self._ws.runtime().sub_storage("sessions").sub_storage(scope).sub_storage("simple_memory")
 
     def _meta(self) -> MetaConfig:
         if self._meta_config is None:
             store = YamlConfigStore(self._storage())
             self._meta_config = store.get_or_create(MetaConfig())
         return self._meta_config
-
-    def _setup(self):
-        self.build.command()(self.refresh)
-        self.build.context_messages(self.context_messages)
 
     async def refresh(self, text__: str, part: str):
         self._storage().put(f"{part}.md", text__.encode())

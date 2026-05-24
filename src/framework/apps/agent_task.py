@@ -10,8 +10,10 @@ from anthropic.types.beta import BetaThinkingConfigEnabledParam
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.helpers import uuid
 from ghoshell_container import IoCContainer
-from ghoshell_moss import ChannelRuntime, PyChannel, Message, Text
+from ghoshell_moss import PyChannel, Message, Text
+from ghoshell_moss.core.concepts.channel import ChannelRuntime
 from ghoshell_moss.contracts.workspace import Workspace
+from ghoshell_moss.core.blueprint.session import Session
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 from pydantic import BaseModel, Field, PrivateAttr
 from pydantic_ai import Tool, RunContext
@@ -19,9 +21,8 @@ from pydantic_ai.models.anthropic import AnthropicModelSettings
 from pydantic_ai_backends import LocalBackend
 from pydantic_deep import create_default_deps, create_deep_agent
 
-from framework.abcd.agent_event import ProgramInputAgentEvent
-from framework.abcd.agent_hub import EventBus
 from framework.apps.volc_websearch import VolcWebsearchChannel
+from framework.inject import Inject, inject_from
 
 
 class TaskOutput(BaseModel):
@@ -47,6 +48,9 @@ class Task(BaseModel):
 
 class AgentTaskChannel(PyChannel):
 
+    _ws = Inject(Workspace)
+    _session = Inject(Session)
+
     def __init__(
         self,
         name: str,
@@ -64,8 +68,8 @@ class AgentTaskChannel(PyChannel):
         self._logger = logging.getLogger("AgentTaskChannel")
 
     def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
-        ws = container.force_fetch(Workspace)
-        self._storage = ws.runtime().sub_storage("agent_tasks")
+        inject_from(self, container)
+        self._storage = self._ws.runtime().sub_storage("sessions").sub_storage(self._session.session_scope).sub_storage("agent_tasks")
         if env_logger := container.get(LoggerItf):
             self._logger = env_logger
 
@@ -103,23 +107,7 @@ class AgentTaskChannel(PyChannel):
             ),
         )
 
-        eventbus = container.force_fetch(EventBus)
-
-        async def task_done_callback(task: Task, task_output: TaskOutputWithFileContents):
-            await eventbus.put(ProgramInputAgentEvent(
-                message=Message.new(name=f"__agent_task_{task.name}__").with_content(
-                    Text(text=f"任务ID：{task.id}，任务名：{task.name}，任务描述：{task.prompt}，状态：{task.status}"),
-                    Text(text=f"任务总结：{task_output.summary} 任务提示：{task_output.tips}"),
-                    *[
-                        Text(text=f"任务生成文件名：{filename}，任务生成文件内容：{content}")
-                        for filename, content in task_output.file_contents.items()
-                    ]
-                ),
-                agent_id=self._agent_id,
-                priority=1,
-            ))
-
-        self._task_done_callback = task_done_callback
+        self._task_done_callback = None
 
         self.build.command()(self.start)
         self.build.command()(self.rerun)

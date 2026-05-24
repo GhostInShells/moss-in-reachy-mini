@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: 2026-05-24: Lynn ghost + soul 完成，TUI 验证通过。下一步 experiment mode instructions + memory app 验证。
+status_note: 2026-05-24: Lynn ghost + soul + channels 全部就位。websearch/agent_task 入 manifest，Inject descriptor 统一两阶段注入模式。下一步 experiment mode instructions + Conversation 验证。
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -64,22 +64,26 @@ mode（运行场景，MOSS.modes.*）
 - [x] Lynn ghost 定义（`ghosts/lynn.py` AtomMeta, name="lynn"）
 - [x] Soul 人格文件（`souls/lynn.md`，基于 persona_最终）
 - [x] TUI 启动验证（`moss-run-ghost lynn --mode experiment` 成功启动）
+- [x] Memory channel（`SimpleMemoryChannel` → `channels.py` manifest，`Inject` + `bootstrap` + `session_scope`）
+- [x] Websearch channel（`VolcWebsearchChannel` → `channels.py` manifest，API key 从 env 注入）
+- [x] Agent task channel（`AgentTaskChannel` → `channels.py` manifest，去 EventBus，`Inject` + `session_scope`）
+- [x] `Inject` descriptor（`framework/inject.py`，统一两阶段注入，消除 `= None`）
 - [ ] experiment mode instructions / SystemPrompter 规则
 - [ ] MOSS Conversation 验证（Moment/Reaction/ModelContext + compact）
-- [ ] Websearch app（VolcWebsearchChannel → app channel）
-- [ ] Agent task app（AgentTaskChannel → app channel，去 EventBus 回调）
 - [ ] 删除 `framework/main.py`
 - [ ] 删除 `DecisionAgent` 相关代码
 
-### 2. Memory 放 env manifest，session_scope 隔离 🔴
+**决策变更：** Websearch / Agent task 不拆 app，直接放 manifest channels。原因：它们都是 `PyChannel`，纯工具无硬件依赖，不需要独立进程生命周期。拆 app 的收益在硬件外设（躯体、直播源）上更大。
+
+### 2. Memory 放 env manifest，session_scope 隔离 🟢
 
 `StorageMemory` 注册在 env manifests，所有 mode 共享同一个 Provider 声明。但路径动态绑定 `session_scope`，运行时切换。
 
 ```
-.moss_ws/runtime/
-├── default/memory/     --scope default
-├── test/memory/        --scope test
-└── live/memory/        --scope live
+.moss_ws/runtime/sessions/
+├── default/simple_memory/     --scope default
+├── test/simple_memory/        --scope test
+└── live/simple_memory/        --scope live
 ```
 
 ```bash
@@ -122,8 +126,8 @@ moss-run-ghost lynn --mode live_bilibili  # B站
 **进度（2026-05-24）：**
 - [x] 6.4 定义 Lynn ghost
 - [x] 6.5 TUI 验证
-- [ ] 6.2 Memory 入 env manifest
-- [ ] 6.3 Experiment mode 声明 framework providers
+- [x] 6.2 Memory 入 env manifest（`SimpleMemoryChannel` + `Inject` + `session_scope`）
+- [x] 6.3 Experiment mode channels（websearch、agent_task 入 `channels.py`）
 - [ ] 6.1 Conversation 实装
 
 ### 7. Voice Input App（ConsolePTTChat → 独立 app）🔴
@@ -190,6 +194,7 @@ python .moss_ws/apps/input/voice/main.py  # 独立进程，启动语音输入
 ## 小提示
 
 - **import 规范**：`Storage`、`Workspace` 从 `ghoshell_moss.contracts` 引入（它 re-export 了 `ghoshell_common` 的同名类），不要直接依赖 `ghoshell_common.contracts`。`YamlConfig`、`WorkspaceConfigs` 等工具类仍从 `ghoshell_common` 引入。
+- **Channel 注入**：所有 channel 使用 `framework.inject.Inject` descriptor 标记容器注入依赖，`inject_from(self, container)` 在 `bootstrap()` 中统一 resolve。`self._ws: Workspace | None = None` → `_ws = Inject(Workspace)`。`Inject` 是 non-data descriptor，注入前误访问抛 `NotInjectedError`。
 
 ## 输入渠道
 
