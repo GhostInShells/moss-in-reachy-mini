@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: Lynn ghost + soul + channels 全部就位。websearch/agent_task 入 manifest，Inject descriptor 统一两阶段注入模式。SystemPrompter/instructions 已通过 MOSS.md project prompt 接入。下一步 Conversation 验证。'
+status_note: '2026-05-24: RGB 灯带拆为 body/rgb app（new_channel + matrix.provide_channel，无串口不注册命令）。删除旧 reflex_gui/streamlit_ui/news/zmq_test。下一步 Conversation 验证。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -92,13 +92,21 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 
 **为什么放 env 不放 mode：** 所有 mode 都需要 memory，只是数据不同。Provider 共享，数据通过 scope 隔离。保留了旧项目中切换 memory 文件夹的能力。
 
-### 3. 躯体拆为 App 🔴
+### 3. 躯体/外设拆为 App 🟡
 
-`MossInReachyMini` 整个类变成 `body/reachy-mini` app。通过 `matrix.provide_channel()` 把 `reachy_mini` channel 树挂上 Matrix。ghost 不 import 躯体代码，只消费 channel。
+`MossInReachyMini` 整个类 → `body/reachy-mini` app；RGB 灯带 → `body/rgb` app。通过 `matrix.provide_channel()` 挂上 Matrix。ghost 不 import 硬件代码，只消费 channel。
 
 - 没有躯体 app 的 mode（experiment），ghost 照样跑
 - `REACHY_MINI_MODE` env var 的 if/else 全部消失，变成 mode 选择
-- 加新躯体平台（未来的其他机器人）= 加一个 app 目录 + 一个 mode，ghost 零改动
+- 加新躯体平台/外设 = 加一个 app 目录 + 一个 mode，ghost 零改动
+
+**RGB 灯带（body/rgb）🟢：**
+- [x] `moss apps init body/rgb` 创建 app
+- [x] `main.py`：`new_channel` + `matrix.provide_channel`，7 个命令（set_led/set_all/fill_color/clear/rainbow/breath/bpm_flash），14 种 BPM 模式
+- [x] 无串口不注册命令，仅 context_message 告知 LLM"RGB 不可用"
+- [ ] **TODO: 硬件 RGB 灯带实测**（需人工接 USB 串口灯带验证）
+
+**Reachy Mini 躯体（body/reachy-mini）🔴：** 待迁移。
 
 ### 4. 直播源拆为 App，统一 Channel 契约 🔴
 
