@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: 2026-05-24: Lynn ghost + soul + channels 全部就位。websearch/agent_task 入 manifest，Inject descriptor 统一两阶段注入模式。SystemPrompter/instructions 已通过 MOSS.md project prompt 接入。下一步 Conversation 验证。
+status_note: '2026-05-24: Lynn ghost + soul + channels 全部就位。websearch/agent_task 入 manifest，Inject descriptor 统一两阶段注入模式。SystemPrompter/instructions 已通过 MOSS.md project prompt 接入。下一步 Conversation 验证。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
