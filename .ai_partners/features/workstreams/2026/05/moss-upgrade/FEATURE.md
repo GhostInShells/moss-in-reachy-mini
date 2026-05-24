@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: 删除 AgentHub 体系（framework/abcd, framework/agent, framework/main.py, moss_in_reachy_mini/main.py, scripts, .workspace, old tests/examples）。清理共享文件中的 IoC Provider 类。framework/listener 只保留新异步代码。moss_in_reachy_mini/ 下硬件事关保留，后续处理。'
+status_note: '2026-05-24: AgentHook → MOSS ChannelState 完成。状态生命周期走 MOSS with_state/switch_state，命令按状态分组到 own_commands()，每个 ChannelState.on_idle() 内用 ChannelCtx.runtime().switch_state() 做超时自动切换。MossInReachyMini.bootstrap() 自动 switch_state("waken") 初始化。删除 framework/agent/、framework/abcd/。上行事件通过 set_signal_callback → matrix.session.add_input_signal 推 ghost。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -77,6 +77,7 @@ mode（运行场景，MOSS.modes.*）
 - [x] `moss_in_reachy_mini/components/sound.py`、`audio/mixer.py, player.py, file_player.py` 删除（未被新 MOSS 引用）
 - [x] `moss_in_reachy_mini/video/` Provider 清理（VideoRecorderWorkerProvider），导入切换到 MOSS
 - [x] 旧测试（tests/framework/）、旧示例（examples/）、旧文档（main_prompt.md, music_and_dance.md）删除
+- [x] **AgentHook → MOSS ChannelState**（`state/abcd.py` → `BaseReachyState(ChannelState)`；各状态实现 `own_commands()` 分组命令；`MossInReachyMini` 集中 idle 分发 + 自动切换；删除 `framework/agent/`、`framework/abcd/`；上行事件走 `set_signal_callback` → `matrix.session.add_input_signal`）
 - [ ] `moss_in_reachy_mini/components/vision.py, music.py`、`state/chess.py, live.py` 后续处理（仍引用 EventBus，未被新 body app 导入）
 
 **决策变更：** Websearch / Agent task 不拆 app，直接放 manifest channels。原因：它们都是 `PyChannel`，纯工具无硬件依赖，不需要独立进程生命周期。拆 app 的收益在硬件外设（躯体、直播源）上更大。
@@ -123,16 +124,32 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [ ] **TODO: 硬件端到端验证**（需 Reachy Mini 实机）
 - [ ] **TODO: 删除旧 `MossInReachyMiniProvider`、各 `Provider` 的引用**（旧 `main.py`、`ctml_video_recorder_demo.py` 仍 import 已删除的 Provider）
 
-**⚠️ 待解决：状态体系冲突**
+**⚠️ 设计讨论：状态体系冲突**
 
-当前 `body/reachy-mini` 的状态机（`WakenState`/`BoringState`/`AsleepState` 等）继承自旧的 `BaseAgentHook(AgentHook)`，这套体系管理的是**硬件层**行为（电机启停、idle move、人脸追踪）。而 MOSS ghost runtime 自带一套 attention/nuclei/impulse 状态体系，管理的是**认知层**注意力和思维流转。
+`body/reachy-mini` 的状态机（`WakenState`/`BoringState`/`AsleepState` 等）已从 `BaseAgentHook` 迁移到 MOSS `ChannelState`，管理**硬件层**行为（电机启停、idle move、人脸追踪）。MOSS ghost runtime 自带 attention/nuclei/impulse 状态体系，管理**认知层**注意力和思维流转。
 
-两者的关系尚未理清：
-- 旧 `BaseAgentHook.on_idle()`/`on_responding()` 对应 ghost 的 attention 状态变化
-- 旧 `EventBus` 推 CTML 切状态 → 已改为直接回调，但状态切换的触发源（什么时候从 Waken → Boring → Asleep）仍由 idle loop 驱动
-- MOSS nuclei 的 `impulse → challenge attention` 链路可能是更自然的替代方案
+两者的关系：
+- LLM 驱动状态切换（用户说"睡觉" → `switch_state("asleep")`）走 MOSS `with_state()` 自动命令
+- 时间驱动自动切换（Waken →5min→ Boring →30s→ Asleep）走各 `ChannelState.on_idle()` + `ChannelCtx.runtime().switch_state()`，初始状态由 `bootstrap()` 自动切 waken
+- 上行事件（状态切换通知等）通过 `set_signal_callback` → `matrix.session.add_input_signal` 推 ghost
+- MOSS nuclei 的 `impulse → challenge attention` 链路可能是更自然的认知驱动切换替代方案
 
-**后续方向：** 考虑将躯体状态接入 MOSS nuclei 体系，用 impulse 驱动状态切换，而非自行维护 idle loop 定时器。
+**后续方向：** 考虑将躯体状态接入 MOSS nuclei 体系，用 impulse 驱动状态切换。
+
+**🔧 已解决：三个 hack 点（2026-05-24）**
+
+初始实现用 monkey-patch `channel.bootstrap` 捕获 runtime、读私有属性 `_runtime._current_state_name`、集中式 idle handler 手动分发。已全部替换为 MOSS 标准 `ChannelCtx.runtime()` 模式。
+
+**最终架构：**
+
+每个 state 在自己的 `on_idle()` 里直接调用 `ChannelCtx.runtime().switch_state()` 做超时自动切换。`MossInReachyMini` 是纯 channel 组装器（创建 PyChannel → with_state() → bootstrap() 自动切 waken → 返回）。`ChannelCtx.runtime()` 是 MOSS 官方 API，`AppStoreChannelState.start()` 中已有示范用法。
+
+**关键实现点：**
+1. Monkey-patch `channel.bootstrap`、`_runtime` 捕获、集中式 `_handle_idle` → 全部删除
+2. `_idle_waken`/`_idle_boring` 等逻辑 → 移回各自 `ChannelState.on_idle()` 中，直接使用 `ChannelCtx.runtime().switch_state()`
+3. `MossInReachyMini` → 恢复为简单组装器，无私有状态
+4. `_ReachySubstate` ABC → 删除，`BaseReachyState` 直接继承 `ChannelState`
+5. **初始状态**：`bootstrap()` 内调用 `ChannelCtx.runtime().switch_state("waken")` 自动初始化，ChannelCtx 在 `_start_and_close_ctx` 中已设置，可安全使用
 
 ### 4. 直播源拆为 App，统一 Channel 契约 🟡
 
@@ -302,6 +319,7 @@ articulate()
 9. **文字输入用 TUI**（moss-run-ghost 内置），**语音输入做成 app + nuclei**（独立 ASR 进程，signal 推给 ghost）
 10. **experiment mode → framework 先跑，default mode → reachy mini 后续**
 11. **渐进式**：先纯软件后硬件，核心业务逻辑不变
+12. **AgentHook → ChannelState（2026-05-24）**：`BaseAgentHook`/`AgentHook` 体系替换为 MOSS 原生 `ChannelState` + `StatefulChannel`。LLM 驱动走 `with_state()` + 自动 `switch_state` 命令；时间驱动自动切换（Waken→5min→Boring→30s→Asleep）走各 `ChannelState.on_idle()` + `ChannelCtx.runtime().switch_state()`。初始状态由 `MossInReachyMini.bootstrap()` 自动切 waken。命令按状态分组（`WakenState.own_commands()` 含 body/head/antennas，其余为空）。删除 `framework/agent/`、`framework/abcd/`。
 
 ## 小提示
 
@@ -329,3 +347,19 @@ mode  = 外设组合（接躯体？接哪个直播？）
 | `experiment` | framework/* | 纯聊验证，无躯体无直播 |
 | `default` | framework/*, body/reachy-mini | 桌面陪伴，有躯体 |
 | `live_douyin` | framework/*, body/reachy-mini, live/douyin | 抖音开播 |
+
+## 已知阻塞：命令返回值未进入 Reaction outcomes（2026-05-24）
+
+### 现象
+
+命令执行后模型在后续轮次看不到返回值，可能反复调用同一命令形成循环。
+
+### 根因
+
+`ghoshell_moss` wheel 中 `GhostRuntimeImpl._stream_execute` 返回 `interpretation.status_messages()`（仅 shell 元信息），而实际命令结果在 `interpretation.executed_messages()` 中，只发到了 `session.output()` 显示流，未进入 `Reaction.outcomes` → 模型上下文。
+
+修复应改为返回 `interpretation.as_messages()`（= status_messages + executed_messages），改一行。
+
+### 状态
+
+**等待上游 MOSS wheel 修复**。本仓库已回滚临时 workaround（`_patch_runtime.py` monkey-patch + `model_history()` 分支调整），等待安装修复后的 wheel 版本。

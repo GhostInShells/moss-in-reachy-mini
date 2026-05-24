@@ -1,44 +1,35 @@
+import asyncio
 import logging
-from collections.abc import Callable
-from typing import Awaitable
+import time
 
 from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.state.abcd import BaseAgentHook
-
-# SwitchState callback type
-SwitchStateFn = Callable[[str, bool], Awaitable[None]]
-# Emotion callback type
-EmotionFn = Callable[[str], Awaitable[None]]
+from moss_in_reachy_mini.state.abcd import BaseReachyState
 
 
-class BoringState(BaseAgentHook):
-
+class BoringState(BaseReachyState):
     NAME = "boring"
+    DESCRIPTION = "无聊状态：电机保持使能，等待用户交互，长时间无交互将自动进入休眠。"
 
-    def __init__(
-        self,
-        mini: ReachyMini,
-        switch_state: SwitchStateFn,
-        emotion: EmotionFn,
-        logger: LoggerItf = None,
-    ):
-        super().__init__()
-        self.mini = mini
-        self._switch_state = switch_state
-        self._emotion = emotion
+    def __init__(self, mini: ReachyMini, logger: LoggerItf = None):
+        self._mini = mini
         self.logger = logger or logging.getLogger("BoringState")
 
-        self._time_to_sleep = 30  # 30秒
+    async def on_startup(self):
+        self._mini.enable_motors()
 
-    async def on_self_enter(self):
-        self.mini.enable_motors()
-        await self.start_idle_move()
-
-    async def on_self_exit(self):
+    async def on_close(self):
         pass
 
-    async def _run_idle_move(self):
-        if self._idle_move_duration >= self._time_to_sleep:
-            await self._switch_state("asleep", False)
+    async def on_idle(self):
+        try:
+            start = time.time()
+            while time.time() - start < 30:
+                await asyncio.sleep(0.1)
+            runtime = ChannelCtx.runtime()
+            if runtime is not None:
+                await runtime.switch_state("asleep")
+        except asyncio.CancelledError:
+            pass

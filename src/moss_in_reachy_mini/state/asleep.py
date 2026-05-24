@@ -1,23 +1,28 @@
+import asyncio
+
+from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.state.abcd import BaseAgentHook
+from moss_in_reachy_mini.state.abcd import BaseReachyState
 
 
-class AsleepState(BaseAgentHook):
-
+class AsleepState(BaseReachyState):
     NAME = "asleep"
+    DESCRIPTION = "休眠状态：电机断电，机器人低头闭眼，不响应交互命令。"
 
     def __init__(self, mini: ReachyMini):
-        super().__init__()
-        self.mini = mini
+        self._mini = mini
 
-    async def on_self_enter(self):
-        self.mini.set_target_body_yaw(0.0)
-        self.mini.goto_sleep()
-        self.mini.disable_motors()
+    async def on_startup(self):
+        self._mini.set_target_body_yaw(0.0)
+        self._mini.goto_sleep()
+        self._mini.disable_motors()
 
-    async def on_self_exit(self):
+    async def on_close(self):
         pass
 
-    async def _run_idle_move(self):
-        pass
+    async def on_idle(self):
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            pass

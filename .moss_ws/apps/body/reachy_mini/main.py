@@ -55,34 +55,28 @@ async def main(matrix: Matrix) -> None:
     head = Head(mini, head_tracker, camera_worker)
     antennas = Antennas(mini)
 
-    # -- moss (construct first, register states after to break circular dep) --
-    moss = MossInReachyMini(
-        mini, body, head, antennas,
-        default_state="waken",
-    )
-
-    # -- states --
-    face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
-
+    # -- states (each is a ChannelState, registered via with_state) --
     head_reset_default = lambda: head.reset(idle_mode="breathing")
 
-    states = [
-        AsleepState(mini),
-        WakenState(mini, head_tracker, camera_worker, moss.switch_state),
-        BoringState(mini, moss.switch_state, body.emotion),
-        TeachingState(mini, head_reset_fn=head_reset_default),
-        EnrollingState(
-            mini, camera_worker, face_recognizer, face_storage,
-            moss.switch_state,
-            stop_tracking_fn=head.stop_tracking_face,
-            head_reset_fn=head.reset,
-            start_tracking_fn=head.start_tracking_face,
-        ),
-    ]
-    moss.register_states(*states)
+    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas)
+    boring = BoringState(mini)
+    asleep = AsleepState(mini)
+    teaching = TeachingState(mini, head_reset_fn=head_reset_default)
 
-    # -- bootstrap & provide --
-    await moss.bootstrap()
+    face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
+    enrolling = EnrollingState(
+        mini, camera_worker, face_recognizer, face_storage,
+        stop_tracking_fn=head.stop_tracking_face,
+        head_reset_fn=head.reset,
+        start_tracking_fn=head.start_tracking_face,
+    )
+
+    # -- channel assembly --
+    moss = MossInReachyMini(
+        mini, head,
+        waken, boring, asleep, teaching, enrolling,
+    )
+
     channel = moss.as_channel()
     await matrix.provide_channel(channel)
     logger.info("reachy_mini channel provided, waiting for shutdown")
