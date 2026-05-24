@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: body/reachy-mini app 创建（moss apps init）。MossInReachyMini + 状态/组件 全部去 IoC/EventBus，EventBus 替换为直接回调（switch_state/emotion/head_reset）。主动交互/陌生人检测/music 暂留，后续走 Signal。app 通过 matrix.provide_channel() 暴露 reachy_mini channel。待硬件端到端验证。'
+status_note: '2026-05-24: body/reachy-mini app 创建。Conversation 用户/AI 消息区分修复（_TurnRecord 新增 user_input 字段，存储层分离用户输入和系统上下文，model_history 使用纯用户文字重建历史）。下一步删除 framework/main.py 和 DecisionAgent。'
 title: Moss Upgrade
 updated: '2026-05-24'
 ---
@@ -254,28 +254,31 @@ max_turns: 20  # 保留的最大轮次，超过截断
 **数据流：**
 ```
 articulate()
-  → model_history(): Conversation.turns → Moment.model_validate_json → ModelRequest/ModelResponse
+  → model_history(): Conversation.turns → record.user_input → ModelRequest (clean user text)
+                                          + record.logos → ModelResponse
   → [model call]
   → save_model_request(moment, response): append_with_logos(moment, logos) → flush()
+    其中 _extract_user_input(moment) 从 percepts 提取纯用户输入 → record.user_input
 ```
 
 **设计决策：**
 - `LynnGhost` 覆写两个方法，不改 `Atom` 源码（`Atom` 在 ghoshell_moss wheel 中）
-- 每轮存储 `(moment_json, logos_text)` 对，直接可重建 pydantic-ai `ModelMessage` 列表
+- 每轮存储 `(user_input, moment_json, logos_text)` 三元组，`user_input` 用于干净的历史重建，`moment_json` 保留完整 Moment 用于其他场景
 - `.convo_index.yml` 做当前指针，符合 MOSS `ConversationStore` ABC 的 key-value 理念，指针属于应用层补充
 - `conversations.jsonl` 做全量索引（MOSS 原生约定），支持 list/limit/order
 - 配置放 `configs/conversation/` 而非 runtime storage，`max_turns` 是项目级设置
 - Storage 路径统一为 `runtime/{module}/{scope}/`（memory、agent_tasks、conversations），`sessions/` 留给 MOSS 框架自身
 
-### 已知问题：用户/AI 消息区分
+### 用户/AI 消息区分（2026-05-24 已修复）
 
-**现状：** `_TurnRecord` 存储 `(moment_json, logos_text)` 对。重建时 `moment_to_request(moment)` 将 Moment 转为 `ModelRequest`（user role），logos 转为 `ModelResponse`（assistant role）。pydantic-ai 层面 user/assistant 角色交替是正确的。
+**修复方案：** 存储层分离用户输入和系统上下文。
 
-**问题：** 当 Moment 包含 outcomes（工具执行反馈）或 perspectives（记忆上下文）时，`moment.as_request_messages()` 将所有内容（outcomes、perspectives、percepts）展平为一个 `ModelRequest` 的 `UserContent` 列表。消息级别的 `meta.tag`（区分 `system`/`user`）在 `messages_to_parts()` 适配器中被丢弃。模型看到一坨混合文本，无法区分"用户真正输入了什么"和"系统注入了什么上下文"。
+- `_TurnRecord` 新增 `user_input` 字段，存储从 `moment.percepts` 中提取的纯用户输入文本（跳过 `tag='system'` 的消息）
+- `model_history()` 优先使用 `record.user_input` 构造 `ModelRequest`，仅含用户真正输入的文字
+- `moment_json` 完整保留，用于 `LocalConversation.history()` 和 `get_effective_messages()`
+- 老的对话文件 `user_input` 为空时自动回退到 `to_model_request(moment)`，向前兼容
 
-**改善方向：**
-- 存储层分离用户输入和系统上下文，而非整体序列化 Moment
-- 或者在重建时使用 role-aware 的消息转换，保留 MOSS `Message.meta.tag` 到 pydantic-ai 消息角色的映射
+**效果：** 历史重建时模型只看到 `user_input`（纯用户文字），不再被 outcomes/perspectives/reaction_instruction 等系统注入内容干扰。outcomes 仍然通过当前 Moment 的 `previous_reaction_messages()` 传入本轮请求，不影响历史。
 
 ---
 

@@ -2,7 +2,7 @@ from ghoshell_container import IoCContainer
 from ghoshell_moss.core.blueprint.mindflow import Moment
 from ghoshell_moss.ghosts.atom import Atom, AtomMeta
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
 
 from framework.apps.conversation import LocalConversationStore
 
@@ -41,7 +41,11 @@ class LynnGhost(Atom):
 
         history: list[ModelMessage] = []
         for record in effective:
-            if record.moment_json:
+            if record.user_input:
+                history.append(
+                    ModelRequest(parts=[TextPart(content=record.user_input)])
+                )
+            elif record.moment_json:
                 moment = Moment.model_validate_json(record.moment_json)
                 history.append(self.to_model_request(moment))
             if record.logos:

@@ -33,8 +33,9 @@ class ConversationConfig(ConfigType):
 
 
 class _TurnRecord(BaseModel):
-    """单轮记录：Moment 输入 + 模型输出的 logos 文本。"""
+    """单轮记录：用户输入文本 + Moment 完整 JSON + 模型输出的 logos 文本。"""
 
+    user_input: str = Field(default="")
     moment_json: str = Field(default="")
     logos: str = Field(default="")
 
@@ -73,9 +74,21 @@ class LocalConversation(Conversation):
     def meta(self) -> ConversationMeta:
         return self._meta
 
+    @staticmethod
+    def _extract_user_input(moment: Moment) -> str:
+        parts: list[str] = []
+        for msg in moment.percepts:
+            if msg.meta.tag == "system":
+                continue
+            text = msg.to_content_string().strip()
+            if text:
+                parts.append(text)
+        return "\n".join(parts)
+
     def append(self, moment: Moment) -> None:
         logos = moment.previous_logos()
         record = _TurnRecord(
+            user_input=self._extract_user_input(moment),
             moment_json=moment.to_json(exclude_perspectives=True),
             logos=logos,
         )
@@ -124,6 +137,7 @@ class LocalConversation(Conversation):
 
     def append_with_logos(self, moment: Moment, logos: str) -> None:
         record = _TurnRecord(
+            user_input=self._extract_user_input(moment),
             moment_json=moment.to_json(exclude_perspectives=True),
             logos=logos,
         )
