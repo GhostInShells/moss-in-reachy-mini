@@ -154,10 +154,10 @@ moss-run-ghost lynn --mode live_douyin    # 抖音
 
 新增直播平台 = 一个 app 目录 + 一个 mode 声明，ghost 零改动。
 
-### 5. 可复用 Provider 放 env，专属放 mode 🔴
+### 5. 可复用 Provider 放 env，专属放 mode 🟢
 
 - **env manifests**：`StorageMemory`、`VolcWebsearchChannel`、`AgentTaskChannel` 等 framework 和 reachy mini 都用的模块
-- **mode manifests**：mode 专属的 chat 实现（ConsoleChat/ConsolePTTChat）、ghost 定义
+- **mode manifests**：ghost 定义（chat 由 TUI 内置提供，ConsoleChat/ConsolePTTChat 已抛弃）
 - **apps**：独立生命周期的外设（躯体、直播源）
 
 ### 6. moss-run-ghost TUI 跑通最小实现 🟢
