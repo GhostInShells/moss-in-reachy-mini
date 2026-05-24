@@ -1,230 +1,87 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This repository is currently in the middle of a **MOSS upgrade**.
 
-## Project Overview
+Do not assume the old project architecture or previous business-level descriptions are current. The codebase is being migrated toward the newer MOSS conventions, and development context should be recovered from the MOSS features workflow first.
 
-This repository implements **MOSS in Reachy Mini** - an integration of the MOSS conversational AI framework with the Reachy Mini robot platform. The system enables natural language interaction with a physical robot, supporting multiple operational modes including:
+## Current Focus
 
-- **Desktop companion mode**: Default wake/sleep states with face tracking and basic interactions
-- **Live streaming mode**: Douyin (TikTok) live streaming integration with barrage (chat) interaction
-- **Teaching mode**: Programmable movement sequences via conversational commands
+- The active work is upgrading this project to the newer MOSS version.
+- The new MOSS version provides a `features` mechanism for AI-native development tracking.
+- All non-trivial development work should be maintained under this features mechanism.
+- Business-layer descriptions are intentionally omitted here until the upgrade context stabilizes.
 
-The architecture is built on `ghoshell_moss` for agent communication, uses dependency injection via a custom IoC container, and implements a state machine for robot behavior control.
+## Features Workflow
 
-## Setup and Environment
+Use the MOSS features CLI as the source of development context:
 
-### Prerequisites
-- Python 3.12+
-- [uv](https://github.com/astral-sh/uv) package manager
-- Reachy Mini robot hardware (for physical operation)
-- VolcEngine API credentials for LLM and TTS (see `.env.example`)
-
-### Initial Setup
 ```bash
-# Create virtual environment and install dependencies
-uv venv
-source .venv/bin/activate
-uv sync
-
-# Install optional dependencies for live streaming
-uv sync --all-extras
-
-# Install GStreamer for audio processing
-uv pip install --index-url https://gitlab.freedesktop.org/api/v4/projects/1340/packages/pypi/simple gstreamer==1.28.0
-
-# Configure environment
-cp .env.example .env
-# Edit .env with your API keys and preferences
+uv run moss features --help
+uv run moss features specification
+uv run moss --ai features list
 ```
 
-### Key Environment Variables
-- `MOSS_LLM_BASE_URL`, `MOSS_LLM_MODEL`, `MOSS_LLM_API_KEY`: LLM configuration
-- `USE_VOICE_SPEECH`: Enable/disable audio responses ("yes"/"no")
-- `VOLCENGINE_STREAM_TTS_APP`, `VOLCENGINE_STREAM_TTS_ACCESS_TOKEN`: TTS service credentials
-- `REACHY_MINI_MODE`: Operational mode ("live" for streaming, empty for desktop mode)
-- `NEWSAPI_API_KEY`: News API access (optional)
+At the start of a development session, run:
 
-## Common Development Commands
-
-### Running the Application
 ```bash
-# Default desktop mode
-python src/moss_in_reachy_mini/main.py
-
-# Live streaming mode (requires REACHY_MINI_MODE="live" in .env)
-REACHY_MINI_MODE="live" python src/moss_in_reachy_mini/main.py
+uv run moss --ai features list
 ```
 
-### Memory Management UI
+This discovers active workstreams and prevents the user from having to re-explain upgrade context.
+
+## Working with Features
+
+A feature workstream is for development work that has decisions worth preserving: motivation, key decisions, rejected alternatives, exploration paths, and non-obvious implementation methods.
+
+Use features for:
+
+- MOSS upgrade work that spans sessions or commits
+- Design choices that future AI agents need to understand
+- Migration paths, dead ends, and pivots
+- Non-trivial implementation patterns
+
+Do not create or update a feature for trivial changes such as typos, one-line fixes, or work where the commit message alone is enough.
+
+Relevant commands:
+
 ```bash
-streamlit run src/moss_in_reachy_mini/scripts/memory_ui.py
+uv run moss features list
+uv run moss features status
+uv run moss features status <name>
+uv run moss features create <name>
+uv run moss features set-status <name> <status>
 ```
 
-### Face Recognition Training
-```bash
-# Add face images to .workspace/runtime/vision/faces/<person_name>/
-python src/moss_in_reachy_mini/scripts/train_face.py
+Valid statuses are:
+
+```text
+draft | in-progress | completed | abandoned | blocked
 ```
 
-### Video Recording
-```bash
-# Demo video recording integration
-python src/moss_in_reachy_mini/scripts/ctml_video_recorder_demo.py
+## Commit Discipline
 
-# Audio device information
-python src/moss_in_reachy_mini/scripts/ouput_audio_info.py
+When a commit contains code changes for a feature, the corresponding `FEATURE.md` must be updated in the same merge-boundary commit.
+
+For feature-related commits:
+
+- Update the feature's `updated` date.
+- Record meaningful decisions, rejected alternatives, or migration notes.
+- Do not use `FEATURE.md` as a fine-grained task log.
+- When feature work is done, mark it completed with:
+
+```bash
+uv run moss features set-status <name> completed
 ```
 
-### Testing
-```bash
-# Install development dependencies
-uv sync --group dev
+The code remains authoritative. If a `FEATURE.md` conflicts with current code, trust the code and update the feature file.
 
-# Run all tests
-pytest
+## Development Guidance
 
-# Run specific test file
-pytest tests/framework/agent/test_storage_memory.py
+Before starting non-trivial work:
 
-# Run with verbose output
-pytest -v
-```
+1. Run `uv run moss --ai features list`.
+2. Read the relevant `FEATURE.md` with `uv run moss features status <name>` or by opening the file directly.
+3. Continue an existing workstream when the work belongs to the same motivation and decision set.
+4. Create a new workstream only when the work introduces a genuinely new motivation or decision set.
 
-### Linting and Formatting
-```bash
-# Check code with ruff
-ruff check .
-
-# Auto-fix fixable issues
-ruff check --fix .
-
-# Format code with ruff
-ruff format .
-```
-
-### Dependency Management
-- Main dependencies: `pyproject.toml`
-- Lock file: `uv.lock`
-- Local wheel: `dependencies/ghoshell_moss-0.1.0a0-py3-none-any.whl`
-- Install with extras: `uv sync --all-extras`
-
-## Architecture
-
-### Core Components
-
-1. **MossInReachyMini** (`src/moss_in_reachy_mini/moss.py`):
-   - Central integration point between MOSS framework and Reachy Mini
-   - Manages state machine and component lifecycle
-   - Provides PyChannel for agent communication
-
-2. **State Machine** (`src/moss_in_reachy_mini/state/`):
-   - `AsleepState`: Low-power idle state
-   - `WakenState`: Active interaction state with face tracking
-   - `BoringState`: Attention-seeking behavior
-   - `LiveState`: Douyin live streaming integration (optional)
-   - `TeachingState`: Programmable movement recording
-   - States implement `MiniStateHook` interface for lifecycle hooks
-
-3. **Robot Components** (`src/moss_in_reachy_mini/components/`):
-   - `Body`: Dance and emotion movements
-   - `Head`: Head movement and face tracking
-   - `Antennas`: Antenna (ear) motor control
-   - `Vision`: Camera feed and face recognition
-
-4. **Framework Layer** (`src/framework/`):
-   - `AgentHub`: Multi-agent coordination with event bus
-   - `MOSShell`: Core shell implementation from ghoshell_moss
-   - `Container`: Dependency injection infrastructure
-   - Apps: `live`, `memory`, `session`, `news`, `todolist`
-
-5. **Peripheral Services**:
-   - `Listener`: Audio input processing with VAD and ASR
-   - `Camera`: Camera feed processing and annotation
-   - `Audio`: Microphone hub and stream player
-   - `Video`: Recording worker for session capture
-
-### Key Design Patterns
-
-- **Dependency Injection**: All components registered in IoC container via Providers
-- **Event-Driven Architecture**: `EventBus` for inter-agent communication
-- **Channel-Based Communication**: PyChannels for tool exposure to LLM agents
-- **State Pattern**: Robot behavior controlled by state implementations
-- **Provider Pattern**: Factory classes for container registration
-
-### Important Directories
-
-- `src/moss_in_reachy_mini/`: Robot-specific integration code
-- `src/framework/`: Reusable agent framework components
-- `src/framework/apps/`: Application modules (live, memory, etc.)
-- `src/framework/abcd/`: Abstract base classes and interfaces
-- `.workspace/runtime/`: Runtime storage (memory, sessions, face data)
-- `.workspace/configs/`: Configuration files (live streaming settings)
-
-### Container and Dependency Management
-
-The system uses a hierarchical container system:
-- Root container: Common dependencies and shared services
-- Agent containers: Isolated per-agent contexts with parent reference
-- Providers: Register factory methods and lifecycle hooks
-
-Common dependencies include `ReachyMini`, `StorageMemory`, `DouyinLive`, and various component providers.
-
-## Development Notes
-
-### Adding New States
-1. Create state class implementing `MiniStateHook` interface
-2. Add `NAME` class constant (lowercase)
-3. Implement `on_self_enter()` and `on_self_exit()` methods
-4. Register provider in `common_dependencies()` (main.py)
-5. Update state availability in component channels if needed
-
-### Adding New Components
-1. Create component class with required functionality
-2. Implement `Provider` subclass for container registration
-3. Register provider in `common_dependencies()`
-4. Add to `MossInReachyMini` constructor if needed
-
-### Live Streaming Integration
-- Requires `douyin_live` extras installation
-- Configuration in `.workspace/configs/douyin_live/douyin_live_config.yaml`
-- `LiveAgent` runs in parallel with `MainAgent` when `REACHY_MINI_MODE="live"`
-- Barrage classification and event processing in `framework/apps/live/`
-
-### Memory and Session Storage
-- Memory: `StorageMemory` for agent context and personality
-- Sessions: `StorageSession` for conversation history
-- Files stored in `.workspace/runtime/memory/` subdirectories
-- UI available via Streamlit for manual inspection/editing
-
-### Testing Strategy
-- Unit tests in `tests/framework/` for core components
-- Integration tests for agent interactions
-- Async tests require `pytest-asyncio`
-- Mock hardware dependencies for CI testing
-
-### Version Control
-- Branch naming: `feat/` for features, `fix/` for bug fixes, `chore/` for maintenance
-- Commit messages: Use conventional prefix (`feat:`, `fix:`, `chore:`, `docs:`, `test:`) followed by concise description
-- Chinese descriptions are acceptable for feature descriptions
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Audio device conflicts**: Check `PYAUDIO_INPUT_DEVICE_INDEX` in `.env`
-2. **Face recognition failures**: Verify image format and run training script
-3. **Live streaming connection**: Validate Douyin credentials and network
-4. **State transition errors**: Check state `in_switchable`/`out_switchable` flags
-
-### Debug Mode
-- Set `LOG_LEVEL=DEBUG` in `.env` for verbose logging
-- Check `.workspace/runtime/logs/` for application logs
-- Video recording debug logs in `video_records/.tmp/`
-
-## References
-
-- [MOSShell Framework](https://github.com/GhostInShells/MOSShell)
-- [Reachy Mini Documentation](https://docs.reachy.mini/)
-- [VolcEngine API Docs](https://www.volcengine.com/docs/)
-- [ghoshell_moss](dependencies/ghoshell_moss-0.1.0a0-py3-none-any.whl)
+Keep this file focused on current MOSS upgrade workflow. Do not reintroduce broad business, hardware, or legacy architecture documentation here until the upgrade settles.
