@@ -5,9 +5,9 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-24: AgentHook → MOSS ChannelState 完成。状态生命周期走 MOSS with_state/switch_state，命令按状态分组到 own_commands()，每个 ChannelState.on_idle() 内用 ChannelCtx.runtime().switch_state() 做超时自动切换。MossInReachyMini.bootstrap() 自动 switch_state("waken") 初始化。删除 framework/agent/、framework/abcd/。上行事件通过 set_signal_callback → matrix.session.add_input_signal 推 ghost。'
+status_note: '2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式，添加 shell 原语（sleep/noop/observe/interrupt）。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
-updated: '2026-05-24'
+updated: '2026-05-25'
 ---
 
 # Moss Upgrade
@@ -348,7 +348,7 @@ mode  = 外设组合（接躯体？接哪个直播？）
 | `default` | framework/*, body/reachy-mini | 桌面陪伴，有躯体 |
 | `live_douyin` | framework/*, body/reachy-mini, live/douyin | 抖音开播 |
 
-## 已知阻塞：命令返回值未进入 Reaction outcomes（2026-05-24）
+## 已知阻塞：命令返回值未进入 Reaction outcomes 🟢 已修复（2026-05-25）
 
 ### 现象
 
@@ -358,8 +358,6 @@ mode  = 外设组合（接躯体？接哪个直播？）
 
 `ghoshell_moss` wheel 中 `GhostRuntimeImpl._stream_execute` 返回 `interpretation.status_messages()`（仅 shell 元信息），而实际命令结果在 `interpretation.executed_messages()` 中，只发到了 `session.output()` 显示流，未进入 `Reaction.outcomes` → 模型上下文。
 
-修复应改为返回 `interpretation.as_messages()`（= status_messages + executed_messages），改一行。
+### 修复
 
-### 状态
-
-**等待上游 MOSS wheel 修复**。本仓库已回滚临时 workaround（`_patch_runtime.py` monkey-patch + `model_history()` 分支调整），等待安装修复后的 wheel 版本。
+上游 MOSS wheel 修复：`_stream_execute` 改为返回 `interpretation.as_messages()`（= status_messages + executed_messages）。2026-05-25 已集成新版 wheel，ghost 可正常观察命令返回值。
