@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
+status_note: '2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
 updated: '2026-05-26'
 ---
@@ -121,6 +121,7 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] **Channel 契约**：`reachy_mini` channel 提供 dance/emotion/head_move/head_reset/start_tracking_face/stop_tracking_face/antennas_move/antennas_reset/switch_state + context_messages + idle + lifecycle
 - [x] `moss apps list` 发现 app
 - [x] **Sound + Vision 子 channel**（2026-05-26）：AudioMixer + ReachyMiniAudioFilePlayer 音频管线，Sound/Vision 作为独立子 channel（import_channels），不与动作轨冲突
+    - **Storage 迁移**（2026-05-26）：Sound/Vision 的 `Storage`/`LoggerItf`/`Workspace` 全部从 `ghoshell_moss.contracts` 导入，移除对 `ghoshell_common.contracts` 的直接依赖。关键差异：moss `Storage` 无 `dir()` 方法，替换为 `Path(storage.abspath()).iterdir()`。Sound logger 改为构造函数注入（`logger: LoggerItf = None`），与 Vision 对齐。Vision 移除未使用的 `Workspace`/`FileStorage` import 和 `io` import。
 - [x] **状态系统改进**（2026-05-26）：WakenState 超时轮询改为 1s 间隔检查 + `execute_command("switch_state")` 模式；BoringState 增加全链路日志；TeachingState 直接接收 Head 对象替代回调闭包；AsleepState/EnrollingState 增加 logger 注入；Head breathing 模式改为持续循环
 - [x] **依赖清理**（2026-05-26）：Python 3.12 → 3.10，移除未使用依赖（newsapi-python/trafilatura/reflex/pydantic-settings），onnxruntime 降级 1.26.0 → 1.15.0，添加 gstreamer
 - [x] **ListenerConfig → ConfigType**（2026-05-26）：从 YamlConfig 迁移到 MOSS ConfigType + conf_name() 模式
@@ -336,7 +337,7 @@ articulate()
 
 ## 小提示
 
-- **import 规范**：`Storage`、`Workspace`、`ConfigType`、`YamlConfigStore` 从 `ghoshell_moss.contracts` 引入，不要直接依赖 `ghoshell_common.contracts`。`LoggerItf` 从 `ghoshell_common.contracts` 引入。
+- **import 规范**：`Storage`、`Workspace`、`LoggerItf`、`ConfigType`、`YamlConfigStore` 从 `ghoshell_moss.contracts` 引入，不要直接依赖 `ghoshell_common.contracts`。
 - **Channel 注入**：所有 channel 使用 `framework.inject.Inject` descriptor 标记容器注入依赖，`inject_from(self, container)` 在 `bootstrap()` 中统一 resolve。`self._ws: Workspace | None = None` → `_ws = Inject(Workspace)`。`Inject` 是 non-data descriptor，注入前误访问抛 `NotInjectedError`。
 
 ## 输入渠道

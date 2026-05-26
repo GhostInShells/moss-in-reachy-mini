@@ -1,14 +1,12 @@
 import asyncio
-import io
 import logging
 import time
 from pathlib import Path
 from typing import List
 
 from PIL import Image
-from ghoshell_common.contracts import Workspace, LoggerItf, FileStorage
 from ghoshell_moss import Message, Base64Image, Text, PyChannel
-from ghoshell_moss.contracts import Storage
+from ghoshell_moss.contracts import Storage, LoggerItf
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
 from moss_in_reachy_mini.camera.camera_worker import CameraWorker
@@ -131,7 +129,7 @@ class Vision:
             raise ValueError(f"'{old_name}'不在人脸库中，无法改名")
 
         try:
-            storage: FileStorage | Storage = self.vision_storage.sub_storage("faces")
+            storage: Storage = self.vision_storage.sub_storage("faces")
             old_dir = Path(storage.abspath()) / old_name
             new_dir = Path(storage.abspath()) / new_name
             if old_dir.exists():
