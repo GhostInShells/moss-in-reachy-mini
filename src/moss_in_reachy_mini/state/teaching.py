@@ -6,6 +6,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
+from moss_in_reachy_mini.components.head import Head
 from moss_in_reachy_mini.state.abcd import BaseReachyState
 
 
@@ -16,21 +17,20 @@ class TeachingState(BaseReachyState):
     def __init__(
         self,
         mini: ReachyMini,
-        head_reset_fn=None,
+        head: Head,
         logger: LoggerItf = None,
     ):
         self._mini = mini
         self.logger = logger or logging.getLogger("TeachingState")
-        self._head_reset = head_reset_fn
+        self._head = head
 
     async def on_startup(self):
         self._mini.enable_motors()
-        if self._head_reset:
-            await self._head_reset()
+        self._head.switch_idle_mode("breathing")  # 默认呼吸状态
 
     async def on_close(self):
-        if self._head_reset:
-            await self._head_reset()
+        # self._head.switch_idle_mode("breathing")  # 默认呼吸状态
+        pass
 
     async def on_idle(self):
         try:

@@ -115,16 +115,15 @@ class Head:
         self._head_tracker.set_target_track_name("")
 
     async def _breathing(self):
-        # await self.reset(IdleMode.breathing.value, duration=0.5)
-
-        _, current_antennas = self.mini.get_current_joint_positions()
-        current_head_pose = self.mini.get_current_head_pose()
-        breathing_move = BreathingMove(
-            interpolation_start_pose=current_head_pose,
-            interpolation_start_antennas=current_antennas,
-            interpolation_duration=1.0,
-        )
-        await self.mini.async_play_move(breathing_move)
+        while True:
+            _, current_antennas = self.mini.get_current_joint_positions()
+            current_head_pose = self.mini.get_current_head_pose()
+            breathing_move = BreathingMove(
+                interpolation_start_pose=current_head_pose,
+                interpolation_start_antennas=current_antennas,
+                interpolation_duration=1.0,
+            )
+            await self.mini.async_play_move(breathing_move)
 
     async def context_messages(self):
         msg = Message.new(name="__reachy_mini_head__")

@@ -5,9 +5,9 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式，添加 shell 原语（sleep/noop/observe/interrupt）。2026-05-24: AgentHook → MOSS ChannelState 完成。'
+status_note: '2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
-updated: '2026-05-25'
+updated: '2026-05-26'
 ---
 
 # Moss Upgrade
@@ -120,9 +120,14 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] **组件清理**：Body（直接接收 emotions dict）、Head、Antennas、HeadTracker 均移除 IoC Provider
 - [x] **Channel 契约**：`reachy_mini` channel 提供 dance/emotion/head_move/head_reset/start_tracking_face/stop_tracking_face/antennas_move/antennas_reset/switch_state + context_messages + idle + lifecycle
 - [x] `moss apps list` 发现 app
+- [x] **Sound + Vision 子 channel**（2026-05-26）：AudioMixer + ReachyMiniAudioFilePlayer 音频管线，Sound/Vision 作为独立子 channel（import_channels），不与动作轨冲突
+- [x] **状态系统改进**（2026-05-26）：WakenState 超时轮询改为 1s 间隔检查 + `execute_command("switch_state")` 模式；BoringState 增加全链路日志；TeachingState 直接接收 Head 对象替代回调闭包；AsleepState/EnrollingState 增加 logger 注入；Head breathing 模式改为持续循环
+- [x] **依赖清理**（2026-05-26）：Python 3.12 → 3.10，移除未使用依赖（newsapi-python/trafilatura/reflex/pydantic-settings），onnxruntime 降级 1.26.0 → 1.15.0，添加 gstreamer
+- [x] **ListenerConfig → ConfigType**（2026-05-26）：从 YamlConfig 迁移到 MOSS ConfigType + conf_name() 模式
+- [x] **Scripts 工具集**：assess_live_users / ctml_sound_player_demo / ctml_video_recorder_demo / extract_choreography / play_sound_cli / train_face / video_record / pydantic_deep
 - [ ] **暂留**：主动交互 prompt、陌生人检测通知、music 播放 → 后续走 Signal 推 ghost
 - [ ] **TODO: 硬件端到端验证**（需 Reachy Mini 实机）
-- [ ] **TODO: 删除旧 `MossInReachyMiniProvider`、各 `Provider` 的引用**（旧 `main.py`、`ctml_video_recorder_demo.py` 仍 import 已删除的 Provider）
+- [ ] **TODO: body/reachy_mini app 依赖独立管理**（app 应有自己的 pyproject.toml/requirements.txt，不依赖项目全局依赖，便于独立部署和测试）
 
 **⚠️ 设计讨论：状态体系冲突**
 

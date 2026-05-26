@@ -18,18 +18,24 @@ class BoringState(BaseReachyState):
         self.logger = logger or logging.getLogger("BoringState")
 
     async def on_startup(self):
+        self.logger.info("BoringState.on_startup Enter")
         self._mini.enable_motors()
 
     async def on_close(self):
         pass
 
     async def on_idle(self):
+        self.logger.info("BoringState.on_idle Enter")
         try:
             start = time.time()
             while time.time() - start < 30:
                 await asyncio.sleep(0.1)
+            self.logger.info("BoringState idle 30s, switching to asleep")
             runtime = ChannelCtx.runtime()
             if runtime is not None:
-                await runtime.switch_state("asleep")
+                await runtime.execute_command("switch_state", kwargs={"name": "asleep"})
+            else:
+                self.logger.warning("BoringState: ChannelCtx.runtime() returned None, cannot switch to asleep")
         except asyncio.CancelledError:
-            pass
+            self.logger.info("BoringState.on_idle cancelled")
+        self.logger.info("BoringState.on_idle Exit")

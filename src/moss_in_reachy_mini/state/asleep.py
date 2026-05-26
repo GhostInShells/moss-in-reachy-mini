@@ -10,8 +10,9 @@ class AsleepState(BaseReachyState):
     NAME = "asleep"
     DESCRIPTION = "休眠状态：电机断电，机器人低头闭眼，不响应交互命令。"
 
-    def __init__(self, mini: ReachyMini):
+    def __init__(self, mini: ReachyMini, logger = None):
         self._mini = mini
+        self.logger = logger
 
     async def on_startup(self):
         self._mini.set_target_body_yaw(0.0)

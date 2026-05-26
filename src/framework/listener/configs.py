@@ -4,7 +4,8 @@ from typing import Literal, Optional, Dict
 
 import numpy as np
 import pyaudio
-from ghoshell_common.contracts import LoggerItf, YamlConfig
+from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts import ConfigType
 from pydantic import BaseModel, Field
 from typing_extensions import Self
 
@@ -101,11 +102,14 @@ class PyAudioInputConfig(BaseModel):
         )
 
 
-class ListenerConfig(YamlConfig):
+class ListenerConfig(ConfigType):
     """
     音频输入 (v2) 的配置项.
     """
-    relative_path = "audio/listener.yml"
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return "audio/listener.yml"
 
     use_audio_input: str = Field(
         default="USE_AUDIO_INPUT_CONFIG",

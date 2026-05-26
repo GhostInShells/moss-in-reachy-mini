@@ -6,6 +6,8 @@ from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.components.head import Head
+from moss_in_reachy_mini.components.sound import Sound
+from moss_in_reachy_mini.components.vision import Vision
 from moss_in_reachy_mini.state.asleep import AsleepState
 from moss_in_reachy_mini.state.boring import BoringState
 from moss_in_reachy_mini.state.enrolling import EnrollingState
@@ -26,6 +28,8 @@ class MossInReachyMini:
         teaching: TeachingState,
         enrolling: EnrollingState,
         logger: LoggerItf = None,
+        sound: Sound = None,
+        vision: Vision = None,
     ):
         self._mini = mini
         self._head = head
@@ -36,6 +40,9 @@ class MossInReachyMini:
         self._asleep = asleep
         self._teaching = teaching
         self._enrolling = enrolling
+
+        self._sound = sound
+        self._vision = vision
 
     # -- context messages -----------------------------------------------------
 
@@ -75,6 +82,15 @@ class MossInReachyMini:
         channel.with_state(self._asleep)
         channel.with_state(self._teaching)
         channel.with_state(self._enrolling)
+
+        # 视觉和语音独立成轨，不会和其他动作轨打架
+        sub_channels = []
+        if self._vision is not None:
+            sub_channels.append(self._vision.as_channel())
+        if self._sound is not None:
+            sub_channels.append(self._sound.as_channel())
+        if sub_channels:
+            channel.import_channels(*sub_channels)
 
         return channel
 

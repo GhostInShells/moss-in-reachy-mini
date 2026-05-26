@@ -4,7 +4,8 @@ from pathlib import Path
 from typing import Optional
 
 import cv2
-from ghoshell_common.contracts import LoggerItf, Storage, FileStorage
+from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts import Storage
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
@@ -24,7 +25,7 @@ class EnrollingState(BaseReachyState):
         mini: ReachyMini,
         camera_worker: CameraWorker,
         face_recognizer: FaceRecognizer,
-        storage: FileStorage | Storage,
+        storage: Storage,
         stop_tracking_fn=None,
         head_reset_fn=None,
         start_tracking_fn=None,

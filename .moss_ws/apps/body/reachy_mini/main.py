@@ -1,12 +1,18 @@
 """Reachy Mini body app — provides the reachy_mini channel tree."""
 import asyncio
+import io
 import json
 import logging
+from pathlib import Path
 
-from ghoshell_common.contracts import Workspace
+from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_moss.core.blueprint.matrix import Matrix
+from PIL import Image
 from reachy_mini import ReachyMini
 
+from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
+from moss_in_reachy_mini.audio.mixer import AudioMixer
 from moss_in_reachy_mini.camera.camera_worker import CameraWorker
 from moss_in_reachy_mini.camera.face_recognizer import FaceRecognizer
 from moss_in_reachy_mini.camera.frame_hub import FrameHub
@@ -14,6 +20,8 @@ from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
+from moss_in_reachy_mini.components.sound import Sound
+from moss_in_reachy_mini.components.vision import Vision
 from moss_in_reachy_mini.moss import MossInReachyMini
 from moss_in_reachy_mini.state.asleep import AsleepState
 from moss_in_reachy_mini.state.boring import BoringState
@@ -21,22 +29,24 @@ from moss_in_reachy_mini.state.enrolling import EnrollingState
 from moss_in_reachy_mini.state.teaching import TeachingState
 from moss_in_reachy_mini.state.waken import WakenState
 
-logger = logging.getLogger("ReachyMini")
-
 
 def _load_emotions(ws: Workspace) -> dict:
     storage = ws.configs().sub_storage("reachy_mini_emotions")
     emotions = {}
-    for name in storage.dir("", recursive=False):
-        if name.endswith(".json"):
-            emotion = name.rstrip(".json")
-            params = json.loads(storage.get(name))
-            emotions[emotion] = params
+    root = Path(storage.abspath())
+    if root.is_dir():
+        for path in root.iterdir():
+            name = path.name
+            if name.endswith(".json"):
+                emotion = name.rstrip(".json")
+                params = json.loads(storage.get(name))
+                emotions[emotion] = params
     return emotions
 
 
 async def main(matrix: Matrix) -> None:
     ws = matrix.container.force_fetch(Workspace)
+    logger = matrix.container.force_fetch(LoggerItf)
 
     # -- hardware --
     mini = ReachyMini()
@@ -55,13 +65,10 @@ async def main(matrix: Matrix) -> None:
     head = Head(mini, head_tracker, camera_worker)
     antennas = Antennas(mini)
 
-    # -- states (each is a ChannelState, registered via with_state) --
-    head_reset_default = lambda: head.reset(idle_mode="breathing")
-
-    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas)
-    boring = BoringState(mini)
-    asleep = AsleepState(mini)
-    teaching = TeachingState(mini, head_reset_fn=head_reset_default)
+    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas, logger=logger)
+    boring = BoringState(mini, logger=logger)
+    asleep = AsleepState(mini, logger=logger)
+    teaching = TeachingState(mini, head=head, logger=logger)
 
     face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
     enrolling = EnrollingState(
@@ -69,12 +76,29 @@ async def main(matrix: Matrix) -> None:
         stop_tracking_fn=head.stop_tracking_face,
         head_reset_fn=head.reset,
         start_tracking_fn=head.start_tracking_face,
+        logger=logger,
     )
+
+    # -- audio pipeline --
+    mixer = AudioMixer(mini, logger=logger)
+    player = ReachyMiniAudioFilePlayer(mini)
+    player._mixer = mixer
+
+    # -- sound --
+    sound_storage = ws.assets().sub_storage("audio")
+    sound = Sound(mini, player, mixer, sound_storage)
+
+    # -- vision --
+    vision_storage = ws.runtime().sub_storage("vision")
+    appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
+    vision = Vision(camera_worker, vision_storage, appearance_img, logger=logger)
 
     # -- channel assembly --
     moss = MossInReachyMini(
         mini, head,
         waken, boring, asleep, teaching, enrolling,
+        sound=sound,
+        vision=vision,
     )
 
     channel = moss.as_channel()
