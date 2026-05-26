@@ -5,9 +5,9 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
+status_note: '2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
-updated: '2026-05-26'
+updated: '2026-05-26T23:59'
 ---
 
 # Moss Upgrade
@@ -26,7 +26,8 @@ updated: '2026-05-26'
 env manifests（共享基础设施，MOSS.manifests.*）
 ├── zenoh, session, logger, tts, audio_player   ← infrastructure
 ├── StorageMemory（文件存储，session_scope 隔离） ← 所有 mode 共享
-├── VolcWebsearchChannel                          ← 可复用
+├── websearch_chan (VolcWebsearchService + Provider) ← 可复用
+├── agent_task_chan (AgentTaskService + Provider)    ← 可复用
 └── AppStoreChannel
 
 apps（独立进程外设，apps/）
@@ -62,9 +63,9 @@ mode（运行场景，MOSS.modes.*）
 - [x] Lynn ghost 定义（`ghosts/lynn.py` AtomMeta, name="lynn"）
 - [x] Soul 人格文件（`souls/lynn.md`，基于 persona_最终）
 - [x] TUI 启动验证（`moss-run-ghost lynn --mode experiment` 成功启动）
-- [x] Memory channel（`SimpleMemoryChannel` → `channels.py` manifest，`Inject` + `bootstrap` + `session_scope`）
-- [x] Websearch channel（`VolcWebsearchChannel` → `channels.py` manifest，API key 从 env 注入）
-- [x] Agent task channel（`AgentTaskChannel` → `channels.py` manifest，去 EventBus，`Inject` + `session_scope`）
+- [x] Memory channel（`new_channel("memory")` + `SimpleMemory` + `SimpleMemoryProvider`，装饰器注册 `refresh`/`instruction`，`session_scope` 隔离存储路径）
+- [x] Websearch channel（`new_channel("websearch")` + `VolcWebsearchService` + `VolcWebsearchProvider`，API key 从 env 注入，命令通过装饰器注册）
+- [x] Agent task channel（`new_channel("agent_task")` + `AgentTaskService` + `AgentTaskProvider`，去 EventBus/PyChannel 继承，命令/生命周期通过装饰器注册）
 - [x] `Inject` descriptor（`framework/inject.py`，统一两阶段注入，消除 `= None`）
 - [x] experiment mode instructions / SystemPrompter 规则（`.moss_ws/MOSS.md` 正文作为 project prompt 注入；memory rules 已接入）
 - [x] MOSS Conversation 验证（Moment/Reaction/ModelContext + compact）
@@ -80,7 +81,9 @@ mode（运行场景，MOSS.modes.*）
 - [x] **AgentHook → MOSS ChannelState**（`state/abcd.py` → `BaseReachyState(ChannelState)`；各状态实现 `own_commands()` 分组命令；`MossInReachyMini` 集中 idle 分发 + 自动切换；删除 `framework/agent/`、`framework/abcd/`；上行事件走 `set_signal_callback` → `matrix.session.add_input_signal`）
 - [ ] `moss_in_reachy_mini/components/vision.py, music.py`、`state/chess.py, live.py` 后续处理（仍引用 EventBus，未被新 body app 导入）
 
-**决策变更：** Websearch / Agent task 不拆 app，直接放 manifest channels。原因：它们都是 `PyChannel`，纯工具无硬件依赖，不需要独立进程生命周期。拆 app 的收益在硬件外设（躯体、直播源）上更大。
+**决策变更：** Websearch / Agent task 不拆 app，直接放 manifest channels。原因：纯工具无硬件依赖，不需要独立进程生命周期。拆 app 的收益在硬件外设（躯体、直播源）上更大。
+
+**架构变更（2026-05-26）：** Websearch / Agent task 从 `PyChannel` 子类重构为 `memory_chan` 标准模式——`new_channel()` + 装饰器注册命令/生命周期钩子 + `Provider` 注入依赖 + `CommandUtil.get_contract()` 获取服务实例。channel 对象为模块级变量，`channels.py` 直接 import 无需构造函数调用。`AgentTaskService` 不再内部创建 `VolcWebsearchChannel`，改为通过容器注入 `VolcWebsearchService`。
 
 ### 2. Memory 放 env manifest，session_scope 隔离 🟢
 
@@ -195,7 +198,7 @@ moss-run-ghost lynn --mode live_douyin    # 抖音
 
 ### 5. 可复用 Provider 放 env，专属放 mode 🟢
 
-- **env manifests**：`StorageMemory`、`VolcWebsearchChannel`、`AgentTaskChannel` 等 framework 和 reachy mini 都用的模块
+- **env manifests**：`SimpleMemoryProvider`、`VolcWebsearchProvider`、`AgentTaskProvider` 等 framework 和 reachy mini 都用的模块
 - **mode manifests**：ghost 定义（chat 由 TUI 内置提供，ConsoleChat/ConsolePTTChat 已抛弃）
 - **apps**：独立生命周期的外设（躯体、直播源）
 
@@ -338,7 +341,9 @@ articulate()
 ## 小提示
 
 - **import 规范**：`Storage`、`Workspace`、`LoggerItf`、`ConfigType`、`YamlConfigStore` 从 `ghoshell_moss.contracts` 引入，不要直接依赖 `ghoshell_common.contracts`。
-- **Channel 注入**：所有 channel 使用 `framework.inject.Inject` descriptor 标记容器注入依赖，`inject_from(self, container)` 在 `bootstrap()` 中统一 resolve。`self._ws: Workspace | None = None` → `_ws = Inject(Workspace)`。`Inject` 是 non-data descriptor，注入前误访问抛 `NotInjectedError`。
+- **Channel 模式（两种）**：
+  1. **标准工具 Channel**（推荐）：`new_channel()` + 装饰器注册命令/钩子 + `Provider` 注入依赖 + `CommandUtil.get_contract()` 获取服务。参考 `memory_chan`（`storage_memory.py`）、`websearch_chan`、`agent_task_chan`。
+  2. **有状态 Channel**（需要生命周期/状态管理时）：继承 `PyChannel` / `ChannelState`，使用 `Inject` descriptor + `inject_from(self, container)` 在 `bootstrap()` 中 resolve。参考 body app 的 `BaseReachyState`。
 
 ## 输入渠道
 

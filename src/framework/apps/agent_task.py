@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import os
 import traceback
 from datetime import datetime
@@ -9,20 +8,19 @@ from typing import Optional, List, Literal, Dict
 from anthropic.types.beta import BetaThinkingConfigEnabledParam
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.helpers import uuid
-from ghoshell_container import IoCContainer
-from ghoshell_moss import PyChannel, Message, Text
-from ghoshell_moss.core.concepts.channel import ChannelRuntime
-from ghoshell_moss.contracts.workspace import Workspace
-from ghoshell_moss.core.blueprint.session import Session
+from ghoshell_container import IoCContainer, Provider, INSTANCE
+from ghoshell_moss import new_channel, Message, Text
+from ghoshell_moss.core import CommandUtil
 from ghoshell_moss.core.concepts.command import CommandTaskResult
+from ghoshell_moss.core.blueprint.session import Session
+from ghoshell_moss.contracts.workspace import Workspace
 from pydantic import BaseModel, Field, PrivateAttr
 from pydantic_ai import Tool, RunContext
 from pydantic_ai.models.anthropic import AnthropicModelSettings
 from pydantic_ai_backends import LocalBackend
 from pydantic_deep import create_default_deps, create_deep_agent
 
-from framework.apps.volc_websearch import VolcWebsearchChannel
-from framework.inject import Inject, inject_from
+from framework.apps.volc_websearch import VolcWebsearchService, websearch_chan
 
 
 class TaskOutput(BaseModel):
@@ -46,44 +44,38 @@ class Task(BaseModel):
     error: str = Field(default="", description="The error output of the task")
 
 
-class AgentTaskChannel(PyChannel):
-
-    _ws = Inject(Workspace)
-    _session = Inject(Session)
-
+class AgentTaskService:
     def __init__(
         self,
-        name: str,
-        description: str,
+        ws: Workspace,
+        session: Session,
+        logger: LoggerItf,
+        websearch_service: VolcWebsearchService,
         instructions: str,
         agent_id: str,
     ) -> None:
-        super().__init__(name=name, description=description, blocking=False)
+        self._ws = ws
+        self._session = session
+        self._logger = logger
+        self._websearch_service = websearch_service
         self._instructions = instructions
         self._agent_id = agent_id
-        self._storage = None
         self._task_done_callback = None
+
+        self._storage = None
         self._agent = None
         self._deps = None
-        self._logger = logging.getLogger("AgentTaskChannel")
 
-    def bootstrap(self, container: Optional[IoCContainer] = None) -> "ChannelRuntime":
-        inject_from(self, container)
+        self._init_agent()
+
+    def _init_agent(self) -> None:
         self._storage = self._ws.runtime().sub_storage("agent_tasks").sub_storage(self._session.session_scope)
-        if env_logger := container.get(LoggerItf):
-            self._logger = env_logger
 
-        websearch_chan = VolcWebsearchChannel(
-            name="websearch",
-            description="The websearch channel",
-            api_key=os.environ["VOLC_WEBSEARCH_API_KEY"],
-        )
-
-        async def websearch(ctx: RunContext, query: str) -> CommandTaskResult:
-            return await websearch_chan.websearch(query)
+        async def websearch_tool(ctx: RunContext, query: str) -> CommandTaskResult:
+            return await self._websearch_service.websearch(query)
 
         tool = Tool(
-            function=websearch,
+            function=websearch_tool,
             name=websearch_chan.name(),
             description=websearch_chan.description(),
         )
@@ -91,7 +83,7 @@ class AgentTaskChannel(PyChannel):
         root_dir = self._storage.abspath()
         self._deps = create_default_deps(backend=LocalBackend(root_dir=root_dir))
         self._agent = create_deep_agent(
-            instructions=self._instructions + self.inner_instructions(),
+            instructions=self._instructions + self._inner_instructions(),
             model=os.environ["PYDANTIC_AI_MODEL"],
             include_todo=True,
             include_filesystem=True,
@@ -107,15 +99,15 @@ class AgentTaskChannel(PyChannel):
             ),
         )
 
-        self._task_done_callback = None
+    def set_task_done_callback(self, callback):
+        self._task_done_callback = callback
 
-        self.build.command()(self.start)
-        self.build.command()(self.rerun)
-        self.build.context_messages(self.context_messages)
-        self.build.startup(self.startup)
-        self.build.close(self.close)
-
-        return super().bootstrap(container)
+    @staticmethod
+    def _inner_instructions() -> str:
+        prompts = [
+            f"Current time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+        ]
+        return "\n".join(prompts)
 
     def _get_task(self, task_id: str) -> Optional[Task]:
         tasks = self._list_tasks()
@@ -157,13 +149,6 @@ class AgentTaskChannel(PyChannel):
 
         self._storage.put(".tasks.json", json.dumps(prepare, ensure_ascii=False, indent=4).encode("utf-8"))
 
-    @staticmethod
-    def inner_instructions() -> str:
-        prompts = [
-            f"Current time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-        ]
-        return "\n".join(prompts)
-
     async def _run(self, task: Task):
         try:
             result = await self._agent.run(task.prompt, deps=self._deps)
@@ -183,12 +168,6 @@ class AgentTaskChannel(PyChannel):
                 await self._task_done_callback(task, output)
 
     async def start(self, name: str, prompt: str):
-        """
-        Start a task with the given prompt in background, Once task finished, will call back agent.
-
-        :param name: The name of the task
-        :param prompt: The prompt of the task to start
-        """
         task = Task(
             name=name,
             prompt=prompt,
@@ -198,11 +177,6 @@ class AgentTaskChannel(PyChannel):
         task._running = asyncio.create_task(self._run(task))
 
     async def rerun(self, task_id: str) -> CommandTaskResult:
-        """
-        Rerun the task with the given id.
-
-        :param task_id: The unique id of the task
-        """
         task = self._get_task(task_id=task_id)
         if not task:
             return CommandTaskResult(
@@ -218,12 +192,6 @@ class AgentTaskChannel(PyChannel):
         )
 
     async def get_output(self, task_id: str) -> Optional[TaskOutputWithFileContents]:
-        """
-        Get the output of the task with the given id.
-
-        :param task_id: The unique id of the task
-        :return: The output of the task with the given id, if it exists and is done.
-        """
         task = self._get_task(task_id=task_id)
 
         if task:
@@ -241,7 +209,7 @@ class AgentTaskChannel(PyChannel):
         return None
 
     async def context_messages(self):
-        msg = Message.new(name=f"__agent_task_{self.name()}__")
+        msg = Message.new(name=f"__agent_task_agent_task__")
 
         tasks = self._list_tasks()
 
@@ -279,3 +247,71 @@ class AgentTaskChannel(PyChannel):
                 updated.append(t)
 
         self._update_tasks(*updated)
+
+
+class AgentTaskProvider(Provider[AgentTaskService]):
+    def singleton(self) -> bool:
+        return True
+
+    def factory(self, con: IoCContainer) -> INSTANCE:
+        ws = con.force_fetch(Workspace)
+        session = con.force_fetch(Session)
+        websearch_service = con.force_fetch(VolcWebsearchService)
+        logger = con.force_fetch(LoggerItf)
+        instructions = "你是一个研究助手，负责执行用户分配的后台任务用工具完成工作，并将结果保存到文件。"
+        agent_id = "lynn"
+        return AgentTaskService(
+            ws=ws,
+            session=session,
+            logger=logger,
+            websearch_service=websearch_service,
+            instructions=instructions,
+            agent_id=agent_id,
+        )
+
+
+agent_task_chan = new_channel(
+    name="agent_task",
+    description="启动后台任务执行复杂研究、分析和文件操作。任务完成后通过 context 自动通知结果。",
+)
+
+
+@agent_task_chan.build.command(blocking=False)
+async def start(name: str, prompt: str):
+    """
+    Start a task with the given prompt in background, Once task finished, will call back agent.
+
+    :param name: The name of the task
+    :param prompt: The prompt of the task to start
+    """
+    service = CommandUtil.get_contract(AgentTaskService)
+    return await service.start(name, prompt)
+
+
+@agent_task_chan.build.command(blocking=False)
+async def rerun(task_id: str) -> CommandTaskResult:
+    """
+    Rerun the task with the given id.
+
+    :param task_id: The unique id of the task
+    """
+    service = CommandUtil.get_contract(AgentTaskService)
+    return await service.rerun(task_id)
+
+
+@agent_task_chan.build.context_messages
+async def context_messages():
+    service = CommandUtil.get_contract(AgentTaskService)
+    return await service.context_messages()
+
+
+@agent_task_chan.build.startup
+async def startup():
+    service = CommandUtil.get_contract(AgentTaskService)
+    return await service.startup()
+
+
+@agent_task_chan.build.close
+async def close():
+    service = CommandUtil.get_contract(AgentTaskService)
+    return await service.close()
