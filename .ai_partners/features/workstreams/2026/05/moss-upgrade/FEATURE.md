@@ -5,9 +5,9 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
+status_note: '2026-05-26: WakenState.own_commands() 缓存到 self._own_commands 避免每次调用重建 PyCommand 对象；确认其余状态无此问题。2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
-updated: '2026-05-26T23:59'
+updated: '2026-05-26'
 ---
 
 # Moss Upgrade

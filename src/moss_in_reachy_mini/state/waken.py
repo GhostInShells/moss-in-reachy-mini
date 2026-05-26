@@ -37,46 +37,7 @@ class WakenState(BaseReachyState):
         self._antennas = antennas
         self.logger = logger or logging.getLogger("WakenState")
 
-    async def on_startup(self):
-        self._mini.enable_motors()
-        self._mini.wake_up()
-        self._head.switch_idle_mode("breathing")
-        await self._head_tracker.start()
-
-    async def on_close(self):
-        self._head_tracker.set_target_track_name("")
-
-    async def on_idle(self):
-        self.logger.info("WakenState.on_idle Enter")
-        self._head_tracker.resume_track_lost()
-        idle_start = time.time()
-        head_task = None
-        try:
-            head_task = asyncio.create_task(self._head.on_idle())
-            # 每 1s 检查是否 300s 无交互
-            while not head_task.done():
-                await asyncio.wait([head_task], timeout=1.0)
-                if time.time() - idle_start > 300:
-                    self.logger.info("WakenState idle 300s, switching to boring")
-                    head_task.cancel()
-                    try:
-                        await head_task
-                    except asyncio.CancelledError:
-                        pass
-                    runtime = ChannelCtx.runtime()
-                    if runtime is not None:
-                        await runtime.execute_command("switch_state", kwargs={"name": "boring"})
-                    return
-        except asyncio.CancelledError:
-            self._head_tracker.suppress_track_lost()
-            raise
-        finally:
-            if head_task is not None and not head_task.done():
-                head_task.cancel()
-        self.logger.info("WakenState.on_idle Exit")
-
-    def own_commands(self) -> dict[str, PyCommand]:
-        return {
+        self._own_commands = {
             "dance": PyCommand(
                 self._body.dance,
                 name="dance",
@@ -118,3 +79,44 @@ class WakenState(BaseReachyState):
                 blocking=True,
             ),
         }
+
+    async def on_startup(self):
+        self._mini.enable_motors()
+        self._mini.wake_up()
+        self._head.switch_idle_mode("breathing")
+        await self._head_tracker.start()
+
+    async def on_close(self):
+        self._head_tracker.set_target_track_name("")
+
+    async def on_idle(self):
+        self.logger.info("WakenState.on_idle Enter")
+        self._head_tracker.resume_track_lost()
+        idle_start = time.time()
+        head_task = None
+        try:
+            head_task = asyncio.create_task(self._head.on_idle())
+            # 每 1s 检查是否 300s 无交互
+            while not head_task.done():
+                await asyncio.wait([head_task], timeout=1.0)
+                if time.time() - idle_start > 300:
+                    self.logger.info("WakenState idle 300s, switching to boring")
+                    head_task.cancel()
+                    try:
+                        await head_task
+                    except asyncio.CancelledError:
+                        pass
+                    runtime = ChannelCtx.runtime()
+                    if runtime is not None:
+                        await runtime.execute_command("switch_state", kwargs={"name": "boring"})
+                    return
+        except asyncio.CancelledError:
+            self._head_tracker.suppress_track_lost()
+            raise
+        finally:
+            if head_task is not None and not head_task.done():
+                head_task.cancel()
+        self.logger.info("WakenState.on_idle Exit")
+
+    def own_commands(self) -> dict[str, PyCommand]:
+        return self._own_commands
