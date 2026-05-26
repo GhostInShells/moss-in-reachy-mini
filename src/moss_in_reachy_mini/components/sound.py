@@ -6,6 +6,7 @@ from typing import List
 
 from ghoshell_common.contracts import Storage, FileStorage
 from ghoshell_moss import PyChannel, Message, Text
+from ghoshell_moss.contracts import Storage
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class Sound:
-    def __init__(self, mini: ReachyMini, player: ReachyMiniAudioFilePlayer, mixer: AudioMixer, storage: FileStorage) -> None:
+    def __init__(self, mini: ReachyMini, player: ReachyMiniAudioFilePlayer, mixer: AudioMixer, storage: Storage) -> None:
         self._mini = mini
         self._storage = storage
         self._player = player

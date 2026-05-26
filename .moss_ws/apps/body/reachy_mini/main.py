@@ -26,7 +26,6 @@ from moss_in_reachy_mini.moss import MossInReachyMini
 from moss_in_reachy_mini.state.asleep import AsleepState
 from moss_in_reachy_mini.state.boring import BoringState
 from moss_in_reachy_mini.state.enrolling import EnrollingState
-from moss_in_reachy_mini.state.teaching import TeachingState
 from moss_in_reachy_mini.state.waken import WakenState
 
 
@@ -68,7 +67,6 @@ async def main(matrix: Matrix) -> None:
     waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas, logger=logger)
     boring = BoringState(mini, logger=logger)
     asleep = AsleepState(mini, logger=logger)
-    teaching = TeachingState(mini, head=head, logger=logger)
 
     face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
     enrolling = EnrollingState(
@@ -96,7 +94,7 @@ async def main(matrix: Matrix) -> None:
     # -- channel assembly --
     moss = MossInReachyMini(
         mini, head,
-        waken, boring, asleep, teaching, enrolling,
+        waken, boring, asleep, enrolling,
         sound=sound,
         vision=vision,
     )

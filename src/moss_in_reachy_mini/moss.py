@@ -3,6 +3,7 @@ import logging
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss import PyChannel, Message, Text
 from ghoshell_moss.core.concepts.channel import ChannelCtx
+from ghoshell_moss.core.py_channel import StateChannelRuntime
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.components.head import Head
@@ -11,7 +12,6 @@ from moss_in_reachy_mini.components.vision import Vision
 from moss_in_reachy_mini.state.asleep import AsleepState
 from moss_in_reachy_mini.state.boring import BoringState
 from moss_in_reachy_mini.state.enrolling import EnrollingState
-from moss_in_reachy_mini.state.teaching import TeachingState
 from moss_in_reachy_mini.state.waken import WakenState
 
 
@@ -25,11 +25,11 @@ class MossInReachyMini:
         waken: WakenState,
         boring: BoringState,
         asleep: AsleepState,
-        teaching: TeachingState,
         enrolling: EnrollingState,
+        sound: Sound,
+        vision: Vision,
         logger: LoggerItf = None,
-        sound: Sound = None,
-        vision: Vision = None,
+
     ):
         self._mini = mini
         self._head = head
@@ -38,7 +38,6 @@ class MossInReachyMini:
         self._waken = waken
         self._boring = boring
         self._asleep = asleep
-        self._teaching = teaching
         self._enrolling = enrolling
 
         self._sound = sound
@@ -80,17 +79,13 @@ class MossInReachyMini:
         channel.with_state(self._waken)
         channel.with_state(self._boring)
         channel.with_state(self._asleep)
-        channel.with_state(self._teaching)
         channel.with_state(self._enrolling)
 
         # 视觉和语音独立成轨，不会和其他动作轨打架
-        sub_channels = []
-        if self._vision is not None:
-            sub_channels.append(self._vision.as_channel())
-        if self._sound is not None:
-            sub_channels.append(self._sound.as_channel())
-        if sub_channels:
-            channel.import_channels(*sub_channels)
+        channel.import_channels(
+            self._vision.as_channel(),
+            self._sound.as_channel()
+        )
 
         return channel
 
@@ -99,7 +94,7 @@ class MossInReachyMini:
     async def bootstrap(self):
         self._mini.__enter__()
         runtime = ChannelCtx.runtime()
-        if runtime is not None:
+        if isinstance(runtime, StateChannelRuntime):
             await runtime.switch_state("waken")
 
     async def aclose(self):

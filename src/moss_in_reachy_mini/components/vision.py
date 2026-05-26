@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import List
 
 from PIL import Image
-from ghoshell_common.contracts import Storage, Workspace, LoggerItf, FileStorage
+from ghoshell_common.contracts import Workspace, LoggerItf, FileStorage
 from ghoshell_moss import Message, Base64Image, Text, PyChannel
+from ghoshell_moss.contracts import Storage
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
 from moss_in_reachy_mini.camera.camera_worker import CameraWorker

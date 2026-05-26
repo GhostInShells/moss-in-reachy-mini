@@ -214,13 +214,13 @@ class EnrollingState(BaseReachyState):
             return
         runtime = ChannelCtx.runtime()
         if runtime is not None:
-            await runtime.switch_state("waken")
+            await runtime.execute_command("switch_state", kwargs={"name": "waken"})
 
     async def _return_to_waken_and_track(self):
         if self._cancelled:
             return
         runtime = ChannelCtx.runtime()
         if runtime is not None:
-            await runtime.switch_state("waken")
+            await runtime.execute_command("switch_state", kwargs={"name": "waken"})
         if self._start_tracking:
             await self._start_tracking(name=self.target_name)

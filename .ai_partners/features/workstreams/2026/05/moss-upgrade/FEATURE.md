@@ -5,7 +5,7 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
+status_note: '2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
 updated: '2026-05-26'
 ---
@@ -155,6 +155,14 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 3. `MossInReachyMini` → 恢复为简单组装器，无私有状态
 4. `_ReachySubstate` ABC → 删除，`BaseReachyState` 直接继承 `ChannelState`
 5. **初始状态**：`bootstrap()` 内调用 `ChannelCtx.runtime().switch_state("waken")` 自动初始化，ChannelCtx 在 `_start_and_close_ctx` 中已设置，可安全使用
+
+**🔧 2026-05-26 修复：bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()**
+
+`execute_command` 走的是命令解析链路（`ChannelTree.get_command()`），要求 runtime 和 tree 都处于 running 状态。但 `bootstrap()` 作为 `startup` 回调运行在 `StateChannelRuntime.on_startup()` 内部，此时 `_started` 未 set、tree 未 start。框架自身在 `on_startup()` 末尾切换默认状态时也是直接调 `self.switch_state('')`。
+
+**解决方法**：`isinstance(runtime, StateChannelRuntime)` + `await runtime.switch_state("waken")`，绕过命令系统，与框架内部做法一致。
+
+`on_idle` 中的 `switch_state` 调用不受影响——`on_idle` 在 runtime fully started 之后触发，`execute_command` 正常工作。
 
 ### 4. 直播源拆为 App，统一 Channel 契约 🟡
 
