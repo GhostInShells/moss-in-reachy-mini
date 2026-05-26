@@ -68,6 +68,7 @@ class FaceRecognizer:
         h, w = img.shape[:2]
         start = time.time()
         faces = self.app.get(img.copy())
+        image.ImageCache.data.clear()
         self.logger.debug(f"Model cost {time.time() - start} seconds")
         positions: List[Position] = []
         for i, face in enumerate(faces):
@@ -114,13 +115,7 @@ class FaceRecognizer:
             (名字, 特征向量)
         """
         try:
-
-            # 裁剪人脸区域
-            face_img = self.crop_face_from_bbox(img, face.bbox)
-            if face_img is None:
-                return None, None
-
-            # 提取特征
+            # 提取特征（InsightFace 在 get() 中已计算好 normed_embedding）
             embedding = face.normed_embedding.astype(np.float32)
 
             # 识别

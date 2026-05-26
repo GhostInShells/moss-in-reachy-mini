@@ -51,7 +51,9 @@ async def main(matrix: Matrix) -> None:
     mini = ReachyMini()
 
     # -- vision pipeline --
-    face_recognizer = FaceRecognizer()
+    face_recognizer = FaceRecognizer(
+        known_faces_storage=ws.configs().sub_storage("face_recognizer"),
+    )
     frame_hub = FrameHub(mini)
     camera_worker = CameraWorker(mini, frame_hub, face_recognizer)
     head_tracker = HeadTracker(mini, camera_worker)

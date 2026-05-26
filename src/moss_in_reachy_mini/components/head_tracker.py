@@ -34,6 +34,7 @@ class HeadTracker:
         self.prev_face_position = None  # Previous face position for smoothing
 
         self.loop_interval = 0.02   # 50帧/秒
+        self._smooth_filter = SmoothFilter(alpha_pos=0.2, alpha_rot=0.25, dt=self.loop_interval)
 
     def suppress_track_lost(self):
         """Suppress track_lost alerts (e.g. during agent responding)."""
@@ -98,10 +99,9 @@ class HeadTracker:
                 continue
 
             # 平滑滤波
-            smooth_filter = SmoothFilter(alpha_pos=0.2, alpha_rot=0.25, dt=self.loop_interval)
-            smooth_filter.update(current_pos, current_rot)
+            self._smooth_filter.update(current_pos, current_rot)
 
-            target_pos, target_rot = smooth_filter.update(np.asarray(target_pos, dtype=float), np.asarray(target_rot, dtype=float))
+            target_pos, target_rot = self._smooth_filter.update(np.asarray(target_pos, dtype=float), np.asarray(target_rot, dtype=float))
 
             target_pose = create_head_pose(
                 x=target_pos[0], y=target_pos[1], z=target_pos[2],

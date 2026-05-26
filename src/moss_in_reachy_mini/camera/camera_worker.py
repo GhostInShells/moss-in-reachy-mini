@@ -240,7 +240,7 @@ class CameraWorker:
                 with self.frame_lock:
                     # Optimization: reduce image copies and processing
                     # Only perform annotation if target_track_name is set
-                    if self.target_track_name:
+                    if _tracking_now:
                         # Need annotation - draw detections on BGR frame, then convert to RGB
                         annotated_bgr = draw_detections(frame.copy(), positions=face_positons)
                         annotated_rgb = cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB)
