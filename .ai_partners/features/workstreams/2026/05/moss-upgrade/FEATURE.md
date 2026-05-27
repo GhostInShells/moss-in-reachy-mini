@@ -7,7 +7,14 @@ priority: P1
 status: in-progress
 status_note: '2026-05-26: WakenState.own_commands() 缓存到 self._own_commands 避免每次调用重建 PyCommand 对象；确认其余状态无此问题。2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
-updated: '2026-05-26'
+updated: '2026-05-27'
+---
+
+## 2026-05-27 新增任务
+
+1. **Vision 打通到新架构**：Vision 组件已去 EventBus/IoC，需作为子 channel 集成到 body app，参照 Sound 模式。
+2. **找回 ReachyMiniStreamPlayer**：`audio/player.py` 在 AgentHub 清理时被误删（commit `8a44432`），需从 main 恢复并迁移 import 到 moss contracts，恢复流式 TTS 播放能力。
+
 ---
 
 # Moss Upgrade
@@ -132,6 +139,8 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [ ] **暂留**：主动交互 prompt、陌生人检测通知、music 播放 → 后续走 Signal 推 ghost
 - [ ] **TODO: 硬件端到端验证**（需 Reachy Mini 实机）
 - [ ] **TODO: body/reachy_mini app 依赖独立管理**（app 应有自己的 pyproject.toml/requirements.txt，不依赖项目全局依赖，便于独立部署和测试）
+- [ ] **TODO: Vision 打通到新架构**（`Vision` 类已去 EventBus/IoC，import 已切到 `ghoshell_moss.contracts`。需作为子 channel 集成到 body app，参照 Sound 子 channel 模式：`new_channel("vision")` + `VisionProvider` + 装饰器注册命令（take_photo/list_photos/recognize_face 等），Storage 从 moss contracts 注入，`CameraWorker` + `face_recognizer` 通过 Provider 注入）
+- [ ] **TODO: 从 main 分支找回 ReachyMiniStreamPlayer 并集成**（`src/moss_in_reachy_mini/audio/player.py` 在 commit `8a44432` 被删除。需从 main 恢复，迁移 `ghoshell_common.contracts.LoggerItf` → `ghoshell_moss.contracts.LoggerItf`，验证 `BaseAudioStreamPlayer` 在新版 MOSS wheel 中可用。该 Player 是 TTS 语音输出的核心：接收 LLM 生成的音频 chunk（PCM F32LE/int16），格式转换后 push 到 `AudioMixer` 混音输出到硬件扬声器，同时 tap 音频给 `VideoRecorderWorker` 用于录像。当前 body app 仅有 `ReachyMiniAudioFilePlayer`（文件播放），缺少流式 TTS 播放能力）
 
 **⚠️ 设计讨论：状态体系冲突**
 
