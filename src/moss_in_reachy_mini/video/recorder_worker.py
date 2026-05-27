@@ -13,7 +13,7 @@ from typing import Optional
 
 import numpy as np
 from ghoshell_moss.contracts import Workspace, Storage
-from ghoshell_container import Container, IoCContainer
+from ghoshell_container import Container, IoCContainer, Provider
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.mic_hub import MicHub, MicSubscription
@@ -64,7 +64,7 @@ class VideoRecorderWorker:
         mini: ReachyMini,
         frame_hub: FrameHub,
         camera_worker: CameraWorker | None,
-        storage: FileStorage,
+        storage: Storage,
         *,
         fps: int = 10,
         mic_enabled: bool = True,

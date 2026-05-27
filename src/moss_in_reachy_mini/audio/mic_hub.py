@@ -8,7 +8,7 @@ from typing import Literal, Optional
 
 import numpy as np
 import scipy.signal as signal
-from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts import LoggerItf
 from framework.listener.async_concepts import AsyncAudioInput
 from framework.listener.configs import ListenerConfig
 
@@ -364,59 +364,3 @@ class MicHubAudioInput(AsyncAudioInput):
         except Exception as e:
             logger.exception(f"Error reading audio: {e}")
             raise
-
-
-class MicHubProvider(Provider[MicHub]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> MicHub:
-        cfg = ListenerConfig().resolve_env()
-        audio_cfg = cfg.get_audio_input_config().resolve_env()
-        device_index = audio_cfg.get_device_index()
-        rate = int(audio_cfg.rate)
-        channels = int(audio_cfg.channels)
-        frames_per_buffer = int(audio_cfg.chunk_size)
-
-        # Defensive validation: PortAudio will fail with "Invalid number of channels"
-        # if we request more channels than the device supports.
-        try:
-            import pyaudio  # type: ignore
-
-            pa = pyaudio.PyAudio()
-            try:
-                if device_index is not None:
-                    info = pa.get_device_info_by_index(device_index)
-                    max_in = int(info.get("maxInputChannels") or 0)
-                    if max_in <= 0:
-                        con.get(LoggerItf).warning(
-                            "MicHub input device_index=%s has no input channels; falling back to default device",
-                            device_index,
-                        )
-                        device_index = None
-                    elif channels > max_in:
-                        con.get(LoggerItf).warning(
-                            "MicHub channels=%s exceeds device_index=%s maxInputChannels=%s; clamping",
-                            channels,
-                            device_index,
-                            max_in,
-                        )
-                        channels = max_in
-            finally:
-                pa.terminate()
-        except Exception:
-            # If PyAudio isn't available or device query fails, keep original values.
-            pass
-
-        channels = max(1, int(channels))
-
-        hub = MicHub(
-            device_index=device_index,
-            rate=rate,
-            channels=channels,
-            frames_per_buffer=frames_per_buffer,
-            logger=con.get(LoggerItf),
-        )
-        # Start early so both PTT and recorder can reuse without extra latency.
-        hub.start()
-        return hub
