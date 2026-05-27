@@ -21,6 +21,7 @@ from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
+from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.components.sound import Sound
 from moss_in_reachy_mini.components.vision import Vision
 from moss_in_reachy_mini.moss import MossInReachyMini
@@ -67,7 +68,22 @@ async def main(matrix: Matrix) -> None:
     head = Head(mini, head_tracker, camera_worker)
     antennas = Antennas(mini)
 
-    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas, logger=logger)
+    # -- audio pipeline --
+    mixer = AudioMixer(mini, logger=logger)
+    player = ReachyMiniAudioFilePlayer(mini)
+    player._mixer = mixer
+    stream_player = ReachyMiniStreamPlayer(mini, recorder=None, mixer=mixer, logger=logger)
+
+    # -- sound --
+    sound_storage = ws.assets().sub_storage("audio")
+    sound = Sound(mini, player, mixer, sound_storage)
+
+    # -- music --
+    music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
+    music = Music(sound, mini, music_cache_dir, emotions=emotions, body=body, logger=logger)
+
+    # -- states (music must be created before waken) --
+    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas, music=music, logger=logger)
     boring = BoringState(mini, logger=logger)
     asleep = AsleepState(mini, logger=logger)
 
@@ -80,16 +96,6 @@ async def main(matrix: Matrix) -> None:
         logger=logger,
     )
 
-    # -- audio pipeline --
-    mixer = AudioMixer(mini, logger=logger)
-    player = ReachyMiniAudioFilePlayer(mini)
-    player._mixer = mixer
-    stream_player = ReachyMiniStreamPlayer(mini, recorder=None, mixer=mixer, logger=logger)
-
-    # -- sound --
-    sound_storage = ws.assets().sub_storage("audio")
-    sound = Sound(mini, player, mixer, sound_storage)
-
     # -- vision --
     vision_storage = ws.runtime().sub_storage("vision")
     appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
@@ -101,6 +107,7 @@ async def main(matrix: Matrix) -> None:
         waken, boring, asleep, enrolling,
         sound=sound,
         vision=vision,
+        music=music,
     )
 
     channel = moss.as_channel()

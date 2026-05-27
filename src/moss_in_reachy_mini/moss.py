@@ -7,6 +7,7 @@ from ghoshell_moss.core.py_channel import StateChannelRuntime
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.components.head import Head
+from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.components.sound import Sound
 from moss_in_reachy_mini.components.vision import Vision
 from moss_in_reachy_mini.state.asleep import AsleepState
@@ -28,6 +29,7 @@ class MossInReachyMini:
         enrolling: EnrollingState,
         sound: Sound,
         vision: Vision,
+        music: Music,
         logger: LoggerItf = None,
 
     ):
@@ -42,6 +44,7 @@ class MossInReachyMini:
 
         self._sound = sound
         self._vision = vision
+        self._music = music
 
     # -- context messages -----------------------------------------------------
 
@@ -55,6 +58,9 @@ class MossInReachyMini:
 
         head_messages = await self._head.context_messages()
         messages.extend(head_messages)
+
+        music_messages = await self._music.context_messages()
+        messages.extend(music_messages)
 
         return messages
 

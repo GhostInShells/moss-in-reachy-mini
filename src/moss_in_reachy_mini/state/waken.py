@@ -12,6 +12,7 @@ from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
+from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.state.abcd import BaseReachyState
 
 
@@ -27,6 +28,7 @@ class WakenState(BaseReachyState):
         body: Body,
         head: Head,
         antennas: Antennas,
+        music: Music,
         logger: LoggerItf = None,
     ):
         self._mini = mini
@@ -35,6 +37,7 @@ class WakenState(BaseReachyState):
         self._body = body
         self._head = head
         self._antennas = antennas
+        self._music = music
         self.logger = logger or logging.getLogger("WakenState")
 
         self._own_commands = {
@@ -79,6 +82,34 @@ class WakenState(BaseReachyState):
                 blocking=True,
             ),
         }
+
+        self._own_commands.update({
+            "play_music": PyCommand(
+                self._music.play_music,
+                name="play_music",
+                blocking=False,
+            ),
+            "search_music": PyCommand(
+                self._music.search_music,
+                name="search_music",
+                blocking=True,
+            ),
+            "pause_music": PyCommand(
+                self._music.pause_music,
+                name="pause_music",
+                blocking=True,
+            ),
+            "resume_music": PyCommand(
+                self._music.resume_music,
+                name="resume_music",
+                blocking=True,
+            ),
+            "stop_music": PyCommand(
+                self._music.stop_music,
+                name="stop_music",
+                blocking=True,
+            ),
+        })
 
     async def on_startup(self):
         self._mini.enable_motors()
