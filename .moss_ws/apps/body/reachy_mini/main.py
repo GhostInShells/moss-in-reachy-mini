@@ -13,6 +13,7 @@ from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
+from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayer
 from moss_in_reachy_mini.camera.camera_worker import CameraWorker
 from moss_in_reachy_mini.camera.face_recognizer import FaceRecognizer
 from moss_in_reachy_mini.camera.frame_hub import FrameHub
@@ -83,6 +84,7 @@ async def main(matrix: Matrix) -> None:
     mixer = AudioMixer(mini, logger=logger)
     player = ReachyMiniAudioFilePlayer(mini)
     player._mixer = mixer
+    stream_player = ReachyMiniStreamPlayer(mini, recorder=None, mixer=mixer, logger=logger)
 
     # -- sound --
     sound_storage = ws.assets().sub_storage("audio")
