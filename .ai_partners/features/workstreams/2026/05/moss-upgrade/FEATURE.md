@@ -14,7 +14,7 @@ updated: '2026-05-28'
 
 1. **Vision 打通到新架构**：Vision 组件已去 EventBus/IoC，需作为子 channel 集成到 body app，参照 Sound 模式。
 2. **找回 ReachyMiniStreamPlayer 并集成** ✅（2026-05-27 完成）：`audio/player.py` 从 `8a44432^` 恢复，import 迁移到 moss contracts，修复 resample 静音 bug，写 `ReachyMiniStreamPlayerProvider` 替换 `PyAudioPlayerProvider`，TTS 音频直接输出到 Reachy Mini 硬件扬声器。
-3. **Music 从 main 迁移** ✅：`components/music.py` 从 main 分支迁移到新架构。去 EventBus/IoC/CtmlRepo/CTML，命令注册在 WakenState（`play_music`/`search_music`/`pause_music`/`resume_music`/`stop_music`），编排 prompt 通过 `CommandUtil.observe(str)` 返回给 LLM（2026-05-28 从 `CommandTaskResult(observe=True, messages=[...])` 重构）。保留 rich/auto/loop 三种模式，auto/loop 通过 background task 直接调 `body.dance()` 触发跳舞。`context_messages` 被动提供播放状态。choreography prompt 已精简，去掉冗余动作表，LLM 从 MOSS 工具定义获取可用动作。
+3. **Music 从 main 迁移** ✅：`components/music.py` 从 main 分支迁移到新架构。去 EventBus/IoC/CtmlRepo/CTML，命令注册在 WakenState（`play_music`/`search_music`/`pause_music`/`resume_music`/`stop_music`），编排 prompt 通过 `CommandUtil.observe(str)` 返回给 LLM（2026-05-28 从 `CommandTaskResult(observe=True, messages=[...])` 重构）。保留 rich/auto/loop 三种模式，auto/loop 通过 background task 直接调 `body.dance()` 触发跳舞。`context_messages` 被动提供播放状态。choreography prompt 已精简，去掉冗余动作表，LLM 从 MOSS 工具定义获取可用动作。2026-05-28: choreography prompt 增强——补充动作语义说明（dance/emotion/head_move+antennas_move 三类动作的身体语言意图和用法）、段落策略（按比例估算前奏/主歌/副歌/bridge/尾奏边界，各段推荐动作组合）、RGB 灯光模式指南（按段落推荐 bpm_flash mode）、6 条编排原则（自由组合、情绪对比、不重复等）。去掉原 prompt 中的 CTML 标签语法、jetarm/xgo（未实现）、sleep（无对应命令）。
 
 **TODO - 打断机制**：歌曲结束、切歌等异步事件目前无法主动通知 LLM（context_messages 是被动的）。需调研 MOSS Signal/Mindflow 体系，实现歌曲结束 → Signal → ghost → LLM 评价/续播的打断链路。当前做法：歌曲结束后状态更新到 context_messages，LLM 在下一轮对话时被动感知。
 
