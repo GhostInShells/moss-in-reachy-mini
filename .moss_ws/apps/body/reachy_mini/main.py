@@ -72,7 +72,6 @@ async def main(matrix: Matrix) -> None:
     mixer = AudioMixer(mini, logger=logger)
     player = ReachyMiniAudioFilePlayer(mini)
     player._mixer = mixer
-    stream_player = ReachyMiniStreamPlayer(mini, recorder=None, mixer=mixer, logger=logger)
 
     # -- sound --
     sound_storage = ws.assets().sub_storage("audio")
