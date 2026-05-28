@@ -1,13 +1,13 @@
 ---
-title: Live Platform Switch
-status: draft
-priority: P1
 created: 2026-05-27
-updated: 2026-05-27
-depends: [moss-upgrade]
-milestone:
-description: >-
-  统一直播平台接入层：集成 B 站直播弹幕采集，与已有抖音直播通过 switch 切换，两平台互斥运行。
+depends:
+- moss-upgrade
+description: 统一直播平台接入层：集成 B 站直播弹幕采集，与已有抖音直播通过 switch 切换，两平台互斥运行。
+milestone: null
+priority: P1
+status: in-progress
+title: Live Platform Switch
+updated: '2026-05-27'
 ---
 
 # Live Platform Switch

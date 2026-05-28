@@ -5,16 +5,16 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-27: ReachyMiniStreamPlayer 恢复并集成到 TTS 链路——从 8a44432^ 恢复 player.py，迁移 import 到 moss contracts，修复 resample 顺序 bug（int16→resample→float32 而非 int16→float32→resample.astype(int16) 导致静音），写 ReachyMiniStreamPlayerProvider 替换 providers.py 中 PyAudioPlayerProvider，TTS 音频通过 AudioMixer→mini.media.push_audio_sample() 输出到 Reachy Mini 硬件扬声器；沿途修复 mic_hub.py（删 MicHubProvider 死代码）和 recorder_worker.py（FileStorage→Storage，补 Provider import）。2026-05-27: Music 从 main 迁移完成（components/music.py 去 EventBus/IoC/CtmlRepo，命令注册在 WakenState，编排 prompt 通过 CommandTaskResult(observe=True, messages=[...]) 返回，保留 rich/auto/loop 三种模式，主动通知暂不做留 TODO）。2026-05-26: WakenState.own_commands() 缓存到 self._own_commands 避免每次调用重建 PyCommand 对象；确认其余状态无此问题。2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
+status_note: '2026-05-28: 硬件 RGB 灯带实测 + 硬件端到端验证完成；删除 body/reachy_mini app 依赖独立管理 TODO。2026-05-27: ReachyMiniStreamPlayer 恢复并集成到 TTS 链路——从 8a44432^ 恢复 player.py，迁移 import 到 moss contracts，修复 resample 顺序 bug（int16→resample→float32 而非 int16→float32→resample.astype(int16) 导致静音），写 ReachyMiniStreamPlayerProvider 替换 providers.py 中 PyAudioPlayerProvider，TTS 音频通过 AudioMixer→mini.media.push_audio_sample() 输出到 Reachy Mini 硬件扬声器；沿途修复 mic_hub.py（删 MicHubProvider 死代码）和 recorder_worker.py（FileStorage→Storage，补 Provider import）。2026-05-28: play_music 编排 prompt 重构——CommandTaskResult(observe=True, messages=[...]) → CommandUtil.observe(str)；choreography prompt 去掉冗余 dance/emoji 动作表（LLM 从 MOSS 工具定义获取），去掉 CTML 时代指令；移除 AVAILABLE_MOVES import。2026-05-27: Music 从 main 迁移完成（components/music.py 去 EventBus/IoC/CtmlRepo，命令注册在 WakenState，保留 rich/auto/loop 三种模式，auto/loop 通过 background task 直接调 body.dance()，主动通知暂不做留 TODO）。2026-05-26: WakenState.own_commands() 缓存到 self._own_commands 避免每次调用重建 PyCommand 对象；确认其余状态无此问题。2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
-updated: '2026-05-27'
+updated: '2026-05-28'
 ---
 
 ## 2026-05-27 新增任务
 
 1. **Vision 打通到新架构**：Vision 组件已去 EventBus/IoC，需作为子 channel 集成到 body app，参照 Sound 模式。
 2. **找回 ReachyMiniStreamPlayer 并集成** ✅（2026-05-27 完成）：`audio/player.py` 从 `8a44432^` 恢复，import 迁移到 moss contracts，修复 resample 静音 bug，写 `ReachyMiniStreamPlayerProvider` 替换 `PyAudioPlayerProvider`，TTS 音频直接输出到 Reachy Mini 硬件扬声器。
-3. **Music 从 main 迁移** ✅：`components/music.py` 从 main 分支迁移到新架构。去 EventBus/IoC/CtmlRepo/CTML，命令注册在 WakenState（非独立 channel，`play_music`/`search_music`/`pause_music`/`resume_music`/`stop_music`），编排 prompt 通过 `CommandTaskResult(observe=True, messages=[...])` 返回给 LLM。保留 rich/auto/loop 三种模式，auto/loop 通过 background task 直接调 `body.dance()`。`context_messages` 被动提供播放状态。
+3. **Music 从 main 迁移** ✅：`components/music.py` 从 main 分支迁移到新架构。去 EventBus/IoC/CtmlRepo/CTML，命令注册在 WakenState（`play_music`/`search_music`/`pause_music`/`resume_music`/`stop_music`），编排 prompt 通过 `CommandUtil.observe(str)` 返回给 LLM（2026-05-28 从 `CommandTaskResult(observe=True, messages=[...])` 重构）。保留 rich/auto/loop 三种模式，auto/loop 通过 background task 直接调 `body.dance()` 触发跳舞。`context_messages` 被动提供播放状态。choreography prompt 已精简，去掉冗余动作表，LLM 从 MOSS 工具定义获取可用动作。2026-05-28: choreography prompt 增强——补充动作语义说明（dance/emotion/head_move+antennas_move 三类动作的身体语言意图和用法）、段落策略（按比例估算前奏/主歌/副歌/bridge/尾奏边界，各段推荐动作组合）、RGB 灯光模式指南（按段落推荐 bpm_flash mode）、6 条编排原则（自由组合、情绪对比、不重复等）。去掉原 prompt 中的 CTML 标签语法、jetarm/xgo（未实现）、sleep（无对应命令）。
 
 **TODO - 打断机制**：歌曲结束、切歌等异步事件目前无法主动通知 LLM（context_messages 是被动的）。需调研 MOSS Signal/Mindflow 体系，实现歌曲结束 → Signal → ghost → LLM 评价/续播的打断链路。当前做法：歌曲结束后状态更新到 context_messages，LLM 在下一轮对话时被动感知。
 
@@ -125,7 +125,7 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] `moss apps init body/rgb` 创建 app
 - [x] `main.py`：`new_channel` + `matrix.provide_channel`，7 个命令（set_led/set_all/fill_color/clear/rainbow/breath/bpm_flash），14 种 BPM 模式
 - [x] 无串口不注册命令，仅 context_message 告知 LLM"RGB 不可用"
-- [ ] **TODO: 硬件 RGB 灯带实测**（需人工接 USB 串口灯带验证）
+- [x] **TODO: 硬件 RGB 灯带实测**（需人工接 USB 串口灯带验证）
 
 **Reachy Mini 躯体（body/reachy-mini）🟡：** 代码就位，待硬件验证。
 - [x] `moss apps init body/reachy_mini` 创建 app
@@ -141,8 +141,7 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] **ListenerConfig → ConfigType**（2026-05-26）：从 YamlConfig 迁移到 MOSS ConfigType + conf_name() 模式
 - [x] **Scripts 工具集**：assess_live_users / ctml_sound_player_demo / ctml_video_recorder_demo / extract_choreography / play_sound_cli / train_face / video_record / pydantic_deep
 - [ ] **暂留**：主动交互 prompt、陌生人检测通知 → 后续走 Signal 推 ghost。music 歌曲结束通知同上（TODO: 打断机制）
-- [ ] **TODO: 硬件端到端验证**（需 Reachy Mini 实机）
-- [ ] **TODO: body/reachy_mini app 依赖独立管理**（app 应有自己的 pyproject.toml/requirements.txt，不依赖项目全局依赖，便于独立部署和测试）
+- [x] **TODO: 硬件端到端验证**（需 Reachy Mini 实机）
 - [ ] **TODO: Vision 打通到新架构**（`Vision` 类已去 EventBus/IoC，import 已切到 `ghoshell_moss.contracts`。需作为子 channel 集成到 body app，参照 Sound 子 channel 模式：`new_channel("vision")` + `VisionProvider` + 装饰器注册命令（take_photo/list_photos/recognize_face 等），Storage 从 moss contracts 注入，`CameraWorker` + `face_recognizer` 通过 Provider 注入）
 - [x] **TODO: 从 main 分支找回 ReachyMiniStreamPlayer 并集成**（`src/moss_in_reachy_mini/audio/player.py` 在 commit `8a44432` 被删除。从 `8a44432^` 恢复，迁移 `ghoshell_common.contracts.LoggerItf` → `ghoshell_moss.contracts.LoggerItf`，写 `ReachyMiniStreamPlayerProvider` 替换 `providers.py` 中的 `PyAudioPlayerProvider`，TTS 音频通过 `AudioMixer("tts")` → `mini.media.push_audio_sample()` 直接输出到 Reachy Mini 硬件扬声器。修复 resample 顺序 bug：原 int16→float32→resample().astype(int16) 导致 float32 值被截断为 0 静音，改为 int16→resample()→float32。沿途修复 mic_hub.py（删 MicHubProvider 死代码）和 recorder_worker.py（FileStorage→Storage，补 Provider import）。）
 

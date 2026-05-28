@@ -14,10 +14,9 @@ import librosa
 import numpy as np
 import requests
 from ghoshell_moss import Message, Text
-from ghoshell_moss.core.concepts.command import CommandTaskResult
+from ghoshell_moss.core import CommandUtil
 from reachy_mini import ReachyMini
 from reachy_mini_dances_library import DanceMove
-from reachy_mini_dances_library.collection.dance import AVAILABLE_MOVES
 
 from moss_in_reachy_mini.components.sound import Sound
 
@@ -417,11 +416,9 @@ class Music:
                 self._run_loop_choreography(bpm, remaining_s)
             )
 
-    # -- Choreography: rich prompt (returned to LLM via CommandTaskResult) ------
+    # -- Choreography: rich prompt (returned to LLM via CommandUtil.observe) ----
 
-    def _build_choreography_prompt(self, song: dict) -> Message:
-        from moss_in_reachy_mini.components.body import EMOJI_MAP
-
+    def _build_choreography_prompt(self, song: dict) -> str:
         title = song.get("title", "")
         artist = song.get("artist", "")
         bpm = song.get("bpm", 0)
@@ -439,63 +436,65 @@ class Music:
             energy = "慢歌/抒情"
             style_hint = "情感丰富、节奏舒缓"
 
-        internal_beat_dur = 60.0 / DanceMove.default_bpm
-        dance_lines = []
-        for name, move in AVAILABLE_MOVES.items():
-            _func, _params, meta = move
-            beats = meta.get("default_duration_beats", 4)
-            total_dur = round(internal_beat_dur * beats + _HEAD_RESET_OVERHEAD, 1)
-            dance_lines.append(f"  {name}: {total_dur}s")
-        dance_table = "\n".join(dance_lines)
-
-        name_to_emoji = {v: k for k, v in EMOJI_MAP.items()}
-        emoji_lines = []
-        for name, desc in sorted(self._emotions.items()):
-            emoji = name_to_emoji.get(name)
-            if emoji and emoji in EMOJI_MAP:
-                emoji_lines.append(f"  {emoji}: {desc}")
-        emoji_table = "\n".join(emoji_lines) if emoji_lines else "（无额外描述）"
+        # Proportional section estimates (no structural analysis available)
+        intro_end = round(duration_s * 0.10, 1)
+        verse_end = round(duration_s * 0.40, 1)
+        chorus_end = round(duration_s * 0.65, 1)
+        bridge_end = round(duration_s * 0.85, 1)
 
         prompt = (
             f"歌曲《{title}》- {artist} 正在播放。\n"
             f"风格：{energy}（BPM={bpm}，{style_hint}）\n"
-            f"时长：{duration_s}秒，每拍：{beat_dur}s，每小节（4拍）：{bar_dur}s\n"
+            f"剩余时长：{duration_s}秒，每拍：{beat_dur}s，每小节（4拍）：{bar_dur}s\n"
             f"\n"
-            f"请为这首歌编排舞蹈动作。使用以下命令：\n"
-            f"- dance(name=\"...\")  持续2.6~5.8s的完整律动段\n"
-            f"- emotion(emoji=\"...\")  约1.5s的姿态定格\n"
-            f"- head_move(yaw=..., pitch=..., duration=...)  头部律动\n"
-            f"- antennas_move(left=..., right=..., duration=...)  天线摆动\n"
+            f"=== 动作语义 ===\n"
+            f"你有三类物理动作可以自由组合，每类都有明确的身体语言意图：\n"
             f"\n"
-            f"=== 舞蹈动作库 ===\n"
-            f"{dance_table}\n"
+            f"【dance】持续 2.6~5.8s 的完整律动段，身体做节拍性的循环或连续运动。\n"
+            f"  用在：需要持续律动感的拍段，一个 dance 覆盖 1~2 小节\n"
             f"\n"
-            f"=== emotion 动作库 ===\n"
-            f"{emoji_table}\n"
+            f"【emotion】持续约 1.5s 的瞬间姿态定格，像舞台上的一个 pose 或表情瞬间。\n"
+            f"  emotion 是比 dance 更短、更灵活的动作单元，可以单独使用，也可以连续叠加 2~3 个。\n"
+            f"  多个 emotion 连续叠加：快速变换 pose，制造高密度的表情变化\n"
+            f"  emotion 在节拍强点出现：踩准拍点的一瞬间定格，比 dance 更精准地命中节拍\n"
+            f"  用在：段落开头的姿态宣示、强拍节点的爆发、dance 之间的衔接、尾奏的收束\n"
+            f"\n"
+            f"【head_move + antennas_move】身体局部的细节律动，叠加在 dance/emotion 空隙里。\n"
+            f"  head_move（yaw -60~+60°，pitch -40~+40°）：甩头、点头、侧看，强化节拍感\n"
+            f"  antennas_move（left/right 0.0~1.0）：天线摆动，增加活泼感和情绪层次\n"
+            f"  参数每次都要变，不要重复相同数值\n"
+            f"\n"
+            f"=== 段落策略（仅参考，按你对歌曲的感受调整）===\n"
+            f"  前奏 0s~{intro_end}s：antennas 低压蓄力，少量 emotion 留白，RGB: running/chase_clear\n"
+            f"  主歌 {intro_end}s~{verse_end}s：律动流畅类 dance + 情感/开放类 emotion 自由组合\n"
+            f"  副歌 {verse_end}s~{chorus_end}s：爆发舞动类 emotion 密集出现，高能 dance，RGB: all/disco/strobe\n"
+            f"  bridge {chorus_end}s~{bridge_end}s：个性/意外类 emotion，antennas 大幅摆动，RGB: heartbeat/rainbow_pulse\n"
+            f"  尾奏 {bridge_end}s~{duration_s}s：收势类 emotion 收束，留白结束\n"
+            f"\n"
+            f"=== RGB 灯光（调用 rgb 频道的 bpm_flash，每段 duration ≤ {round(beat_dur * 16, 1)}s）===\n"
+            f"  前奏/间奏: running, chase_clear, bounce\n"
+            f"  主歌: alter, gradient, heartbeat, cylon\n"
+            f"  副歌/高潮: all, disco, strobe, meteor, sparkle\n"
+            f"  bridge: heartbeat, rainbow_pulse, fire\n"
+            f"  慢歌通用: fire, gradient, rainbow_pulse\n"
             f"\n"
             f"=== 编排原则 ===\n"
-            f"1. 总时长覆盖约 {duration_s}s，合理安排动作密度\n"
-            f"2. dance 尽量用到多种不同动作，不连续重复同一个\n"
-            f"3. emotion 的 emoji 尽量丰富多变\n"
-            f"4. 不同段落的动作组合要有明显的情绪对比\n"
-            f"5. 现在就开始输出动作命令，不要说话\n"
+            f"1. 总时长覆盖 {duration_s}s，逐个调用每个动作命令，不要用循环思路\n"
+            f"2. 根据音乐感受自由决定每个位置用 dance 还是 emotion，不受固定比例约束\n"
+            f"   —— 副歌高潮可以连续多个 emotion 密集爆发，主歌可以 dance 为主偶尔插 emotion\n"
+            f"   —— 让每个动作的出现都有音乐上的理由，而不是按规则填空\n"
+            f"3. dance 尽量用到多种不同动作，不连续重复同一个\n"
+            f"4. emotion 的 emoji 尽量丰富多变，同一 emoji 不要反复出现\n"
+            f"5. 不同段落的动作组合要有明显的情绪对比\n"
+            f"6. 不要说话，直接调用命令编排动作\n"
         )
-        return Message.new(name="__music_choreography__").with_content(Text(text=prompt))
+        return prompt
 
-    def _build_loop_prompt(self, song: dict, loop_dur: float) -> Message:
+    def _build_loop_prompt(self, song: dict, loop_dur: float) -> str:
         title = song.get("title", "")
         artist = song.get("artist", "")
         bpm = song.get("bpm", 0)
         beat_dur = round(60.0 / bpm, 2) if bpm > 0 else 0.5
-
-        internal_beat_dur = 60.0 / DanceMove.default_bpm
-        dance_lines = []
-        for name, move in AVAILABLE_MOVES.items():
-            _func, _params, meta = move
-            beats = meta.get("default_duration_beats", 4)
-            total_dur = round(internal_beat_dur * beats + _HEAD_RESET_OVERHEAD, 1)
-            dance_lines.append(f"  {name}: {total_dur}s")
-        dance_table = "\n".join(dance_lines)
 
         prompt = (
             f"歌曲 {title} - {artist} 正在播放（BPM={bpm}）。\n"
@@ -504,16 +503,11 @@ class Music:
             f"=== 节拍信息 ===\n"
             f"每拍时长: {beat_dur}s（BPM={bpm}）；循环单元约 {loop_dur}s\n"
             f"\n"
-            f"=== 动作时长表 ===\n"
-            f"{dance_table}\n"
-            f"  emotion: ~1.5s  head_move: 由duration决定  antennas_move: 由duration决定\n"
-            f"\n"
             f"=== 编排要求 ===\n"
             f"1. 只生成约 {loop_dur} 秒的内容（不要超出），动作要多样\n"
             f"2. dance 尽量用到多种动作，不连续重复\n"
-            f"3. 不要说话，只输出动作命令\n"
         )
-        return Message.new(name="__music_loop__").with_content(Text(text=prompt))
+        return prompt
 
     # -- Choreography: auto mode (programmatic) --------------------------------
 
@@ -579,14 +573,13 @@ class Music:
             Text(text=(
                 f"音乐正在播放: {title} - {artist}（BPM={bpm}）。"
                 f"可以用dance/emotion/head_move/antennas_move命令自由编排舞蹈动作。"
-                f"编排过程中不要说话，只输出动作命令。"
             )),
         )
         return [msg]
 
     # -- Public commands (registered in WakenState) ----------------------------
 
-    async def play_music(self, query: str, count: int = 1, duration: float = -1.0) -> CommandTaskResult:
+    async def play_music(self, query: str, count: int = 1, duration: float = -1.0):
         """搜索并播放音乐。query 必须是具体的「歌手+歌名」或「歌名」。
 
         禁止将用户的模糊描述（如"下雨天适合听的歌"）直接作为 query。
@@ -636,7 +629,7 @@ class Music:
         search_count = max(count * 2, 5)
         results = await asyncio.to_thread(self._search_bilibili, query, search_count)
         if not results:
-            return CommandTaskResult(result=f"没有找到 '{query}' 相关的音乐")
+            return CommandUtil.observe(f"没有找到 '{query}' 相关的音乐，请告诉用户并建议换个关键词或直接推荐歌曲。")
 
         # Download first song, play immediately
         first_song = None
@@ -646,7 +639,7 @@ class Music:
             first_song = await self._prepare_song(result)
 
         if not first_song:
-            return CommandTaskResult(result=f"找到了 '{query}' 但无法获取可用的音频")
+            return CommandUtil.observe(f"找到了 '{query}' 但无法获取可用的音频，请告诉用户并建议尝试其他歌曲。")
 
         self._playlist = [first_song]
         self._playlist_index = 0
@@ -660,7 +653,7 @@ class Music:
 
         return self._build_play_result(first_song, remaining_s, mode)
 
-    def _build_play_result(self, song: dict, remaining_s: float, mode: str) -> CommandTaskResult:
+    def _build_play_result(self, song: dict, remaining_s: float, mode: str):
         title = song.get("title", "")
         artist = song.get("artist", "")
         bpm = song.get("bpm", 0)
@@ -670,24 +663,22 @@ class Music:
             self._perf_task = asyncio.create_task(
                 self._run_auto_choreography(bpm, remaining_s)
             )
-            return CommandTaskResult(result=f"{result_text}（自动编舞）")
+            return f"{result_text}（自动编舞）"
 
         if mode == "loop":
             loop_dur = self._loop_unit_duration(bpm)
             self._perf_task = asyncio.create_task(
                 self._run_loop_choreography(bpm, remaining_s)
             )
-            return CommandTaskResult(
-                observe=True,
-                result=f"{result_text}（loop模式，循环单元约{loop_dur}s）",
-                messages=[self._build_loop_prompt(song, loop_dur)],
+            loop_prompt = self._build_loop_prompt(song, loop_dur)
+            return CommandUtil.observe(
+                f"{result_text}（loop模式，循环单元约{loop_dur}s）\n\n{loop_prompt}"
             )
 
         # rich mode
-        return CommandTaskResult(
-            observe=True,
-            result=result_text,
-            messages=[self._build_choreography_prompt(song)],
+        choreography_prompt = self._build_choreography_prompt(song)
+        return CommandUtil.observe(
+            f"{result_text}\n\n{choreography_prompt}"
         )
 
     async def search_music(self, query: str, count: int = 5) -> str:
