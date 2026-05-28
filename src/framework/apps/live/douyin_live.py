@@ -12,7 +12,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.helpers import uuid
 from ghoshell_moss.contracts import ConfigType
 from ghoshell_moss.contracts.workspace import Storage
-from ghoshell_moss import Message
+from ghoshell_moss import Message, Text
 from pydantic import Field, BaseModel
 
 from framework.apps.live.DouyinLiveWebFetcher.liveMan import DouyinLiveWebFetcher

@@ -5,9 +5,9 @@ from ghoshell_moss.host.providers import (
     HostEnvZenohProvider,
     HostEnvConfigStoreProvider,
 )
+from ghoshell_moss.host.providers.audio_player_provider import PyAudioPlayerProvider
 from ghoshell_moss.host.providers.tts_service_provider import TTSServiceProvider
 from ghoshell_moss.host.providers.speech_service_provider import TTSSpeechServiceProvider
-from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayerProvider
 from ghoshell_moss.core.resources.memory_registry import InMemoryResourceRegistryProvider
 from ghoshell_moss.host.fractal.zenoh_fractal import ZenohFractalHubProvider, ZenohFractalCellContractProvider
 
@@ -27,7 +27,7 @@ topic_service_provider = ZenohTopicServiceProvider()
 
 # audio player and speech
 
-player_service_provider = ReachyMiniStreamPlayerProvider()
+player_service_provider = PyAudioPlayerProvider()
 
 tts_service_provider = TTSServiceProvider()
 

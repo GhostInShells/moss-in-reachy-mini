@@ -11,8 +11,6 @@ from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32, safe_int
 
-logger = logging.getLogger(__name__)
-
 
 def _ensure_2d_f32(data: np.ndarray) -> np.ndarray:
     return ensure_2d_f32(data, allow_transpose=True)

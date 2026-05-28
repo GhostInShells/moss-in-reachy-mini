@@ -1,7 +1,7 @@
 """Douyin live stream app — WebSocket events → input signals → ghost."""
 import asyncio
-import logging
 
+from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
@@ -14,13 +14,12 @@ from framework.apps.live.douyin_live import (
     DouyinLiveUserHistory,
 )
 
-logger = logging.getLogger("DouyinLive")
-
 
 async def main(matrix: Matrix) -> None:
     # 1. Load config
     store = YamlConfigStore(matrix.workspace.configs())
     config = store.get_or_create(DouyinLiveConfig())
+    logger = matrix.container.force_fetch(LoggerItf)
 
     if not config.live_id:
         logger.warning("DouyinLive: live_id is empty, channel exposed without live connection")

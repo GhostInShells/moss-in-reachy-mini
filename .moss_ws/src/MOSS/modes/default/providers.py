@@ -1,0 +1,4 @@
+from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayerProvider
+
+
+player_service_provider = ReachyMiniStreamPlayerProvider()
