@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 
-from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts import LoggerItf
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from ghoshell_moss.core.concepts.command import PyCommand
 from reachy_mini import ReachyMini
@@ -14,6 +14,7 @@ from moss_in_reachy_mini.components.head import Head
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
 from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.state.abcd import BaseReachyState
+from moss_in_reachy_mini.state.enrolling import EnrollingState
 
 
 class WakenState(BaseReachyState):
@@ -29,6 +30,7 @@ class WakenState(BaseReachyState):
         head: Head,
         antennas: Antennas,
         music: Music,
+        enrolling: EnrollingState = None,
         logger: LoggerItf = None,
     ):
         self._mini = mini
@@ -38,6 +40,7 @@ class WakenState(BaseReachyState):
         self._head = head
         self._antennas = antennas
         self._music = music
+        self._enrolling = enrolling
         self.logger = logger or logging.getLogger("WakenState")
 
         self._own_commands = {
@@ -111,6 +114,20 @@ class WakenState(BaseReachyState):
             ),
         })
 
+        if self._enrolling is not None:
+            self._own_commands["start_enrolling"] = PyCommand(
+                self._start_enrolling,
+                name="start_enrolling",
+                doc=(
+                    "启动人脸注册/录入流程。当用户说'录入人脸'、'注册人脸'、或同意进行人脸注册时，"
+                    "必须立即调用此指令，不要自己尝试拍照或引导。"
+                    "调用后系统将全自动引导用户完成拍照和识别，你不需要再生成任何后续动作或语音。"
+                    "\n\n:param user_name: 用户告诉你的称呼（必须使用用户明确说出的名字，"
+                    "禁止使用代词或泛称如'用户'、'你'、'朋友'）"
+                ),
+                blocking=False,
+            )
+
     async def on_startup(self):
         self._mini.enable_motors()
         self._mini.wake_up()
@@ -148,6 +165,15 @@ class WakenState(BaseReachyState):
             if head_task is not None and not head_task.done():
                 head_task.cancel()
         self.logger.info("WakenState.on_idle Exit")
+
+    async def _start_enrolling(self, user_name: str):
+        """启动人脸注册流程。"""
+        if self._enrolling is None:
+            return
+        self._enrolling.target_name = user_name
+        runtime = ChannelCtx.runtime()
+        if runtime is not None:
+            await runtime.execute_command("switch_state", kwargs={"name": EnrollingState.NAME})
 
     def own_commands(self) -> dict[str, PyCommand]:
         return self._own_commands

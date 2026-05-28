@@ -4,8 +4,7 @@ from pathlib import Path
 from typing import Optional
 
 import cv2
-from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss.contracts import Storage
+from ghoshell_moss.contracts import Storage, LoggerItf
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
@@ -29,6 +28,7 @@ class EnrollingState(BaseReachyState):
         stop_tracking_fn=None,
         head_reset_fn=None,
         start_tracking_fn=None,
+        speak_fn=None,
         logger: LoggerItf = None,
     ):
         self._mini = mini
@@ -41,6 +41,7 @@ class EnrollingState(BaseReachyState):
         self._stop_tracking = stop_tracking_fn
         self._head_reset = head_reset_fn
         self._start_tracking = start_tracking_fn
+        self._speak_fn = speak_fn
 
         self._max_retries = 2
         self._pose_wait_seconds = 8
@@ -56,6 +57,8 @@ class EnrollingState(BaseReachyState):
             await self._stop_tracking()
         if self._head_reset:
             await self._head_reset(idle_mode="hold")
+        # yield to event loop so the previous state's idle task can finish cancelling
+        await asyncio.sleep(0.1)
         self._registration_task = asyncio.create_task(self._start_registration_process())
 
     async def on_close(self):
@@ -63,11 +66,10 @@ class EnrollingState(BaseReachyState):
         if self._registration_task and not self._registration_task.done():
             self._registration_task.cancel()
             try:
-                await self._registration_task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(self._registration_task, timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
                 pass
         self._registration_task = None
-        self.target_name = None
 
     async def on_idle(self):
         try:
@@ -85,6 +87,8 @@ class EnrollingState(BaseReachyState):
             self.logger.exception("Registration process failed with unexpected error")
             await self._speak("录入过程出现异常，返回唤醒模式。")
             await self._return_to_waken_state()
+        finally:
+            self.target_name = None
 
     async def _do_registration(self):
         if not self.target_name:
@@ -208,6 +212,13 @@ class EnrollingState(BaseReachyState):
         if self._cancelled:
             return
         self.logger.info("Enrolling TTS: %s", text)
+        if self._speak_fn is not None:
+            try:
+                await asyncio.wait_for(self._speak_fn(text), timeout=10.0)
+            except asyncio.TimeoutError:
+                self.logger.warning("Enrolling TTS timed out: %s", text)
+            except Exception:
+                self.logger.warning("Enrolling TTS failed: %s", text)
 
     async def _return_to_waken_state(self):
         if self._cancelled:

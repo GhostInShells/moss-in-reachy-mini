@@ -81,19 +81,33 @@ async def main(matrix: Matrix) -> None:
     music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
     music = Music(sound, mini, music_cache_dir, emotions=emotions, body=body, logger=logger)
 
-    # -- states (music must be created before waken) --
-    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas, music=music, logger=logger)
-    boring = BoringState(mini, logger=logger)
-    asleep = AsleepState(mini, logger=logger)
-
+    # -- enrolling (created before waken so waken can hold a reference) --
     face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
+
+    async def _enrolling_speak(text: str):
+        """Push TTS text through MOSS Speech contract (replaces old EventBus CTML <say>)."""
+        from ghoshell_moss.contracts.speech import Speech
+        try:
+            speech = matrix.container.force_fetch(Speech)
+            stream = speech.new_stream()
+            stream.feed(text, complete=True)
+            await stream.say()
+        except Exception:
+            logger.info("Enrolling TTS (speech unavailable): %s", text)
+
     enrolling = EnrollingState(
         mini, camera_worker, face_recognizer, face_storage,
         stop_tracking_fn=head.stop_tracking_face,
         head_reset_fn=head.reset,
         start_tracking_fn=head.start_tracking_face,
+        speak_fn=_enrolling_speak,
         logger=logger,
     )
+
+    # -- states (music must be created before waken) --
+    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas, music=music, enrolling=enrolling, logger=logger)
+    boring = BoringState(mini, logger=logger)
+    asleep = AsleepState(mini, logger=logger)
 
     # -- vision --
     vision_storage = ws.runtime().sub_storage("vision")
