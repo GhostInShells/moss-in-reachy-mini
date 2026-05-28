@@ -79,15 +79,15 @@ class EnrollingState(BaseReachyState):
         try:
             await self._do_registration()
         except asyncio.CancelledError:
-            self.logger.info("Registration process cancelled")
             raise
         except Exception:
-            self.logger.exception("Registration process failed with unexpected error")
+            self.logger.exception("_start_registration_process: unexpected error")
             await self._speak("录入过程出现异常，返回唤醒模式。")
             await self._return_to_waken_state()
 
     async def _do_registration(self):
         if not self.target_name:
+            self.logger.warning("_do_registration: target_name is empty, returning to waken")
             await self._speak("抱歉，未获取到用户名称，返回唤醒模式。")
             await self._return_to_waken_state()
             return
@@ -160,34 +160,36 @@ class EnrollingState(BaseReachyState):
 
                 frame = await self._wait_for_face()
                 if frame is None:
+                    self.logger.warning("_capture_user_images: no face for %s, retrying", image_name)
                     await self._speak("没有检测到人脸，请确保面部在我的视野中。")
                     await asyncio.sleep(3)
                     frame = await self._wait_for_face()
                     if frame is None:
+                        self.logger.warning("_capture_user_images: no face for %s after retry, fail", image_name)
                         return False
 
                 image_path = user_dir / image_name
                 cv2.imwrite(str(image_path), frame)
-                self.logger.info("Saved image: %s", image_path)
 
             return True
         except Exception:
-            self.logger.exception("Failed to capture user images")
+            self.logger.exception("_capture_user_images: exception")
             return False
 
     async def _wait_for_face(self):
         for _ in range(self._face_detect_attempts):
             frame = self._camera_worker.get_latest_frame()
-            if frame.raw_image is not None and len(frame.face_positons) > 0:
+            has_face = frame.raw_image is not None and len(frame.face_positons) > 0
+            if has_face:
                 return frame.raw_image
             await asyncio.sleep(0.5)
+        self.logger.warning("_wait_for_face: exhausted %d attempts", self._face_detect_attempts)
         return None
 
     async def _train_face(self) -> bool:
         try:
             from moss_in_reachy_mini.scripts.train_face import from_storage
             from_storage(self._face_recognizer, self._storage)
-            self.logger.info("Face training completed successfully")
             return True
         except Exception:
             self.logger.exception("Face training failed")
@@ -207,7 +209,30 @@ class EnrollingState(BaseReachyState):
     async def _speak(self, text: str):
         if self._cancelled:
             return
-        self.logger.info("Enrolling TTS: %s", text)
+        try:
+            from ghoshell_moss.contracts.speech import AudioFormat, TTS, StreamAudioPlayer
+            from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
+
+            tts = CommandUtil.get_contract(TTS)
+            player = CommandUtil.get_contract(StreamAudioPlayer)
+
+            batch = tts.new_batch()
+            batch.feed(text)
+            batch.commit()
+            await batch.start()
+
+            async for item in batch.items():
+                player.add(
+                    item["audio"],
+                    audio_type=AudioFormat(item["audio_format"]),
+                    rate=item["sample_rate"],
+                    channels=item["channels"],
+                )
+
+            await player.wait_play_done()
+            await batch.close()
+        except Exception:
+            self.logger.exception("Enrolling TTS failed")
 
     async def _return_to_waken_state(self):
         if self._cancelled:
