@@ -40,7 +40,20 @@ description: 为直播场景设计专用 signal type 和对应 nucleus，替代�
 - Impulse 的 `reaction_instruction` 根据 batch 内容动态选择：纯礼物用 `gift_prompt`，混合用 `idle_task_prompt`
 - buffer_size 按条数而非字节，建议 100+（比当前 80 条上限宽松）
 
-### 3. app 侧简化
+### 3. Prompt 不随 signal 携带，由 nucleus 统一注入
+
+当前每条聚合 signal 都会把完整的 `idle_task_prompt`（几百字）拼在事件列表前面，导致每轮发给 ghost 的 Impulse 都重复携带相同的指令文本。这既浪费 token，也让 ghost 的 context 里充满重复 prompt。
+
+正确做法：`idle_task_prompt` / `gift_prompt` 作为 `reaction_instruction` 挂在 **Impulse** 上，而不是嵌入 signal 的 message body。`InputSignalNucleus` 已有 `default_prompt` 参数，`_rebuild_impulse` 里用 `latest.prompt or self._default_prompt` 作为 `reaction_instruction`。
+
+在 `LiveSignalNucleus` 里，按 batch 内容动态选 prompt：
+- batch 内有礼物事件 → `reaction_instruction = gift_prompt`
+- 纯弹幕/互动 → `reaction_instruction = idle_task_prompt`
+- 每条 signal 的 message 只携带事件的自然语言描述，不带 prompt
+
+**Why:** Prompt 是对 ghost 行为的静态指令，不是"事件内容"，不应进入对话历史。把 prompt 放 Impulse 的 `reaction_instruction` 字段，ghost 每次处理时能读到最新的 prompt，但它不会被追加进 context messages。
+
+### 4. app 侧简化
 
 `main.py` 删掉聚合循环，改为每条事件直接 `add_signal("live", ...)`，nucleus 负责聚合和 suppress。礼物回调不再需要 priority=99 的特殊路径，改由 nucleus 的礼物优先级策略处理。
 
