@@ -1,9 +1,10 @@
 import json
 import os
+from typing import List, Dict
 
 import aiohttp
 from ghoshell_container import IoCContainer, Provider, INSTANCE
-from ghoshell_moss import Message, Text, new_channel
+from ghoshell_moss import new_channel
 from ghoshell_moss.core import CommandUtil
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
@@ -12,16 +13,16 @@ class VolcWebsearchService:
     def __init__(self, api_key: str) -> None:
         self._api_key = api_key
 
-    async def websearch(self, query: str) -> CommandTaskResult:
+    async def websearch(self, q: str, count: int) -> List[Dict]:
         url = "https://open.feedcoopapi.com/search_api/web_search"
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._api_key}",
         }
         payload = {
-            "Query": query,
+            "Query": q,
             "SearchType": "web",
-            "Count": 3,
+            "Count": count,
         }
 
         async with aiohttp.ClientSession() as session:
@@ -40,13 +41,7 @@ class VolcWebsearchService:
                             "auth_info_des": item["AuthInfoDes"],
                         })
 
-                    return CommandTaskResult(
-                        result=res,
-                        messages=[Message.new(name="__websearch_result__").with_content(
-                            Text(text="基于搜索结果进行**整合分析**，而不仅仅是转述；以及此次结果react行为避免**继续搜索**。"),
-                        )],
-                        observe=True,
-                    )
+                    return res
 
             except aiohttp.ClientError as e:
                 raise Exception(f"网络请求错误: {str(e)}")
@@ -67,20 +62,20 @@ class VolcWebsearchProvider(Provider[VolcWebsearchService]):
 
 websearch_chan = new_channel(
     name="websearch",
-    description="搜索互联网获取最新信息，返回标题、内容摘要、发布时间和来源",
 )
 
 
 @websearch_chan.build.command(blocking=False)
-async def websearch(query: str) -> CommandTaskResult:
+async def query(keyword: str, count: int=1) -> CommandTaskResult:
     """
-    异步调用 feedcoopapi 的 web_search 接口
+    搜索互联网获取信息，返回标题、内容摘要、发布时间和来源
 
-    Args:
-        query: 搜索关键词（如"伊朗局势"）
-
-    Returns:
-        dict: 接口返回的 JSON 数据
+    :param keyword: 搜索关键词
+    :param count: 搜索条数
     """
     service = CommandUtil.get_contract(VolcWebsearchService)
-    return await service.websearch(query)
+    res = await service.websearch(keyword, count)
+    return CommandTaskResult(
+        result=res,
+        observe=True,
+    )

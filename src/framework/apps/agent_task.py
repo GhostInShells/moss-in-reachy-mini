@@ -13,7 +13,7 @@ from ghoshell_moss import new_channel, Message, Text
 from ghoshell_moss.core import CommandUtil
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 from ghoshell_moss.core.blueprint.session import Session
-from ghoshell_moss.contracts.workspace import Workspace
+from ghoshell_moss.contracts.workspace import Workspace, Storage
 from pydantic import BaseModel, Field, PrivateAttr
 from pydantic_ai import Tool, RunContext
 from pydantic_ai.models.anthropic import AnthropicModelSettings
@@ -47,30 +47,23 @@ class Task(BaseModel):
 class AgentTaskService:
     def __init__(
         self,
-        ws: Workspace,
-        session: Session,
+        storage: Storage,
         logger: LoggerItf,
         websearch_service: VolcWebsearchService,
         instructions: str,
-        agent_id: str,
     ) -> None:
-        self._ws = ws
-        self._session = session
+        self._storage = storage
         self._logger = logger
         self._websearch_service = websearch_service
         self._instructions = instructions
-        self._agent_id = agent_id
         self._task_done_callback = None
 
-        self._storage = None
         self._agent = None
         self._deps = None
 
         self._init_agent()
 
     def _init_agent(self) -> None:
-        self._storage = self._ws.runtime().sub_storage("agent_tasks").sub_storage(self._session.session_scope)
-
         async def websearch_tool(ctx: RunContext, query: str) -> CommandTaskResult:
             return await self._websearch_service.websearch(query)
 
@@ -84,7 +77,7 @@ class AgentTaskService:
         self._deps = create_default_deps(backend=LocalBackend(root_dir=root_dir))
         self._agent = create_deep_agent(
             instructions=self._instructions + self._inner_instructions(),
-            model=os.environ["PYDANTIC_AI_MODEL"],
+            model=f"anthropic:{os.environ.get('ANTHROPIC_MODEL')}",
             include_todo=True,
             include_filesystem=True,
             include_subagents=True,
@@ -259,14 +252,11 @@ class AgentTaskProvider(Provider[AgentTaskService]):
         websearch_service = con.force_fetch(VolcWebsearchService)
         logger = con.force_fetch(LoggerItf)
         instructions = "你是一个研究助手，负责执行用户分配的后台任务用工具完成工作，并将结果保存到文件。"
-        agent_id = "lynn"
         return AgentTaskService(
-            ws=ws,
-            session=session,
+            storage=ws.runtime().sub_storage("agent_tasks").sub_storage(session.session_scope),
             logger=logger,
             websearch_service=websearch_service,
             instructions=instructions,
-            agent_id=agent_id,
         )
 
 

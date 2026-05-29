@@ -6,6 +6,7 @@ from typing import Optional
 import cv2
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import Storage
+from ghoshell_moss.core import CommandUtil
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
