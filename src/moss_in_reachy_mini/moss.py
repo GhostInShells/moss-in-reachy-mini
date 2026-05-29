@@ -79,6 +79,16 @@ class MossInReachyMini:
         channel.build.startup(self.bootstrap)
         channel.build.close(self.aclose)
 
+        channel.build.command(
+            doc=(
+                "启动人脸注册/录入流程。当用户说'录入人脸'、'注册人脸'、或同意进行人脸注册时，"
+                "必须立即调用此指令，不要自己尝试拍照或引导。"
+                "调用后系统将全自动引导用户完成拍照和识别，你不需要再生成任何后续动作或语音。"
+                "\n\n:param user_name: 用户告诉你的称呼（必须使用用户明确说出的名字，"
+                "禁止使用代词或泛称如'用户'、'你'、'朋友'）"
+            ),
+        )(self.start_enrolling)
+
         # 每个状态是一个 ChannelState，通过 with_state 注册
         # MOSS 自动生成 switch_state 命令，LLM 直接调用切换
         # 各状态 on_idle() 里用 ChannelCtx.runtime().switch_state() 做超时自动切换
@@ -94,6 +104,21 @@ class MossInReachyMini:
         )
 
         return channel
+
+    async def start_enrolling(self, user_name: str):
+        """启动人脸注册流程，调用后系统将自动引导用户完成拍照和识别。
+
+        :param user_name: 用户告诉你的称呼（必须使用用户明确说出的名字，禁止使用代词或泛称）
+        """
+        self._enrolling.target_name = user_name
+        runtime = ChannelCtx.runtime()
+        if runtime is None:
+            self.logger.error("start_enrolling: ChannelCtx.runtime() is None")
+            return
+        if not isinstance(runtime, StateChannelRuntime):
+            self.logger.error("start_enrolling: runtime is not StateChannelRuntime, got %s", type(runtime))
+            return
+        await runtime.switch_state("enrolling")
 
     # -- lifecycle ------------------------------------------------------------
 

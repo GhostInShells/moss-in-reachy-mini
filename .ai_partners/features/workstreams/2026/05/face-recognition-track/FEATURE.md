@@ -6,7 +6,7 @@ milestone: null
 priority: P2
 status: in-progress
 title: Face Recognition Track
-updated: '2026-05-26'
+updated: '2026-05-29'
 ---
 
 # Face Recognition Track
@@ -29,6 +29,9 @@ MOSS 升级后，人脸识别和追踪模块的初始化链路中缺失了 Stora
 | 3 | `camera/face_recognizer.py:117-119` | `_recognize_with_img` 裁剪人脸但不使用 | 删除死代码，直接用 `face.normed_embedding` |
 | 4 | `camera/face_recognizer.py:71` | `get_face_positions` 主检测循环未清理 ImageCache | 每次检测后调用 `image.ImageCache.data.clear()` |
 | 5 | `camera/camera_worker.py:243` | `self.target_track_name` 裸读，与 121 行加锁读取不一致 | 改用已加锁捕获的 `_tracking_now` |
+| 6 | `moss.py` | MOSS 升级时遗漏移植 `start_enrolling` 命令 | 注册 `start_enrolling(user_name)` 命令，设置 `target_name` 后切到 enrolling 状态 |
+| 7 | `moss.py:123` | `start_enrolling` 用 `runtime.execute_command("switch_state")` 导致死锁 | 改为直接调用 `runtime.switch_state("enrolling")`，与 `bootstrap()` 一致 |
+| 8 | `state/enrolling.py` | `_speak()` 只写日志，录入流程无语音引导 | `on_startup` 从容器获取 `TTS`/`StreamAudioPlayer` 并启动；`_speak()` 走 VolcengineTTS → ReachyMiniStreamPlayer → AudioMixer 完整链路 |
 
 ## Rejected Alternatives
 
