@@ -7,7 +7,7 @@ milestone: null
 priority: P1
 status: in-progress
 title: Live Platform Switch
-updated: '2026-05-27'
+updated: '2026-05-29'
 ---
 
 # Live Platform Switch
@@ -121,6 +121,19 @@ B 站直播弹幕通过 WebSocket 接入，协议不同于抖音：
 - `platform_switch` app 应做到：改配置→重启→切换平台，零代码改动
 - 先实现 B 站基础弹幕采集（chat + gift + enter），再迭代补齐 social / like 等次要事件
 - 保留 `douyin_live` channel 的向后兼容（至少在一个过渡期内），通过配置决定使用新的 `live_platform` 还是旧的 `douyin_live`
+
+## Validation
+
+2026-05-29 验证了抖音直播 app 的完整链路：
+
+- `DouyinLive` 通过 WebSocket 接收弹幕、礼物、进入、点赞等事件
+- 弹幕经 `BarrageClassifier` 分类后写入 `EventBuffer`
+- 中/超级礼物进入 `realtime_queue` 立即触发 `on_live_event` 回调（priority=99 signal）
+- 普通弹幕等事件每 10s 由聚合循环收集，通过 `add_input_signal` 发给 ghost
+- 生命周期通过 `channel.build.startup/close` hooks 管理（`provide_channel` 会阻塞，不能在其后启动任务）
+- Ghost 能正常接收 signal 并生成回应
+
+**待实现**：专用的直播 signal type 和对应 nucleus（见 `live-signal-nucleus` workstream）
 
 ## Rejected Alternatives
 
