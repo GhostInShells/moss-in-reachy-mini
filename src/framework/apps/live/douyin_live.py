@@ -372,7 +372,6 @@ class DouyinLive(DouyinLiveWebFetcher):
 
     def _parseGiftMsg(self, payload):
         message = GiftMessage().parse(payload)
-        self.logger.info(f"收到礼物：{message}")
 
         user_id = str(message.user.id)
         user_name = message.user.nick_name
@@ -388,6 +387,8 @@ class DouyinLive(DouyinLiveWebFetcher):
             event_type = DouyinLiveEventType.medium_gift
         else:
             event_type = DouyinLiveEventType.super_gift
+
+        self.logger.info(f"收到礼物：{user_name} {gift_name}x{gift_cnt}")
 
         # 创建合并事件
         event = DouyinLiveEvent(
@@ -606,7 +607,6 @@ class DouyinLive(DouyinLiveWebFetcher):
 
                 # 检查是否已被处理
                 if self.event_buffer.is_processed(event.event_id):
-                    self.logger.debug(f"跳过已处理事件: {event.event_id}")
                     self.realtime_queue.task_done()
                     continue
 
@@ -644,7 +644,6 @@ class DouyinLive(DouyinLiveWebFetcher):
         # 获取最近60秒内未处理的事件
         current_time = time.time()
         self.stats["last_periodic_time"] = int(current_time)
-        self.logger.info(f"定时任务触发，当前观看人数：{self.current_users}")
 
         recent_unprocessed_events = []
 
@@ -652,6 +651,8 @@ class DouyinLive(DouyinLiveWebFetcher):
             # 只考虑最近60秒内且未处理的事件
             if event.is_recent(60) and not event.processed:
                 recent_unprocessed_events.append(event)
+
+        self.logger.info(f"定时任务触发，当前观看人数：{self.current_users}")
 
         if not recent_unprocessed_events:
             # # 如果没有未处理事件，LiveAgent可以分析整体情况

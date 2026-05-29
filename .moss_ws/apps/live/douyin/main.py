@@ -33,11 +33,6 @@ async def main(matrix: Matrix) -> None:
             return ["抖音直播未连接：live_id 为空，请在 douyin_live_config.yml 中配置"]
 
         await matrix.provide_channel(channel)
-        try:
-            while True:
-                await asyncio.sleep(3600)
-        except asyncio.CancelledError:
-            pass
         return
 
     # 2. Create channel
@@ -87,26 +82,54 @@ async def main(matrix: Matrix) -> None:
         on_event=on_live_event,
         history_storage=history_storage,
         config=config,
+        logger=logger,
     )
 
-    # 5. Wire lifecycle and context
-    channel.build.startup(live.start)
-    channel.build.close(live.stop)
+    # 5. Aggregation loop — collect unprocessed events and send as a single signal
+    async def _run_aggregation_loop():
+        try:
+            while True:
+                await asyncio.sleep(config.snapshot_interval)
+                events = await live.get_unprocessed_events()
+                if not events:
+                    continue
+
+                parts = []
+                if config.idle_task_prompt:
+                    parts.append(config.idle_task_prompt)
+                    parts.append("")
+
+                parts.append(f"直播间最新互动（{len(events)} 条）：")
+                for event in events:
+                    parts.append(f"  {event.to_natural()}")
+
+                matrix.session.add_input_signal(
+                    "\n".join(parts),
+                    description="douyin_live:aggregated",
+                )
+        except asyncio.CancelledError:
+            pass
+
+    # 6. Wire lifecycle — startup 同时启动 live 和 aggregation loop
+    aggregation_task: asyncio.Task | None = None
+
+    async def _startup():
+        nonlocal aggregation_task
+        await live.start()
+        aggregation_task = asyncio.create_task(_run_aggregation_loop())
+
+    async def _close():
+        nonlocal aggregation_task
+        if aggregation_task:
+            aggregation_task.cancel()
+        await live.stop()
+
+    channel.build.startup(_startup)
+    channel.build.close(_close)
     channel.build.context_messages(live.context_messages)
 
-    # 6. Provide channel
+    # 7. Provide channel (blocks until shutdown)
     await matrix.provide_channel(channel)
-    logger.info("DouyinLive: channel provided (live_id=%s)", config.live_id)
-
-    # 7. Wait for shutdown
-    try:
-        while True:
-            await asyncio.sleep(3600)
-    except asyncio.CancelledError:
-        pass
-    finally:
-        await live.stop()
-        logger.info("DouyinLive: shutdown complete")
 
 
 if __name__ == "__main__":
