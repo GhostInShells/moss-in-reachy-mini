@@ -3,8 +3,8 @@ title: Proactive Interaction
 status: draft
 priority: P1
 created: 2026-05-26
-updated: 2026-05-26
-depends: [moss-upgrade]
+updated: 2026-05-30
+depends: [moss-upgrade, vision-optimization]
 milestone:
 description: >-
   在 MOSS ChannelState 架构下重新设计主动交互系统：分层级递进模型替代旧版随机概率搭话。
@@ -122,6 +122,53 @@ waken
 - L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调——歪头时追踪可能要短暂挂起。
 - 时间检测（morning_greet）不引入额外依赖，直接在 idle loop 中用 `datetime.now()` 判断。
 - 如果需要处理信号来源的 camera frame 分析（person detection 等），需要先确认 CameraWorker 当前的能力边界。旧版 `_has_stranger` 的逻辑依赖 `face_recognizer.known_faces`，这部分可能在迁移中也有变化。
+
+## Vision Module Analysis (2026-05-30)
+
+当前视觉模块架构分为两层：
+
+### 底层 Camera Pipeline
+
+```
+FrameHub (thread, 25fps) —— 唯一摄像头读取点，服务多个消费者
+  └─ CameraWorker (thread, ~5fps) —— 人脸检测 + 追踪偏移 + 平滑插值
+       └─ FaceRecognizer (InsightFace buffalo_l) —— 检测 + 识别 + 已知人脸库
+```
+
+| 文件 | 职责 |
+|------|------|
+| `camera/frame_hub.py` | 单一采集循环，`get_latest_frame()` 给多消费者 |
+| `camera/camera_worker.py` | 人脸检测 + `look_at_image` 追踪偏移，线程安全帧存储 |
+| `camera/face_recognizer.py` | InsightFace 封装，余弦相似度匹配，known_faces JSON 持久化 |
+| `camera/model.py` | `Position`、`KnownFace`、`CameraFrame` 数据类 |
+| `camera/drawer.py` | 人脸框 + 名字标注（PIL 中文渲染） |
+| `camera/magic.py` | ONNX 优化：关内存池/模式优化降低 CPU 内存 |
+
+### 上层 MOSS Channel 组件
+
+| 文件 | 职责 |
+|------|------|
+| `components/vision.py` | MOSS Channel：`look`/`enroll`/`unenroll`/`rename` + context_messages |
+| `components/head_tracker.py` | 异步头部追踪（50fps），SmoothFilter 平滑，track_lost 检测（10s） |
+| `components/head.py` | idle mode 管理（hold/breathing/head_tracking），`on_idle()` 调度 |
+| `state/waken.py` | 启动 head_tracker，300s 超时切 boring，`on_idle()` 跑 head 循环 |
+
+### 现有能力 vs 主动交互所需
+
+| 已有 | 缺失 |
+|------|------|
+| 人脸检测 + 识别 | 人物出现/消失状态机（presence detection） |
+| 单目标头部追踪 | 注视方向检测（user_looking） |
+| 追踪丢失检测 | 手势识别（user_waving） |
+| 给 LLM 的视觉 context | Signal 发射桥接（CameraWorker 是同步线程） |
+| 人脸录入/管理 | 对话时间线（silence_after_talk） |
+
+### 实现关注点
+
+1. **CameraWorker 线程 vs MOSS Signal**：CameraWorker 是同步线程，Signal 发送依赖 async/IoC 上下文。需要在 CameraWorker 中维护事件队列（presence_changed 等），由 WakenState.on_idle 消费并发送 Signal。
+2. **L1 <500ms 延迟 vs 推理成本**：InsightFace 每帧推理有 CPU/GPU 开销，当前 idle 时已节流到 2s 间隔。L1 触发需要更灵敏的检测，需要在响应性和资源间平衡。
+3. **HeadTracker suppress/resume 可复用**：L1 非语言动作（歪头等）期间可以 suppress track_lost，动作完 resume。
+4. **Presence 状态机**建议加在 CameraWorker 内（线程安全），维护 `last_person_seen_time` / `presence_changed` 队列。
 
 ## Rejected Alternatives
 
