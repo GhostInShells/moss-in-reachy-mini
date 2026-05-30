@@ -17,7 +17,7 @@ dependencies = [
     "pydantic-deep==0.2.2",
     "av>=14.0.0",
     "librosa>=0.10.2",
-    "pynput==1.8.1"
+    "pynput==1.8.1",
 ]
 
 [project.optional-dependencies]

@@ -7,6 +7,7 @@ import time
 from typing import Optional
 
 import serial_asyncio
+from dotenv import load_dotenv
 
 from ghoshell_moss import CommandError
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
@@ -14,7 +15,7 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 
 from framework.rgb.serial import auto_detect_port
 
-logger = logging.getLogger("RGB")
+load_dotenv()
 
 LED_COUNT = int(os.getenv("RGB_LED_COUNT", "55"))
 
@@ -371,10 +372,13 @@ async def _bpm_flash_task(send, bpm: int, mode: str, duration: float):
 
 
 async def main(matrix: Matrix) -> None:
+    logger = matrix.logger
+
     channel = new_channel(
         name="rgb",
         description="WS2812B RGB LED strip control over serial USB",
     )
+
 
     port = auto_detect_port()
     serial_writer = None
