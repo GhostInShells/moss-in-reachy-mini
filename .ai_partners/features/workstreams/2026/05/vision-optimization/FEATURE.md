@@ -36,8 +36,8 @@ description: >-
 │ ReachyFrameSource        │              │ HeadTracker              │
 │ (FrameSource impl)       │              │ [async, ~50fps]          │
 │                          │              │                          │
-│ 整个项目唯一 import       │              │ 视觉伺服，必须绑定硬件     │
-│ ReachyMini 做帧采集的代码 │              │                          │
+│ 唯一 import ReachyMini   │              │ 视觉伺服，必须绑定硬件     │
+│ 做帧采集的代码            │              │                          │
 └──────────┬───────────────┘              │ 从 FacePerceiver 拿      │
            │                              │ Perception               │
            │                              │ 调用 SDK 控制电机         │
@@ -49,13 +49,12 @@ description: >-
 └──────────┬───────────┘                  │  set_target() → SDK      │
            │                              │                          │
            │                              │ track_lost:              │
-           │                              │  2s → 插值               │
-     ┌─────┴─────┐                        │  10s → 清 target         │
-     ▼           ▼                        └──────────────────────────┘
-┌───────────┐ ┌──────────────┐
+     ┌─────┴─────┐                        │  2s → 插值               │
+     ▼           ▼                        │  10s → 清 target         │
+┌───────────┐ ┌──────────────┐            └──────────────────────────┘
 │FacePerceiver│ │VideoRecorder│
 │[thread]    │ │[thread]      │
-│ ~8fps      │ │ ~25fps        │
+│ ~8fps      │ │ ~25fps       │
 │            │ │              │
 │ 依赖:      │ │ 依赖:        │
 │ FrameSource│ │ FrameSource  │
@@ -79,37 +78,48 @@ description: >-
 └─────┬──────┘
       │
       │  get_latest() 缓存
-      ▼
-┌──────────────────────┐
-│ Vision [async]       │
-│                      │
-│ 依赖: FacePerceiver  │
-│ (非 SDK)              │
-│                      │
-│ look()               │
-│ context_msgs()       │
-│ enroll() → 将来替换  │
-│  为 App              │
-└──────────────────────┘
+
+┌───────────────┐         ┌──────────────────────┐
+│GestureDetector│         │ Vision [async]       │
+│[thread]       │         │                      │
+│ ~15fps        │         │ 依赖: FacePerceiver  │
+│               │         │ (非 SDK)              │
+│ 依赖:         │         │                      │
+│ FrameSource   │         │ look()               │
+│ 协议(非SDK)    │         │ context_msgs()       │
+│               │         │ enroll() → 将来替换  │
+│ frame = source │         │  为 App              │
+│  .get_frame() │         └──────────────────────┘
+│ 多帧运动分析   │
+│ 手部检测/光流  │
+│               │
+│ 产出:         │
+│ GestureEvent  │
+│ {type,        │
+│  direction,   │
+│  confidence}  │
+└───────────────┘
 
 
 解耦边界:
-  ┌─ FrameSource 协议层 ─────────────────────┐
-  │ FacePerceiver, VideoRecorder 在此之上     │
-  │ 换硬件 = 换 ReachyFrameSource，其他不变   │
-  └──────────────────────────────────────────┘
+  ┌─ FrameSource 协议层 ─────────────────────────┐
+  │ FacePerceiver, GestureDetector, VideoRecorder │
+  │ 换硬件 = 换 ReachyFrameSource，其他不变        │
+  └───────────────────────────────────────────────┘
 
-  ┌─ 必然绑定硬件的组件 ─────────────────────┐
-  │ HeadTracker（电机控制）                   │
-  │ ReachyFrameSource（帧采集）               │
-  └──────────────────────────────────────────┘
+  ┌─ 必然绑定硬件的组件 ──────────────────────────┐
+  │ HeadTracker（电机控制）                        │
+  │ ReachyFrameSource（帧采集）                    │
+  └───────────────────────────────────────────────┘
 ```
 
-**三个关键设计点**：
 
-1. **帧源层解耦**：FacePerceiver 和 VideoRecorder 只依赖 FrameSource 协议，不依赖 ReachyMini SDK。换摄像头硬件只需换 ReachyFrameSource 适配器。
+**关键设计点**：
+
+1. **帧源层解耦，消费者无限扩展**：FacePerceiver、GestureDetector、VideoRecorder 只依赖 FrameSource 协议，不依赖 ReachyMini SDK。换摄像头硬件只需换适配器。加任何新感知（手势、表情、姿态）只需要加一个新的独立消费者，现有代码零改动。
 2. **HeadTracker 必然绑定硬件**：它需要调用 SDK 的电机控制 API（set_target_body_yaw、enable_motors 等），这是不可避免的。但它不直接从 SDK 取帧——感知数据从 FacePerceiver 拿，电机指令直接调 SDK。
 3. **FacePerceiver 合并检测+识别**：InsightFace 一次推理同时出 bbox 和 embedding，不拆成 FaceDetector + FaceRecognizer 两个类。
+4. **GestureDetector 是独立消费者（本 feature 不实现，但架构保证其扩展性）**：它从 FrameSource 取连续多帧，做运动分析（光流/手部检测），产出 GestureEvent。与 FacePerceiver 完全独立，各自控制帧率。
 
 **依赖关系**：
 
