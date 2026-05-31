@@ -21,75 +21,95 @@ description: >-
 **目标架构图**：
 
 ```
-SDK (mini.media.get_frame)
-  │                              ← 只有适配器知道 SDK
-  ▼
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│  FrameSource (Protocol)                                           │
-│    get_frame() → NDArray                                          │
-│                                                                   │
-│  ┌───────────────────────┐                                        │
-│  │   ReachyFrameSource   │  ← SDK 适配器，仅此一处知道 ReachyMini │
-│  │   (Protocol impl)     │                                        │
-│  └───────────────────────┘                                        │
-│                                                                   │
-└──────────────────────────────────────────────────────────────────┘
-          │                              │
-          ▼                              ▼
-┌──────────────────────┐     ┌──────────────────────┐
-│ FacePerceiver        │     │ VideoRecorder        │
-│ [thread, ~8fps]      │     │ [thread, ~25fps]     │
-│                      │     │                      │
-│ _loop():             │     │ _loop():             │
-│  frame = source       │     │  frame = source       │
-│   .get_frame()       │     │   .get_frame()       │
-│  faces = app.get()   │     │  ffmpeg.write(frame) │
-│  positions =          │     │                      │
-│   recognizer.match()  │     └──────────────────────┘
-│                      │
-│ 产出: Perception     │     ← get_latest() 缓存
-│  {image, positions[],│
-│   timestamp, version}│
-└──────────┬───────────┘
-           │
-           ▼
-┌──────────────────────┐
-│ HeadTracker          │
-│ [async, ~50fps]      │
-│                      │
-│ 从 FacePerceiver 读  │
-│ 感知结果，做视觉伺服   │
-│ run():               │
-│  find target         │
-│  look_at()           │
-│  SmoothFilter        │
-│  set_target()        │
-│                      │
-│ track_lost:          │
-│  2s → 插值           │
-│  10s → 清            │
-└──────────────────────┘
-
+                        ┌─────────────────────────┐
+                        │   ReachyMini SDK         │
+                        │                          │
+                        │  mini.media.get_frame()  │
+                        │  mini.set_target_*()     │
+                        │  mini.enable_motors()    │
+                        │  mini.goto_sleep()       │
+                        └──────┬────────────┬──────┘
+                               │            │
+               ┌───────────────┘            └───────────────┐
+               ▼                                            ▼
+┌──────────────────────────┐              ┌──────────────────────────┐
+│ ReachyFrameSource        │              │ HeadTracker              │
+│ (FrameSource impl)       │              │ [async, ~50fps]          │
+│                          │              │                          │
+│ 整个项目唯一 import       │              │ 视觉伺服，必须绑定硬件     │
+│ ReachyMini 做帧采集的代码 │              │                          │
+└──────────┬───────────────┘              │ 从 FacePerceiver 拿      │
+           │                              │ Perception               │
+           │                              │ 调用 SDK 控制电机         │
+           ▼                              │                          │
+┌──────────────────────┐                  │ run():                   │
+│ FrameSource          │                  │  find target             │
+│ (Protocol)           │                  │  look_at() → SDK         │
+│ get_frame() → NDArray│                  │  SmoothFilter            │
+└──────────┬───────────┘                  │  set_target() → SDK      │
+           │                              │                          │
+           │                              │ track_lost:              │
+           │                              │  2s → 插值               │
+     ┌─────┴─────┐                        │  10s → 清 target         │
+     ▼           ▼                        └──────────────────────────┘
+┌───────────┐ ┌──────────────┐
+│FacePerceiver│ │VideoRecorder│
+│[thread]    │ │[thread]      │
+│ ~8fps      │ │ ~25fps        │
+│            │ │              │
+│ 依赖:      │ │ 依赖:        │
+│ FrameSource│ │ FrameSource  │
+│ 协议(非SDK)│ │ 协议(非SDK)   │
+│            │ │              │
+│ frame =    │ │ frame =      │
+│  source    │ │  source      │
+│  .get_frame│ │  .get_frame  │
+│ faces =    │ │ ffmpeg       │
+│  app.get() │ │  .write      │
+│ positions =│ │  (frame)     │
+│  recognizer│ │              │
+│  .match()  │ │              │
+│            │ │              │
+│ 产出:      │ └──────────────┘
+│ Perception │
+│ {image,    │
+│  positions,│
+│  timestamp,│
+│  version}  │
+└─────┬──────┘
+      │
+      │  get_latest() 缓存
+      ▼
 ┌──────────────────────┐
 │ Vision [async]       │
-│ 从 FacePerceiver 读  │
-│ look() / context_msgs│
+│                      │
+│ 依赖: FacePerceiver  │
+│ (非 SDK)              │
+│                      │
+│ look()               │
+│ context_msgs()       │
+│ enroll() → 将来替换  │
+│  为 App              │
 └──────────────────────┘
 
-线程: 3 (FacePerceiver, HeadTracker, VideoRecorder)
-消失: FrameHub, FrameProcessor, CameraWorker, CameraCapture, VisionHub, FaceTracker, FaceDetector, drawer, magic
-公开: FrameSource(Protocol), FacePerceiver, ReachyFrameSource
+
+解耦边界:
+  ┌─ FrameSource 协议层 ─────────────────────┐
+  │ FacePerceiver, VideoRecorder 在此之上     │
+  │ 换硬件 = 换 ReachyFrameSource，其他不变   │
+  └──────────────────────────────────────────┘
+
+  ┌─ 必然绑定硬件的组件 ─────────────────────┐
+  │ HeadTracker（电机控制）                   │
+  │ ReachyFrameSource（帧采集）               │
+  └──────────────────────────────────────────┘
 ```
 
-**每个消费者独立从帧源拿帧**：
-- FacePerceiver ~8fps（InsightFace 推理耗时决定）
-- VideoRecorder ~25fps（视频帧率要求）
-- 没有中心化的帧分发层，消费者各自按自己频率从帧源取
+**三个关键设计点**：
 
-**FacePerceiver 合并检测+识别**：InsightFace 一次推理同时出 bbox 和 embedding，不需要拆成 FaceDetector + FaceRecognizer 两个类。
-
-**FrameSource 协议解耦硬件**：FacePerceiver 和 VideoRecorder 只依赖协议，不依赖 SDK。换设备时只换适配器。
+1. **帧源层解耦**：FacePerceiver 和 VideoRecorder 只依赖 FrameSource 协议，不依赖 ReachyMini SDK。换摄像头硬件只需换 ReachyFrameSource 适配器。
+2. **HeadTracker 必然绑定硬件**：它需要调用 SDK 的电机控制 API（set_target_body_yaw、enable_motors 等），这是不可避免的。但它不直接从 SDK 取帧——感知数据从 FacePerceiver 拿，电机指令直接调 SDK。
+3. **FacePerceiver 合并检测+识别**：InsightFace 一次推理同时出 bbox 和 embedding，不拆成 FaceDetector + FaceRecognizer 两个类。
 
 **依赖关系**：
 
@@ -200,7 +220,7 @@ SDK 适配器是这个协议的唯一实现：
 
 ```python
 class ReachyFrameSource:
-    """ReachyMini SDK → FrameSource 协议适配器。整个项目中唯一 import ReachyMini 的帧相关代码。"""
+    """ReachyMini SDK → FrameSource 协议适配器。唯一 import ReachyMini 做帧采集的代码。"""
     def __init__(self, mini: ReachyMini): ...
     def get_frame(self) -> NDArray:
         return self._mini.media.get_frame()
@@ -228,21 +248,27 @@ camera/
 **线程间数据流**：
 
 ```
-ReachyFrameSource.get_frame()
+ReachyMini SDK
   │
-  ├── FacePerceiver._loop()        [thread]
-  │     └── source.get_frame() → app.get() → recognizer.match()
-  │           → self._latest = Perception(...)
+  ├── ReachyFrameSource.get_frame()
+  │     ├── FacePerceiver._loop()        [thread, ~8fps]
+  │     │     └── source.get_frame() → app.get() → recognizer.match()
+  │     │           → self._latest = Perception(...)
+  │     │
+  │     └── VideoRecorder._loop()        [thread, ~25fps]
+  │           └── source.get_frame() → ffmpeg
   │
-  ├── VideoRecorder._loop()        [thread]
-  │     └── source.get_frame() → ffmpeg
-  │
-HeadTracker.run()                  [async]
-  └── perceiver.get_latest() → 视觉伺服
-
-Vision.look() / context_msgs()     [async]
-  └── perceiver.get_latest() → LLM context
+  └── HeadTracker.run()                  [async, ~50fps]
+        ├── perceiver.get_latest() → 视觉伺服（look_at、SmoothFilter）
+        └── mini.set_target_*()    → 电机控制（硬件绑定）
 ```
+
+依赖关系：
+- FacePerceiver → 只依赖 FrameSource 协议（解耦硬件）
+- VideoRecorder → 只依赖 FrameSource 协议（解耦硬件）
+- HeadTracker → 依赖 FacePerceiver（感知） + ReachyMini SDK（电机控制，必然绑定）
+- Vision → 只依赖 FacePerceiver（解耦硬件）
+- ReachyFrameSource → 依赖 ReachyMini SDK（帧采集适配器，必然绑定）
 
 消失的组件：FrameHub、CameraWorker、CameraCapture、VisionHub、FrameProcessor、FaceDetector、FaceTracker、drawer、magic。
 
