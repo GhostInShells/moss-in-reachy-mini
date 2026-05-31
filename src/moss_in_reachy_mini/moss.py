@@ -1,9 +1,10 @@
 import logging
 
 from ghoshell_common.contracts import LoggerItf
+from ghoshell_container import Provider, IoCContainer
 from ghoshell_moss import PyChannel, Message, Text
 from ghoshell_moss.core.concepts.channel import ChannelCtx
-from ghoshell_moss.core.py_channel import StateChannelRuntime
+from ghoshell_moss.core.blueprint.states_channel import StatefulChannelRuntime
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.components.head import Head
@@ -115,8 +116,8 @@ class MossInReachyMini:
         if runtime is None:
             self.logger.error("start_enrolling: ChannelCtx.runtime() is None")
             return
-        if not isinstance(runtime, StateChannelRuntime):
-            self.logger.error("start_enrolling: runtime is not StateChannelRuntime, got %s", type(runtime))
+        if not isinstance(runtime, StatefulChannelRuntime):
+            self.logger.error("start_enrolling: runtime is not StatefulChannelRuntime, got %s", type(runtime))
             return
         await runtime.switch_state("enrolling")
 
@@ -125,8 +126,17 @@ class MossInReachyMini:
     async def bootstrap(self):
         self._mini.__enter__()
         runtime = ChannelCtx.runtime()
-        if isinstance(runtime, StateChannelRuntime):
+        if isinstance(runtime, StatefulChannelRuntime):
             await runtime.switch_state("waken")
 
     async def aclose(self):
         self._mini.__exit__(None, None, None)
+
+
+class ReachyMiniProvider(Provider[ReachyMini]):
+
+    def singleton(self) -> bool:
+        return True
+
+    def factory(self, con: IoCContainer) -> ReachyMini:
+        return ReachyMini()

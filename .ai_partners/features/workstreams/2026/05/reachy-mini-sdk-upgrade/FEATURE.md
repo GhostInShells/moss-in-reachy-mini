@@ -7,9 +7,9 @@ description: 将 reachy_mini SDK 从 1.3.1 升级到 1.7.3，适配 GStreamer �
 milestone: null
 priority: P0
 status: in-progress
-status_note: 'Phase 1: 跑通项目；Phase 2: 细节优化；Phase 3: 新功能引入'
+status_note: 'Phase 1 已完成（sim 模式测试通过）；Phase 2: 细节优化；Phase 3: 新功能引入'
 title: Reachy Mini Sdk Upgrade
-updated: '2026-05-30'
+updated: '2026-05-31'
 ---
 
 # Reachy Mini SDK Upgrade
@@ -32,7 +32,7 @@ updated: '2026-05-30'
 
 ## Implementation Phases
 
-### Phase 1（当前）：跑通项目
+### Phase 1（已完成，2026-05-31 sim 模式测试通过）：跑通项目
 
 目标：项目能启动，核心功能不崩。只做"让代码在新 SDK 下能跑"的最小变更。
 
@@ -40,6 +40,18 @@ updated: '2026-05-30'
 - 音频：补全 3 个缺失 Provider（`AudioMixerProvider`、`MicHubProvider`、`SoundProvider`）
 - 视觉/运控：`connection_mode` 参数适配
 - **不做**：新功能集成、代码优化、重复消除
+
+#### 实际改动记录
+
+| 文件 | 变更 | 原因 |
+|------|------|------|
+| `audio/mixer.py` | 删除 `_output_buffer_len()`、`_get_output_stream_samplerate()`、`_open_sounddevice_output_stream()`、`_audio_backend()`；重写 `_ensure_output_open()` 为纯公开 API 调用；`_loop()` 移除私有 buffer 长度检查；移除 `REACHY_MINI_AUDIO_OUTPUT_SR` env var hack；新增 `AudioMixerProvider` | 私有属性消失 |
+| `audio/file_player.py` | 删除重复的四方法；`_ensure_output_open()` 简化为 `start_playing()`；移除 `_force_output_sr` env var hack | 消除重复 + 私有属性消失 |
+| `audio/player.py` | 删除 `_sync_output_format()`（访问 `audio._output_stream`）；`ReachyMiniStreamPlayerProvider.factory()` 改为从容器获取 singleton `AudioMixer` | AudioBase 统一 + singleton 共享 |
+| `audio/mic_hub.py` | 新增 `MicHubProvider`，从 `ListenerConfig` 读取 PyAudio 参数 | Provider 补全 |
+| `components/sound.py` | 新增 `SoundProvider`，从容器获取所有依赖 | Provider 补全 |
+| `.moss_ws/src/MOSS/modes/default/providers.py` | 注册 `AudioMixerProvider` | Provider 注册 |
+| `body/reachy_mini/main.py` | 无需改动：`connection_mode='auto'`、`spawn_daemon=False` 均为默认值 | 默认值已正确 |
 
 ### Phase 2：细节优化
 

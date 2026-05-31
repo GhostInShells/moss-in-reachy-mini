@@ -1,4 +1,5 @@
 # ide
+*.log
 .idea/
 .claude/
 dist

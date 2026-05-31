@@ -7,9 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 from ghoshell_common.contracts import LoggerItf
+from ghoshell_container import IoCContainer, Provider
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32, safe_int
+from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32
 
 
 def _ensure_2d_f32(data: np.ndarray) -> np.ndarray:
@@ -54,15 +55,12 @@ class AudioMixer:
         *,
         logger: LoggerItf | None = None,
         chunk_ms: int = 20,
+        max_output_buffers: int = 3,
     ) -> None:
         self._mini = mini
         self._logger = logger or logging.getLogger("AudioMixer")
         self._chunk_ms = int(chunk_ms)
-
-        try:
-            self._max_output_buffers = max(1, int(os.getenv("REACHY_MINI_MIXER_MAX_OUTPUT_BUFFERS", "3")))
-        except Exception:
-            self._max_output_buffers = 3
+        self._max_output_buffers = max(1, int(max_output_buffers))
 
         self._lock = threading.Lock()
         self._sources: dict[str, _Source] = {}
@@ -70,9 +68,9 @@ class AudioMixer:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-        self._force_output_sr = safe_int(os.getenv("REACHY_MINI_AUDIO_OUTPUT_SR"))
         self._sr: int | None = None
         self._ch: int | None = None
+        self._output_started: bool = False
 
         try:
             self._gain = max(0.0, min(1.0, float(os.getenv("REACHY_MINI_VOLUME", "1.0"))))
@@ -125,12 +123,10 @@ class AudioMixer:
                 should_flush = True
 
         if should_flush:
-            audio = self._audio_backend()
-            if audio is not None:
-                try:
-                    audio.clear_output_buffer()
-                except Exception:
-                    pass
+            try:
+                self._mini.media.clear_output_buffer()
+            except Exception:
+                pass
 
     def set_enabled(self, source_id: str, enabled: bool) -> None:
         with self._lock:
@@ -174,92 +170,17 @@ class AudioMixer:
                 self._sources[source_id] = src
             src.buffers.append(arr)
 
-    def _audio_backend(self):
-        return getattr(self._mini.media, "audio", None)
-
-    def _output_buffer_len(self) -> int:
-        audio = self._audio_backend()
-        if audio is None:
-            return 0
-        buf = getattr(audio, "_output_buffer", None)
-        lock = getattr(audio, "_output_lock", None)
-        if buf is None:
-            return 0
-        try:
-            if lock is not None:
-                with lock:
-                    return int(len(buf))
-            return int(len(buf))
-        except Exception:
-            return 0
-
-    def _get_output_stream_samplerate(self) -> int | None:
-        audio = self._audio_backend()
-        if audio is None:
-            return None
-        stream = getattr(audio, "_output_stream", None)
-        if stream is None:
-            return None
-        sr = getattr(stream, "samplerate", None)
-        try:
-            return int(sr) if sr is not None else None
-        except Exception:
-            return None
-
-    def _open_sounddevice_output_stream(self, audio, *, samplerate: int) -> bool:
-        callback = getattr(audio, "_output_callback", None)
-        device_id = getattr(audio, "_output_device_id", None)
-        if callback is None:
-            return False
-
-        try:
-            import sounddevice as sd
-        except Exception:
-            return False
-
-        try:
-            audio.stop_playing()
-        except Exception:
-            pass
-        try:
-            audio.clear_output_buffer()
-        except Exception:
-            pass
-
-        try:
-            audio._output_stream = sd.OutputStream(
-                samplerate=int(samplerate),
-                device=device_id,
-                callback=callback,
-            )
-            audio._output_stream.start()
-            self._logger.info("Audio output stream opened (forced samplerate=%s)", samplerate)
-            return True
-        except Exception as e:
-            self._logger.warning("Failed to open forced output stream samplerate=%s: %s", samplerate, e)
+    def _ensure_output_open(self) -> None:
+        if self._output_started:
+            return
+        self._mini.media.start_playing()
+        audio = getattr(self._mini.media, "audio", None)
+        if audio is not None:
             try:
-                audio._output_stream = None
+                audio.set_max_output_buffers(self._max_output_buffers)
             except Exception:
                 pass
-            return False
-
-    def _ensure_output_open(self) -> None:
-        audio = self._audio_backend()
-        if audio is None:
-            raise RuntimeError("ReachyMini media audio backend is not initialized")
-
-        if getattr(audio, "_output_stream", None) is None:
-            if self._force_output_sr and self._open_sounddevice_output_stream(audio, samplerate=self._force_output_sr):
-                pass
-            else:
-                self._mini.media.start_playing()
-
-        if self._force_output_sr:
-            current_sr = self._get_output_stream_samplerate()
-            if current_sr is not None and int(current_sr) != int(self._force_output_sr):
-                self._open_sounddevice_output_stream(audio, samplerate=self._force_output_sr)
-
-        sr = self._get_output_stream_samplerate() or int(self._mini.media.get_output_audio_samplerate())
+        sr = int(self._mini.media.get_output_audio_samplerate())
         ch = int(self._mini.media.get_output_channels())
         if sr <= 0:
             sr = 16000
@@ -267,6 +188,7 @@ class AudioMixer:
             ch = 2
         self._sr = sr
         self._ch = ch
+        self._output_started = True
 
     def _take_frames(self, src: _Source, frames: int, *, ch_out: int) -> np.ndarray:
         if frames <= 0:
@@ -322,9 +244,6 @@ class AudioMixer:
                         mixed += self._take_frames(src, frames, ch_out=ch)
 
                 if any_data:
-                    if self._output_buffer_len() >= self._max_output_buffers:
-                        time.sleep(0.005)
-                        continue
                     if self._gain < 1.0:
                         mixed *= self._gain
                     mixed = np.clip(mixed, -1.0, 1.0)
@@ -339,3 +258,19 @@ class AudioMixer:
             except Exception as e:
                 self._logger.warning("AudioMixer loop error: %s", e)
                 time.sleep(0.05)
+
+
+class AudioMixerProvider(Provider[AudioMixer]):
+
+    def singleton(self) -> bool:
+        return True
+
+    def factory(self, con: IoCContainer) -> AudioMixer:
+        logger = con.force_fetch(LoggerItf)
+        mini = con.force_fetch(ReachyMini)
+        max_buffers = 3
+        try:
+            max_buffers = max(1, int(os.getenv("REACHY_MINI_MIXER_MAX_OUTPUT_BUFFERS", "3")))
+        except Exception:
+            pass
+        return AudioMixer(mini, logger=logger, max_output_buffers=max_buffers)

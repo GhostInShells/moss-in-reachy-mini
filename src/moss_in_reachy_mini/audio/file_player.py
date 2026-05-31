@@ -11,7 +11,7 @@ import numpy as np
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.mixer import AudioMixer
-from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32, safe_int
+from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32
 
 logger = logging.getLogger(__name__)
 
@@ -169,101 +169,10 @@ class ReachyMiniAudioFilePlayer:
         # normally (state transitions to "idle").  Signature: callback(source: str).
         self._on_finish: Callable[[str], None] | None = None
 
-        # Optional override: force output stream sample rate.
-        # Useful on some macOS setups where the selected device reports a low
-        # default samplerate (e.g. 16000) but playback sounds time-stretched.
-        # When a mixer is used, it owns the output stream settings.
-        self._force_output_sr = None if mixer is not None else safe_int(os.getenv("REACHY_MINI_AUDIO_OUTPUT_SR"))
-
-    def _audio_backend(self):  # type: ignore[no-untyped-def]
-        return getattr(self._mini.media, "audio", None)
-
-    def _get_output_stream_samplerate(self) -> int | None:
-        audio = self._audio_backend()
-        if audio is None:
-            return None
-        stream = getattr(audio, "_output_stream", None)
-        if stream is None:
-            return None
-        sr = getattr(stream, "samplerate", None)
-        try:
-            return int(sr) if sr is not None else None
-        except Exception:
-            return None
-
-    def _open_sounddevice_output_stream(self, audio, *, samplerate: int) -> bool:  # type: ignore[no-untyped-def]
-        """Best-effort open a SoundDevice output stream with a specific samplerate.
-
-        This uses reachy_mini's internal attributes. Only runs when the backend
-        exposes `_output_callback` and `_output_device_id`.
-        """
-
-        callback = getattr(audio, "_output_callback", None)
-        device_id = getattr(audio, "_output_device_id", None)
-        if callback is None:
-            return False
-
-        import sounddevice as sd  # type: ignore
-
-        try:
-            audio.stop_playing()
-        except Exception:
-            pass
-
-        try:
-            audio.clear_output_buffer()
-        except Exception:
-            pass
-
-        try:
-            audio._output_stream = sd.OutputStream(
-                samplerate=int(samplerate),
-                device=device_id,
-                callback=callback,
-            )
-            audio._output_stream.start()
-            logger.info("Audio output stream opened (forced samplerate=%s)", samplerate)
-            return True
-        except Exception as e:
-            logger.warning("Failed to open forced output stream samplerate=%s: %s", samplerate, e)
-            try:
-                audio._output_stream = None
-            except Exception:
-                pass
-            return False
-
     def _ensure_output_open(self) -> None:
         if self._mixer is not None:
-            # Mixer owns the output stream.
             return
-        # Best-effort ensure the underlying audio output stream is open.
-        # Some environments may close the output stream from other components
-        # (e.g. concurrent TTS). In that case, subsequent push calls will be dropped.
-        # We try to reopen it proactively.
-
-        audio = self._audio_backend()
-        if audio is None:
-            raise RuntimeError("ReachyMini media audio backend is not initialized")
-
-        # If we want a forced samplerate, try to open the stream with that rate.
-        # This avoids a "start_playing -> stop_playing -> reopen" churn.
-        if self._force_output_sr and getattr(audio, "_output_stream", None) is None:
-            if self._open_sounddevice_output_stream(audio, samplerate=self._force_output_sr):
-                return
-
-        # Default open.
-        if getattr(audio, "_output_stream", None) is None:
-            self._mini.media.start_playing()
-
-        # If the stream exists but samplerate differs, best-effort reopen.
-        if self._force_output_sr:
-            current_sr = self._get_output_stream_samplerate()
-            if current_sr is not None and int(current_sr) != int(self._force_output_sr):
-                self._open_sounddevice_output_stream(audio, samplerate=self._force_output_sr)
-
-        if self._debug:
-            actual_sr = self._get_output_stream_samplerate()
-            logger.info("Audio output stream samplerate=%s", actual_sr)
+        self._mini.media.start_playing()
 
     def status(self) -> AudioPlaybackStatus:
         with self._lock:
@@ -380,7 +289,7 @@ class ReachyMiniAudioFilePlayer:
         # samplerate it runs at.
         self._ensure_output_open()
 
-        sr_out = self._get_output_stream_samplerate() or int(self._mini.media.get_output_audio_samplerate())
+        sr_out = int(self._mini.media.get_output_audio_samplerate())
         ch_out = int(self._mini.media.get_output_channels())
         if sr_out <= 0:
             sr_out = 16000

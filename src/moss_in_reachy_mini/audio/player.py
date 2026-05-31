@@ -30,24 +30,6 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
             safety_delay=safety_delay,
         )
 
-    def _sync_output_format(self) -> None:
-        audio = getattr(self.mini.media, "audio", None)
-        stream = None if audio is None else getattr(audio, "_output_stream", None)
-        if stream is not None:
-            try:
-                sr = getattr(stream, "samplerate", None)
-                if sr is not None:
-                    self.sample_rate = int(sr)
-            except Exception:
-                pass
-
-        try:
-            ch = int(self.mini.media.get_output_channels())
-            if ch > 0:
-                self.channels = ch
-        except Exception:
-            pass
-
     def add(
         self,
         chunk: np.ndarray,
@@ -141,6 +123,6 @@ class ReachyMiniStreamPlayerProvider(Provider[StreamAudioPlayer]):
 
     def factory(self, con: IoCContainer) -> StreamAudioPlayer:
         logger = con.force_fetch(LoggerItf)
-        mini = ReachyMini()
-        mixer = AudioMixer(mini, logger=logger)
+        mini = con.force_fetch(ReachyMini)
+        mixer = con.force_fetch(AudioMixer)
         return ReachyMiniStreamPlayer(mini, recorder=None, mixer=mixer, logger=logger)

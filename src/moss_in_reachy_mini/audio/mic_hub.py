@@ -364,3 +364,37 @@ class MicHubAudioInput(AsyncAudioInput):
         except Exception as e:
             logger.exception(f"Error reading audio: {e}")
             raise
+
+
+from ghoshell_container import IoCContainer, Provider
+
+
+class MicHubProvider(Provider[MicHub]):
+
+    def singleton(self) -> bool:
+        return True
+
+    def factory(self, con: IoCContainer) -> MicHub:
+        logger = con.force_fetch(LoggerItf)
+        try:
+            from framework.listener.configs import ListenerConfig
+            config = con.force_fetch(ListenerConfig)
+            pyaudio_cfg = config.audio_input.get(config.use_audio_input)
+            if pyaudio_cfg is not None:
+                pyaudio_cfg.resolve_env()
+                return MicHub(
+                    device_index=pyaudio_cfg.get_device_index(),
+                    rate=int(pyaudio_cfg.rate),
+                    channels=pyaudio_cfg.channels,
+                    frames_per_buffer=pyaudio_cfg.chunk_size,
+                    logger=logger,
+                )
+        except Exception:
+            pass
+        return MicHub(
+            device_index=None,
+            rate=16000,
+            channels=1,
+            frames_per_buffer=2048,
+            logger=logger,
+        )

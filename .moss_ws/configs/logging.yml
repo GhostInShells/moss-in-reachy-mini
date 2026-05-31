@@ -25,4 +25,3 @@ loggers:
   moss:
     level: INFO
     handlers: [ debug ]
-    propagate: no

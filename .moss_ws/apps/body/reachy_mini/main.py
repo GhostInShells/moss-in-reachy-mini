@@ -50,7 +50,7 @@ async def main(matrix: Matrix) -> None:
     logger = matrix.container.force_fetch(LoggerItf)
 
     # -- hardware --
-    mini = ReachyMini()
+    mini = matrix.container.force_fetch(ReachyMini)
 
     # -- vision pipeline --
     face_recognizer = FaceRecognizer(
