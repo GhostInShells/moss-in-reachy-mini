@@ -457,17 +457,18 @@ FacePerceiver 在 `__init__` 时调用此函数创建配置，传入 InsightFace
 - **附加**：Python 3.10 → 3.12，ONNX 1.15.0 → 1.23.0，删除 `magic.py` monkey-patch
 - 可直接合并到 moss-upgrade
 
-### Phase 2 — 重构结构（保持外部接口兼容）
+### Phase 2 — 重构结构（保持外部接口兼容）✅ 已完成 2026-05-31
 
-- 新建 `camera/frame_source.py`：FrameSource 协议 + ReachyFrameSource 适配器
-- 新建 `camera/perceiver.py`：FacePerceiver（InsightFace 检测+识别）
-- 新建 `camera/onnx_config.py`：ONNX SessionOptions 工厂
-- 迁移 `face_recognizer.py`（去模型参数，加锁，纯 CRUD）→ `recognizer.py`
-- 迁移 `model.py` → `models.py`（CameraFrame → Perception）
+- 新建 `framework/vision/`：FrameSource 协议、FacePerceiver、FaceRecognizer、models、onnx_config（通用代码独立于 ReachyMini）
+- 新建 `camera/frame_source.py`：ReachyFrameSource 适配器（唯一 import ReachyMini 做帧采集的代码）
+- 迁移 `face_recognizer.py`（去模型参数，加锁，纯 CRUD）→ `framework/vision/recognizer.py`
+- 迁移 `model.py` → `framework/vision/models.py`（CameraFrame → Perception，砍掉追踪状态）
 - HeadTracker 重构：收入 `look_at`、插值、track_lost 完整状态机
 - 消费者迁移：HeadTracker/Vision 从 FacePerceiver 读感知结果，VideoRecorder 从 FrameSource 取帧
-- 删除旧文件：frame_hub, camera_worker, drawer, magic
+- 删除旧文件：frame_hub, camera_worker, drawer, magic, face_recognizer, model
 - `main.py` 组装：创建 ReachyFrameSource → FacePerceiver(source) → HeadTracker(perceiver) → ...
+- **实施偏差**：通用部分（FrameSource 协议、FacePerceiver、FaceRecognizer 等）提取到 `src/framework/vision/` 而非 `camera/`，便于跨项目复用。`camera/` 只保留 ReachyFrameSource 适配器和重导出 `__init__.py`。
+- VideoRecorder `annotated` 帧源模式随 drawer 删除一并移除，统一为 raw 模式。
 
 ### Phase 3 — 优化
 
