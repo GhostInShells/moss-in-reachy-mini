@@ -14,9 +14,9 @@ from reachy_mini import ReachyMini
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
 from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayer
-from moss_in_reachy_mini.camera.camera_worker import CameraWorker
-from moss_in_reachy_mini.camera.face_recognizer import FaceRecognizer
-from moss_in_reachy_mini.camera.frame_hub import FrameHub
+from framework.vision.perceiver import FacePerceiver
+from framework.vision.recognizer import FaceRecognizer
+from moss_in_reachy_mini.camera.frame_source import ReachyFrameSource
 from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
@@ -56,16 +56,16 @@ async def main(matrix: Matrix) -> None:
     face_recognizer = FaceRecognizer(
         known_faces_storage=ws.configs().sub_storage("face_recognizer"),
     )
-    frame_hub = FrameHub(mini)
-    camera_worker = CameraWorker(mini, frame_hub, face_recognizer)
-    head_tracker = HeadTracker(mini, camera_worker)
+    frame_source = ReachyFrameSource(mini)
+    face_perceiver = FacePerceiver(source=frame_source, recognizer=face_recognizer)
+    head_tracker = HeadTracker(mini, face_perceiver)
 
     # -- emotions --
     emotions = _load_emotions(ws)
 
     # -- components --
     body = Body(mini, emotions)
-    head = Head(mini, head_tracker, camera_worker)
+    head = Head(mini, head_tracker, face_perceiver)
     antennas = Antennas(mini)
 
     # -- audio pipeline --
@@ -81,14 +81,14 @@ async def main(matrix: Matrix) -> None:
     music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
     music = Music(sound, mini, music_cache_dir, emotions=emotions, body=body, logger=logger)
 
-    # -- states (music must be created before waken) --
-    waken = WakenState(mini, head_tracker, camera_worker, body, head, antennas, music=music, logger=logger)
+    # -- states --
+    waken = WakenState(mini, head_tracker, face_perceiver, body, head, antennas, music=music, logger=logger)
     boring = BoringState(mini, logger=logger)
     asleep = AsleepState(mini, logger=logger)
 
     face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
     enrolling = EnrollingState(
-        mini, camera_worker, face_recognizer, face_storage,
+        mini, face_perceiver, face_recognizer, face_storage,
         stop_tracking_fn=head.stop_tracking_face,
         head_reset_fn=head.reset,
         start_tracking_fn=head.start_tracking_face,
@@ -98,7 +98,7 @@ async def main(matrix: Matrix) -> None:
     # -- vision --
     vision_storage = ws.runtime().sub_storage("vision")
     appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
-    vision = Vision(camera_worker, vision_storage, appearance_img, logger=logger)
+    vision = Vision(face_perceiver, vision_storage, appearance_img, logger=logger)
 
     # -- channel assembly --
     moss = MossInReachyMini(

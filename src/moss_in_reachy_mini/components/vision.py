@@ -1,4 +1,5 @@
 import asyncio
+import io
 import logging
 import time
 from pathlib import Path
@@ -9,21 +10,21 @@ from ghoshell_moss import Message, Base64Image, Text, PyChannel
 from ghoshell_moss.contracts import Storage, LoggerItf
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
-from moss_in_reachy_mini.camera.camera_worker import CameraWorker
-from moss_in_reachy_mini.camera.model import get_closest_position
+from framework.vision.models import get_closest_position
+from framework.vision.perceiver import FacePerceiver
 
 
 class Vision:
 
     def __init__(
-            self,
-            camera_worker: CameraWorker,
-            storage: Storage,
-            appearance_img: Image.Image,
-            logger: LoggerItf = None,
+        self,
+        perceiver: FacePerceiver,
+        storage: Storage,
+        appearance_img: Image.Image,
+        logger: LoggerItf = None,
     ):
-        self.camera_worker = camera_worker
-        self.face_recognizer = camera_worker.face_recognizer
+        self.perceiver = perceiver
+        self.face_recognizer = perceiver.recognizer
         self.vision_storage = storage
         self.appearance_img = appearance_img
         self.logger = logger or logging.getLogger("Vision")
@@ -52,8 +53,9 @@ class Vision:
 
         frames: List[Base64Image] = []
         for i in range(total_frames):
-            frame = self.camera_worker.get_latest_frame()
-            frames.append(frame.to_base64_image())
+            perception = self.perceiver.get_latest()
+            if perception is not None and perception.image is not None:
+                frames.append(perception.to_base64_image())
             if total_frames == 1:
                 break
             await asyncio.sleep(interval)
@@ -82,25 +84,32 @@ class Vision:
         if not name.isascii():
             raise ValueError("Enrollment name must be Pinyin name or English name")
 
-        frame = self.camera_worker.get_latest_frame()
-        if name in self.face_recognizer.get_known_faces():
-            face_positions = [p for p in frame.face_positons if p.name == name]
+        perception = self.perceiver.get_latest()
+        if perception is None or perception.image is None:
+            raise ValueError("No frame available")
+
+        if name in self.face_recognizer.get_names():
+            face_positions = [p for p in perception.positions if p.name == name]
             if not face_positions:
-                face_positions = [p for p in frame.face_positons if not p.is_recognized]
+                face_positions = [p for p in perception.positions if not p.is_recognized]
         else:
-            face_positions = [p for p in frame.face_positons if not p.is_recognized]
+            face_positions = [p for p in perception.positions if not p.is_recognized]
 
         if len(face_positions) == 0:
             raise ValueError("No face found in the frame")
 
         target = get_closest_position(face_positions)
-        img_np_data = self.face_recognizer.crop_face_from_bbox(frame.image, target.bbox)
+        img_np_data = self.perceiver.crop_face_from_bbox(perception.image, target.bbox)
+        if img_np_data is None:
+            raise ValueError("Failed to crop face from frame")
 
         storage = self.vision_storage.sub_storage("faces").sub_storage(name)
         img = Image.fromarray(img_np_data)
-        storage.put(f"enroll_face_{str(int(time.time()))}.png", img.tobytes())
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        storage.put(f"enroll_face_{str(int(time.time()))}.png", buf.getvalue())
 
-        self.face_recognizer.add_known_face(name, target.embedding)
+        self.face_recognizer.add(name, target.embedding)
         return f"Successfully enrolled {name}"
 
     async def unenroll(self, name: str):
@@ -112,10 +121,10 @@ class Vision:
         if not name.isascii():
             raise ValueError("Enrollment name must be Pinyin name or English name")
 
-        if name not in self.face_recognizer.get_known_faces():
+        if name not in self.face_recognizer.get_names():
             raise ValueError(f"User {name} is not known")
 
-        self.face_recognizer.remove_known_face(name, save=True)
+        self.face_recognizer.remove(name, save=True)
         return f"Successfully unenrolled {name}"
 
     async def rename(self, old_name: str, new_name: str):
@@ -125,7 +134,7 @@ class Vision:
         :param new_name: 用户想要的新称呼
         """
         recognizer = self.face_recognizer
-        if not recognizer.rename_known_face(old_name, new_name):
+        if not recognizer.rename(old_name, new_name):
             raise ValueError(f"'{old_name}'不在人脸库中，无法改名")
 
         try:
@@ -142,10 +151,10 @@ class Vision:
             Text(text="This image shows your appearance"),
             Base64Image.from_pil_image(self.appearance_img),
         )
-        frame = self.camera_worker.get_latest_frame()
-        if frame.image is not None:
+        perception = self.perceiver.get_latest()
+        if perception is not None and perception.image is not None:
             recognized_names = [
-                pos.name for pos in frame.face_positons
+                pos.name for pos in perception.positions
                 if pos.is_recognized and pos.name
             ]
             if recognized_names:
@@ -159,7 +168,7 @@ class Vision:
             msg.with_content(
                 Text(text=text)
             ).with_content(
-                frame.to_base64_image()
+                perception.to_base64_image()
             )
         else:
             msg.with_content(
@@ -167,7 +176,7 @@ class Vision:
             )
 
         face_known_user_msg = Message.new(name="__reachy_mini_face_known_user__").with_content(
-            Text(text=f"These are face known users: {', '.join(self.face_recognizer.get_known_faces())}"),
+            Text(text=f"These are face known users: {', '.join(self.face_recognizer.get_names())}"),
         )
 
         return [msg, face_known_user_msg]
@@ -177,4 +186,5 @@ class Vision:
         chan.build.command()(self.look)
         chan.build.context_messages(self.context_messages)
         chan.build.command()(self.rename)
+        chan.build.command()(self.unenroll)
         return chan

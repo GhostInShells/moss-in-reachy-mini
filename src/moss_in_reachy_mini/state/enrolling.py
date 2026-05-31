@@ -10,8 +10,8 @@ from ghoshell_moss.core import CommandUtil
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.camera.camera_worker import CameraWorker
-from moss_in_reachy_mini.camera.face_recognizer import FaceRecognizer
+from framework.vision.perceiver import FacePerceiver
+from framework.vision.recognizer import FaceRecognizer
 from moss_in_reachy_mini.state.abcd import BaseReachyState
 
 
@@ -24,7 +24,7 @@ class EnrollingState(BaseReachyState):
     def __init__(
         self,
         mini: ReachyMini,
-        camera_worker: CameraWorker,
+        perceiver: FacePerceiver,
         face_recognizer: FaceRecognizer,
         storage: Storage,
         stop_tracking_fn=None,
@@ -33,7 +33,7 @@ class EnrollingState(BaseReachyState):
         logger: LoggerItf = None,
     ):
         self._mini = mini
-        self._camera_worker = camera_worker
+        self._perceiver = perceiver
         self._face_recognizer = face_recognizer
         self.logger = logger or logging.getLogger("EnrollingState")
         self._storage = storage
@@ -179,10 +179,10 @@ class EnrollingState(BaseReachyState):
 
     async def _wait_for_face(self):
         for _ in range(self._face_detect_attempts):
-            frame = self._camera_worker.get_latest_frame()
-            has_face = frame.raw_image is not None and len(frame.face_positons) > 0
+            perception = self._perceiver.get_latest()
+            has_face = perception is not None and len(perception.positions) > 0
             if has_face:
-                return frame.raw_image
+                return cv2.cvtColor(perception.image, cv2.COLOR_RGB2BGR)
             await asyncio.sleep(0.5)
         self.logger.warning("_wait_for_face: exhausted %d attempts", self._face_detect_attempts)
         return None
@@ -190,7 +190,7 @@ class EnrollingState(BaseReachyState):
     async def _train_face(self) -> bool:
         try:
             from moss_in_reachy_mini.scripts.train_face import from_storage
-            from_storage(self._face_recognizer, self._storage)
+            from_storage(self._perceiver, self._face_recognizer, self._storage)
             return True
         except Exception:
             self.logger.exception("Face training failed")
@@ -199,10 +199,9 @@ class EnrollingState(BaseReachyState):
     async def _verify_recognition(self) -> bool:
         for _ in range(self._verify_attempts):
             await asyncio.sleep(1)
-            frame = self._camera_worker.get_latest_frame()
-            if frame.raw_image is not None:
-                positions = self._face_recognizer.get_face_positions(frame.raw_image)
-                for position in positions:
+            perception = self._perceiver.get_latest()
+            if perception is not None and len(perception.positions) > 0:
+                for position in perception.positions:
                     if position.name == self.target_name:
                         return True
         return False

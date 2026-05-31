@@ -7,7 +7,7 @@ from ghoshell_moss.core.concepts.channel import ChannelCtx
 from ghoshell_moss.core.concepts.command import PyCommand
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.camera.camera_worker import CameraWorker
+from framework.vision.perceiver import FacePerceiver
 from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
@@ -24,7 +24,7 @@ class WakenState(BaseReachyState):
         self,
         mini: ReachyMini,
         head_tracker: HeadTracker,
-        camera_worker: CameraWorker,
+        perceiver: FacePerceiver,
         body: Body,
         head: Head,
         antennas: Antennas,
@@ -33,7 +33,7 @@ class WakenState(BaseReachyState):
     ):
         self._mini = mini
         self._head_tracker = head_tracker
-        self._camera_worker = camera_worker
+        self._perceiver = perceiver
         self._body = body
         self._head = head
         self._antennas = antennas
@@ -127,7 +127,6 @@ class WakenState(BaseReachyState):
         head_task = None
         try:
             head_task = asyncio.create_task(self._head.on_idle())
-            # 每 1s 检查是否 300s 无交互
             while not head_task.done():
                 await asyncio.wait([head_task], timeout=1.0)
                 if time.time() - idle_start > 300:

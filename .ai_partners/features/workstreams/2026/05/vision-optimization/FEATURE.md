@@ -1,6 +1,6 @@
 ---
 title: Vision Optimization
-status: draft
+status: in-progress
 priority: P1
 created: 2026-05-30
 updated: 2026-05-31
@@ -173,15 +173,15 @@ CameraWorker.working_loop   [thread, ~5fps]    检测+识别+追踪+标注+存�
 
 ### Known Bugs
 
-| # | Bug | 严重度 | 位置 |
+| # | Bug | 严重度 | 状态 |
 |---|-----|--------|------|
-| 1 | `known_faces` 字典无锁并发读写，`recognize()` 迭代时 `enroll()` 可能修改 → RuntimeError | 高 | face_recognizer.py:222 |
-| 2 | `target_track_name` 锁使用不一致：120 行用锁读，140 行不用锁读 | 中 | camera_worker.py:140 |
-| 3 | `CameraFrame.copy()` 浅拷贝：Position 对象共享引用，内部 numpy array 可能被 InsightFace 复用覆盖 | 低 | model.py:66-73 |
-| 4 | InsightFace `image.ImageCache.data.clear()` 是给全局泄漏打补丁 | 高 | face_recognizer.py:71,99 |
-| 5 | 每帧 3-4 份拷贝：FrameHub copy → CameraWorker copy → CameraFrame image + raw_image | 中 | camera_worker.py:245-265 |
-| 6 | ONNX 禁掉内存池（`enable_cpu_mem_arena=False`）换低内存 | 中 | magic.py:31-33 |
-| 7 | 死代码：`elif self.last_face_detected_time is None ... pass` | 低 | camera_worker.py:181-184 |
+| 1 | `known_faces` 字典无锁并发读写，`recognize()` 迭代时 `enroll()` 可能修改 → RuntimeError | 高 | **已修复** — `face_recognizer.py`: 加 `threading.Lock`，所有 CRUD + `recognize()` 锁内执行 |
+| 2 | `target_track_name` 锁使用不一致：120 行用锁读，140 行不用锁读 | 中 | **已修复** — `camera_worker.py`: 140 行加锁 |
+| 3 | `CameraFrame.copy()` 浅拷贝：Position 对象共享引用，内部 numpy array 可能被 InsightFace 复用覆盖 | 低 | **已修复** — `model.py`: `copy()` 深拷贝 Position 内 numpy 数组 |
+| 4 | InsightFace `image.ImageCache.data.clear()` 是给全局泄漏打补丁 | 高 | **Phase 1 维持现状** — 两处 `app.get()` 后均有 `clear()`，Phase 2 由 FacePerceiver try/finally 封装 |
+| 5 | 每帧 3-4 份拷贝：FrameHub copy → CameraWorker copy → CameraFrame image + raw_image | 中 | **已修复** — `camera_worker.py`: 非追踪路径不存 `raw_image`，减少一份大数组 |
+| 6 | ONNX 禁掉内存池（`enable_cpu_mem_arena=False`）换低内存 | 中 | **已修复** — 删除 `magic.py` monkey-patch，ONNX 1.23 默认配置替代 |
+| 7 | 死代码：`elif self.last_face_detected_time is None ... pass` | 低 | **已修复** — 删除无用代码块 |
 
 ### Naming Confusion
 
@@ -448,12 +448,13 @@ FacePerceiver 在 `__init__` 时调用此函数创建配置，传入 InsightFace
 
 ## Migration Strategy
 
-### Phase 1 — 修复 bug（不改结构）
+### Phase 1 — 修复 bug（不改结构）✅ 已完成 2026-05-31
 
 - FaceRecognizer 加锁（fix #1）
 - CameraWorker target_track_name 锁一致化（fix #2）
 - 删除死代码（fix #7）
 - 加固 InsightFace 内存清理
+- **附加**：Python 3.10 → 3.12，ONNX 1.15.0 → 1.23.0，删除 `magic.py` monkey-patch
 - 可直接合并到 moss-upgrade
 
 ### Phase 2 — 重构结构（保持外部接口兼容）

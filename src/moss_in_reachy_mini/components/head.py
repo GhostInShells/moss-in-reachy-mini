@@ -8,7 +8,7 @@ from ghoshell_moss import PyChannel, Message, Text
 from reachy_mini import ReachyMini
 from reachy_mini.utils import create_head_pose
 
-from moss_in_reachy_mini.camera.camera_worker import CameraWorker
+from framework.vision.perceiver import FacePerceiver
 from moss_in_reachy_mini.moves.head_move import HeadMove, BreathingMove
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
 
@@ -21,33 +21,33 @@ class IdleMode(enum.Enum):
 
 class Head:
     def __init__(
-            self,
-            mini: ReachyMini,
-            head_tracker: HeadTracker,
-            camera_worker: CameraWorker,
-            logger: LoggerItf=None,
+        self,
+        mini: ReachyMini,
+        head_tracker: HeadTracker,
+        perceiver: FacePerceiver,
+        logger: LoggerItf = None,
     ):
         self.mini = mini
         self.logger = logger or logging.getLogger("Head")
 
-        self._camera_worker = camera_worker
+        self._perceiver = perceiver
         self._head_tracker = head_tracker
 
         self._idle_mode: str = IdleMode.hold.value
-        self._last_idle_mode: str = IdleMode.hold.value  # 记录上一个空闲模式，方便恢复
+        self._last_idle_mode: str = IdleMode.hold.value
 
         self._current_body_yaw = 0.0
 
     async def move(
-            self,
-            x: float = 0,
-            y: float = 0,
-            z: float = 0,
-            roll: float = 0,
-            pitch: float = 0,
-            yaw: float = 0,
-            body_yaw: float = 0,
-            duration: float = 0.5,
+        self,
+        x: float = 0,
+        y: float = 0,
+        z: float = 0,
+        roll: float = 0,
+        pitch: float = 0,
+        yaw: float = 0,
+        body_yaw: float = 0,
+        duration: float = 0.5,
     ):
         """Move to a pose in 6D space (position and orientation).
 
@@ -101,7 +101,7 @@ class Head:
         """
         if name == "unknown":
             raise ValueError("unknown表示当前用户未识别，不能作为追踪目标")
-        known_faces = self._camera_worker.face_recognizer.known_faces
+        known_faces = self._perceiver.recognizer.get_names()
         if name not in known_faces:
             raise ValueError(f"'{name}'不在已知人脸库中，请先进行人脸录入后再开启跟随。")
         self.switch_idle_mode(IdleMode.head_tracking.value)
@@ -128,24 +128,24 @@ class Head:
     async def context_messages(self):
         msg = Message.new(name="__reachy_mini_head__")
 
-        # 始终从 camera_worker 获取最新帧，确保 LLM 知道当前画面中的人
-        frame = self._camera_worker.get_latest_frame()
-        recognized_names = [
-            pos.name for pos in frame.face_positons
-            if pos.is_recognized and pos.name
-        ]
-        if recognized_names:
-            msg.with_content(
-                Text(text=f"当前视觉中识别到的已注册用户: {', '.join(recognized_names)}")
-            )
+        perception = self._perceiver.get_latest()
+        if perception is not None:
+            recognized_names = [
+                pos.name for pos in perception.positions
+                if pos.is_recognized and pos.name
+            ]
+            if recognized_names:
+                msg.with_content(
+                    Text(text=f"当前视觉中识别到的已注册用户: {', '.join(recognized_names)}")
+                )
 
         if self._idle_mode == IdleMode.head_tracking.value:
             msg.with_content(
                 Text(text="You are keep tracking user face"),
             )
-            if frame.track_name:
+            if self._head_tracker.track_name:
                 msg.with_content(
-                    Text(text=f"Current tracking {frame.track_name}")
+                    Text(text=f"Current tracking {self._head_tracker.track_name}")
                 )
 
         if msg.is_empty():
@@ -156,12 +156,10 @@ class Head:
         self.logger.info("Head on-idle entering")
         try:
             if self._idle_mode == IdleMode.hold.value:
-                await asyncio.Future()  # 挂起一个空事件，等待被cancel
+                await asyncio.Future()
             if self._idle_mode == IdleMode.head_tracking.value:
                 await self._head_tracker.run()
             if self._idle_mode == IdleMode.breathing.value:
                 await self._breathing()
         except asyncio.CancelledError:
             self.logger.info("Head on_idle task cancelled successfully")
-
-
