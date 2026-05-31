@@ -7,7 +7,7 @@ updated: 2026-05-31
 depends: [moss-upgrade]
 milestone:
 description: >-
-  重构视觉模块的线程模型、类拓扑和项目结构，修复已知的线程安全和内存泄漏问题。
+  重构视觉模块的线程模型、类拓扑和项目结构；基于 MOSS 原生架构重新设计人脸录入流程，使其成为可独立复用的 App。
 ---
 
 # Vision Optimization
@@ -336,6 +336,164 @@ VideoRecorder 当前有独特的架构问题，Phase 2 中只做最小迁移（�
 - **音画同步**：MicHub 和帧数据依赖 monotonic 时间戳对齐，但相机帧和音频使用独立时钟源，是否有漂移风险
 
 这些不影响 Phase 1/2 的实施，但 Phase 3 开始前需要完成评估。
+
+## Face Enrollment: MOSS-Native Redesign
+
+### Current State
+
+人脸录入目前有两条路径，都不是正确的 MOSS 原生做法：
+
+**路径 A — EnrollingState（`state/enrolling.py`）**
+- 把整个录入流程（采集→训练→验证）塞进 `on_startup()` 的后台 `asyncio.Task`
+- `on_idle()` 只是 `await asyncio.Future()` 永久阻塞
+- TTS 文本硬编码，LLM 完全无感知
+- **本质问题**：把 ChannelState 当脚本执行器用，绕过了状态机制的核心价值
+
+**路径 B — Vision.enroll()（`components/vision.py:74`）**
+- 单帧录入，无多角度、无验证
+- 作为 LLM 命令挂在 vision 子 channel 上
+- **本质问题**：只是一个原子操作，无法承载多步交互流程
+
+### Why Current Approach Is Wrong
+
+ChannelState 的核心语义是**切换可用命令集**，不是**编排多步流程**。它的生命周期是：
+
+```
+on_startup → on_running → on_idle(循环) → on_close
+```
+
+EnrollingState 把整个流程塞进 `on_startup()`，等于把状态当一次性脚本跑。LLM 在此期间看不到任何进度，也无法干预。
+
+更根本的问题是：**人脸录入不是一个"模式切换"**。它不是 waken/boring/asleep 这种"机器人处于什么状态"的概念，而是一个**有结构的、多步的、需要和人持续交互的长程任务**。
+
+### MOSS-Native Design
+
+基于 MOSS 的核心抽象，人脸录入应该这样分层：
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│                       Ghost（任务大脑）                        │
+│                                                              │
+│  职责：管"我是谁、我要做什么、做到哪了"                        │
+│  - memories() 持久化录入进度（等待人脸/已采集N张/训练完成）     │
+│  - 跨轮次生命周期，不随一次 articulate 结束而消失               │
+│  - 超时主动提醒用户（反身性），而非被动等待                     │
+│  - 引导策略写在 prompt 里，不硬编码在代码里                     │
+└──────────────────────────┬───────────────────────────────────┘
+                           │
+┌──────────────────────────▼───────────────────────────────────┐
+│                    Mindflow（调度中枢）                         │
+│                                                              │
+│  职责：管"现在该听还是该说、谁的信号更重要"                      │
+│                                                              │
+│  感知循环(Nucleus)  →  思考循环(Ghost)  →  执行循环(Channel)    │
+│       ↓                      ↓                    ↓          │
+│    摄像头帧              "左转一点"           语音/画面引导      │
+│    人脸检测结果          "这张可以"           保存图片          │
+│    用户语音应答          "重新来"             更新进度          │
+│                                                              │
+│  Impulse 优先级 + Attention 抢占：                             │
+│  - 用户说"等一下" → 高优先级 Impulse → 中断采集 → 等待状态      │
+│  - 人脸质量合格 → 自动采集 → 触发下一阶段引导                   │
+└──────────────────────────┬───────────────────────────────────┘
+                           │
+┌──────────────────────────▼───────────────────────────────────┐
+│                   Channel 树（能力反射）                        │
+│                                                              │
+│  职责：管"我能操作什么"，只暴露原子能力，不包含编排逻辑           │
+│                                                              │
+│  face_enrollment (StatefulChannel)                            │
+│  ├── camera (Channel)                                        │
+│  │   ├── start_preview() / stop_preview()                    │
+│  │   └── capture_frame()                                     │
+│  ├── face_detector (Channel)                                 │
+│  │   ├── detect()                                            │
+│  │   └── quality_check()                                     │
+│  ├── face_store (Channel)                                    │
+│  │   ├── save_face()                                         │
+│  │   ├── train()                                             │
+│  │   ├── verify()                                            │
+│  │   └── list_faces()                                        │
+│  └── user_guide (Channel)                                    │
+│      ├── show_instruction(text)                              │
+│      └── play_voice(text)                                    │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### Decoupling: Face Enrollment as Independent App
+
+人脸录入不应耦合在当前项目中。它应该是一个独立的 MOSS App，可以在其他项目中复用：
+
+```
+workspace/apps/sensing/face_enrollment/
+├── APP.md                   # App 元信息声明
+├── pyproject.toml           # 独立依赖（insightface, opencv 等）
+├── main.py                  # App 入口，实现 Cell 接口
+├── channels/
+│   ├── camera_channel.py    # 摄像头控制
+│   ├── detector_channel.py  # 人脸检测
+│   ├── store_channel.py     # 人脸存储+训练+验证
+│   └── guide_channel.py     # 用户引导（语音/画面）
+├── ghost/
+│   ├── enrollment_ghost.py  # Ghost 实现，管理录入生命周期
+│   └── prompts/
+│       └── guide.zh.md      # 引导行为 prompt（可替换风格）
+└── mindflow/
+    └── enrollment_mindflow.py  # Mindflow 配置，定义感知/思考/执行循环
+```
+
+**解耦的关键设计点**：
+
+1. **App 通过 Matrix 注册为 Cell**，独立进程运行，通过 zenoh 总线与主 Ghost 通讯。崩溃不影响主流程
+2. **Channel 只暴露原子能力**：`capture_frame()`、`detect()`、`save_face()`、`train()`、`verify()`。不包含任何"录入流程"的逻辑
+3. **Ghost 持有任务状态**：录入进度、重试次数、超时策略都在 Ghost 的 `memories()` 里，可序列化，进程重启可恢复
+4. **引导策略是 prompt 不是代码**：不同项目可以替换 `guide.zh.md` 来改变交互风格（耐心的/简洁的/幽默的）
+5. **不依赖 ReachyMini 硬件**：摄像头抽象为 `capture_frame() → image` 接口，人脸检测抽象为 `detect(image) → faces` 接口。具体硬件实现在 App bootstrap 时注入
+
+### Interaction Flow
+
+```
+用户: "帮我录入人脸"
+  ↓
+Ghost 通过 AppStore 打开 face_enrollment App
+  ↓
+Ghost 通过 Channel 启动摄像头预览
+  ↓
+┌─────────────────────────────────────────────┐
+│  Mindflow 循环                               │
+│                                             │
+│  感知: 摄像头帧 → face_detector.detect()    │
+│  思考: "检测到人脸, 但角度偏左"              │
+│  执行: user_guide.play_voice("请向右转一点") │
+│                                             │
+│  感知: 用户语音 "好了吗"                      │
+│  思考: "用户不耐烦, 当前质量已可用, 先采集"   │
+│  执行: face_store.save_face() + "好了!"      │
+│                                             │
+│  ... 重复直到采集满足要求 ...                  │
+└─────────────────────────────────────────────┘
+  ↓
+Ghost 训练 + 验证，更新 memories()，关闭 App
+```
+
+### What Happens to Existing Code
+
+| 现有代码 | 去向 |
+|---------|------|
+| `EnrollingState` | **删除**。ChannelState 不适合做长程任务编排 |
+| `Vision.enroll()` | **删除**。替换为 face_enrollment App 的 Channel 命令 |
+| `Vision.unenroll()` / `Vision.rename()` | **保留**。这些是简单的 CRUD 操作，适合作为 Channel 命令 |
+| `train_face.py` | 迁移到 face_enrollment App 的 `store_channel.train()` |
+| `MossInReachyMini.start_enrolling()` | **删除**。替换为 Ghost 打开 face_enrollment App |
+| `FaceRecognizer.add_known_face()` 等 | **保留**。作为底层能力被 face_enrollment App 调用 |
+
+### Design Principles for Face Enrollment
+
+1. **任务状态不下沉到 Channel**。Channel 只暴露原子能力。录入进度、重试次数、用户偏好——这些属于 Ghost 的记忆层
+2. **引导策略写成 prompt 而非代码**。不同用户需要不同的引导风格，通过 Ghost 的 prompt 控制，而不是硬编码 if-else
+3. **感知超时要优雅降级**。Mindflow 的 Impulse 应有超时机制，超时后 Ghost 主动降低优先级，进入"等待用户回来"的静默状态
+4. **App 独立性**：人脸录入 App 可以独立迭代、独立测试。不依赖 ReachyMini 的具体硬件实现
+5. **双工交互**：不是"用户发消息 → AI 回复"，而是全双工——AI 主动说话，用户用语音和动作自然回应
 
 ## Rejected Alternatives
 
