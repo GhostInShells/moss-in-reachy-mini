@@ -1,13 +1,14 @@
 ---
-title: Vision Optimization
-status: in-progress
-priority: P1
 created: 2026-05-30
-updated: 2026-06-01
-depends: [moss-upgrade]
-milestone:
-description: >-
-  重构视觉模块的线程模型、类拓扑和项目结构；基于 MOSS 原生架构重新设计人脸录入流程，使其成为可独立复用的 App。
+depends:
+- moss-upgrade
+description: 重构视觉模块的线程模型、类拓扑和项目结构；基于 MOSS 原生架构重新设计人脸录入流程，使其成为可独立复用的 App。
+milestone: null
+priority: P1
+status: completed
+status_note: Phase 1-3 全部完成。人脸录入独立为 face-enrollment-app feature。
+title: Vision Optimization
+updated: '2026-06-01'
 ---
 
 # Vision Optimization
@@ -488,11 +489,19 @@ FacePerceiver 在 `__init__` 时调用此函数创建配置，传入 InsightFace
 - 不在每帧重建 filter（旧版做法），保留持久化 filter 的跨帧速度预测优势
 - `.moss_ws/runtime/vision/` 添加 `.gitignore`，运行时人脸图片不入版本控制
 
-### Phase 3 — 优化
+### Phase 3 — 优化 ✅ 已完成 2026-06-01
 
-- 评估帧 buffer 池化
-- Python 3.12 + 新版 ONNX 验证
-- VideoRecorder 路径统一和优化（待深入评估）
+- **帧 buffer 池化** ✅ 已评估，不做
+- **Python 3.12 + 新版 ONNX 验证** ✅ 已验证
+- **VideoRecorder 路径统一和优化** ✅ 已完成
+
+**帧 buffer 池化决策**：Phase 2 已将旧架构"每帧 3-4 份拷贝"降到 2 份（frame.copy 给 InsightFace + cv2.cvtColor 出 Perception.image），拷贝开销不是瓶颈（InsightFace ONNX 推理 ~100ms vs 分配 ~0.1ms）。Perception.image 跨线程共享（get_latest 返回引用），池化会破坏不可变快照语义，需要多缓冲轮转 + 引用计数，复杂度远超收益。不做。
+
+**VideoRecorder 优化（2026-06-01）**：
+- 双帧源路径：annotated 模式随 Phase 2 drawer 删除已移除，统一为 raw。清理 `settings.py` 中无人读取的 `video_record_frame_source` 字段。
+- BGR→RGB 拷贝：`_get_latest_video_frame()` 消除 `raw[:, :, ::-1].copy()`，ffmpeg 原生支持 bgr24 像素格式，零拷贝直传 SDK 原始帧。25fps 省 150MB/s 分配。
+- 线程开销：Worker 线程常驻 + ffmpeg 子进程按需启停，开销可忽略，不需要改。
+- 音画同步：视频帧和音频均使用 `time.monotonic()` 共用时钟源，无漂移风险。
 
 ## Old → New Mapping
 

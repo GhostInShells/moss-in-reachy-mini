@@ -268,11 +268,8 @@ class VideoRecorderWorker:
                 return False
 
     def _get_latest_video_frame(self) -> Optional[np.ndarray]:
-        """Return frame in RGB format from FrameSource."""
-        raw = self._frame_source.get_frame()
-        if raw is None:
-            return None
-        return raw[:, :, ::-1].copy()  # BGR → RGB
+        """Return frame in BGR format from FrameSource (zero-copy)."""
+        return self._frame_source.get_frame()
 
     # ---- Internals ----
 
@@ -326,7 +323,7 @@ class VideoRecorderWorker:
             "-f",
             "rawvideo",
             "-pix_fmt",
-            "rgb24",
+            "bgr24",
             "-s",
             f"{width}x{height}",
             "-r",
