@@ -28,7 +28,6 @@ class FacePerceiver:
         det_thresh: float = 0.5,
         det_size: Tuple[int, int] = (480, 480),
         fps: float = 8.0,
-        onnx_session_options=None,
     ):
         self._source = source
         self.recognizer = recognizer
@@ -57,6 +56,7 @@ class FacePerceiver:
         self._stop_event.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        self._source.close()
         logger.debug("FacePerceiver stopped")
 
     def get_latest(self) -> Perception | None:

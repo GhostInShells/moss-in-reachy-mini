@@ -3,7 +3,7 @@ title: Vision Optimization
 status: in-progress
 priority: P1
 created: 2026-05-30
-updated: 2026-05-31
+updated: 2026-06-01
 depends: [moss-upgrade]
 milestone:
 description: >-
@@ -469,6 +469,24 @@ FacePerceiver 在 `__init__` 时调用此函数创建配置，传入 InsightFace
 - `main.py` 组装：创建 ReachyFrameSource → FacePerceiver(source) → HeadTracker(perceiver) → ...
 - **实施偏差**：通用部分（FrameSource 协议、FacePerceiver、FaceRecognizer 等）提取到 `src/framework/vision/` 而非 `camera/`，便于跨项目复用。`camera/` 只保留 ReachyFrameSource 适配器和重导出 `__init__.py`。
 - VideoRecorder `annotated` 帧源模式随 drawer 删除一并移除，统一为 raw 模式。
+
+**Phase 2 代码审查 (2026-06-01)**：
+- 架构方向确认正确：消费者模式、FrameSource 解耦、FacePerceiver 合并检测识别、HeadTracker 独立追踪均落在架构上。
+- 线程安全无问题，内存管理合理，消费者接入正确。
+
+审查后发现并修复 4 个小问题：
+- `FacePerceiver.__init__` 移除未使用的 `onnx_session_options` 参数（ONNX 1.23 默认配置已足够）
+- `FacePerceiver.stop()` 增加 `self._source.close()` 调用，补全 FrameSource 协议契约
+- `FaceRecognizer.remove()` 的 `save` 默认值从 `False` 改为 `True`，与 `add()` / `rename()` 一致
+- `recorder_worker.py` 两处残留注释 `FrameHub` → `FrameSource`
+
+**追踪行为修复 (2026-06-01)**：
+
+持久化 `SmoothFilter` 首次 `update()` 时 `self.pos` 为 `None`，直接复制 target 返回，导致首帧跳变且后续平滑输出锚定在 target 而非物理头部姿态。修复方案：
+- `SmoothFilter` 新增 `reset(pos, rot)` 方法，用物理头部姿态初始化内部状态并清零速度
+- `HeadTracker._seed_smooth_filter()` 在追踪启动（首帧）或从插值恢复时调用，锚定 filter 到现实
+- 不在每帧重建 filter（旧版做法），保留持久化 filter 的跨帧速度预测优势
+- `.moss_ws/runtime/vision/` 添加 `.gitignore`，运行时人脸图片不入版本控制
 
 ### Phase 3 — 优化
 

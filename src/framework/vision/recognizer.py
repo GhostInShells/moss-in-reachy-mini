@@ -75,7 +75,7 @@ class FaceRecognizer:
         if save:
             self.save()
 
-    def remove(self, name: str, save: bool = False) -> bool:
+    def remove(self, name: str, save: bool = True) -> bool:
         with self._lock:
             if name in self.known_faces:
                 del self.known_faces[name]

@@ -13,7 +13,6 @@ from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
-from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayer
 from framework.vision.perceiver import FacePerceiver
 from framework.vision.recognizer import FaceRecognizer
 from moss_in_reachy_mini.camera.frame_source import ReachyFrameSource

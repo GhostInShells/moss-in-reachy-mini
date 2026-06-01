@@ -52,7 +52,7 @@ class _StartRequest:
 class VideoRecorderWorker:
     """Background A/V recorder.
 
-    - Video: from FrameHub (single camera capture source)
+    - Video: from FrameSource (single camera capture source)
     - Audio output: tapped from ReachyMiniStreamPlayer (push_output_audio)
     - Audio input: recorded from system microphone via PyAudio (optional)
     - Mux/encode: ffmpeg subprocess
@@ -302,7 +302,7 @@ class VideoRecorderWorker:
 
         # Wait for first frame to know width/height.
         # IMPORTANT: do NOT call `mini.media.get_frame()` here, as the camera capture
-        # loop should be centralized in FrameHub to avoid concurrent camera access.
+        # should go through FrameSource to avoid concurrent camera access.
         start_at = time.time()
         frame = None
         while frame is None and time.time() - start_at < 5.0:
