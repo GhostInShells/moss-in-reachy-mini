@@ -1,15 +1,13 @@
 ---
-title: Dual Ghost Live Show
-status: draft
-priority: P1
 created: 2026-05-27
-updated: 2026-05-30
-depends: [moss-upgrade]
-milestone:
-description: >-
-  双 Reachy 机器人恋爱直播秀。两台电脑各运行独立 MOSS 实例 + 一台 Reachy Mini，
-  双 Ghost 通过通用 chatroom app（Zenoh P2P 广播）对等通信。Ghost A 接直播间弹幕军师团，
-  Ghost B 本地独立判定好感度。
+depends:
+- moss-upgrade
+description: 双 Reachy 机器人恋爱直播秀。两台电脑各运行独立 MOSS 实例 + 一台 Reachy Mini， 双 Ghost 通过通用 chatroom
+  app（Zenoh P2P 广播）对等通信。Ghost A 接直播间弹幕军师团， Ghost B 本地独立判定好感度。
+updated: '2026-06-01'
+priority: P1
+status: in-progress
+title: Dual Ghost Live Show
 ---
 
 # Dual Ghost Live Show
@@ -123,17 +121,53 @@ B 的 LLM prompt 中嵌入好感度判定规则：
 
 ## Implementation Notes
 
-- **Chatroom App**（`moss apps create chatroom/chatroom`）：
-  - `main.py` 结构参考 `live/douyin/main.py`：获取 Matrix → 创建 channel → 注册 commands 和 context_messages → `matrix.provide_channel(channel)`
-  - `send(text: str)` channel command：Ghost 调用后，app 将消息通过 Zenoh pub 广播到 `chatroom/{room_id}/messages`
-  - 启动一个 asyncio 后台任务，持续从 Zenoh sub 拉取远端消息，每条通过 `matrix.session.add_input_signal()` 注入 Ghost；signal 文本中携带 `[sender: ghost_x]` 前缀
-  - room_id 通过 YamlConfigStore 读取（创建 `ChatroomConfig` 配置模型），两边配置相同的 room_id 即可互通
-  - context_messages 返回当前 room_id、在线状态、最近 N 条消息摘要
-- Ghost A 的 Soul：参考 `ghosts/lynn.py` 格式，人设关键词：恋爱小白、直男、赛博显眼包、依赖弹幕军师团
-- Ghost B 的 Soul：高冷、逻辑派、对土味情话免疫、独立判定
-- TTS 与动作同步：需支持回调或在 LLM 输出中标注时序
-- 直播流程脚本作为 Ghost A 的 system prompt 规则注入，不硬编码
+- **Chatroom App** (`apps/chatroom/chatroom/main.py`) — 已实现：
+  - `ChatroomConfig(ConfigType)` 通过 YamlConfigStore 读取 `room_id`、`ghost_name`、`max_history`
+  - `send(text: str)` 命令：调用后 Zenoh pub 到 `chatroom/{room_id}/messages`，同时写入本地 history deque
+  - startup 时 `z_session.declare_subscriber(topic, on_remote_message)` 订阅远端消息；收到后过滤自己的 sender，通过 `matrix.session.add_input_signal()` 注入 Ghost
+  - context_messages 返回 room_id、sender、最近 N 条消息
+  - **注意**：Zenoh session 通过 `matrix.container.force_fetch(zenoh.Session)` 复用，不另开 session
+  - **跨机配置**：两端 `chatroom_config.yml` 配置相同的 `room_id` 即可互通；Zenoh 配置需改为 LAN 地址（非 127.0.0.1）
+- **Ghost A** (`src/MOSS/ghosts/ghost_a.py`) — 已实现：
+  - 基于 `LynnMeta`（接入 ConversationStore 持久化对话历史）
+  - Soul 文件：`souls/ghost_a.md`（小追：恋爱小白、直男、赛博显眼包、依赖弹幕军师团）
+- **Ghost B** (`src/MOSS/ghosts/ghost_b.py`) — 已实现：
+  - 基于 `LynnMeta`
+  - Soul 文件：`souls/ghost_b.md`（小评：高冷逻辑派、独立好感度判定、对土味情话免疫）
+  - 好感度规则完整写入 soul，初始值 50%，分五段影响回应风格
+- **Mode ghost_a** (`modes/ghost_a/`) — 已创建：
+  - bringup: `body/reachy_mini`, `live/douyin`, `chatroom/chatroom`
+  - 允许 app: `live/douyin`, `chatroom/*`, `body/*`
+- **Mode ghost_b** (`modes/ghost_b/`) — 已创建：
+  - bringup: `chatroom/chatroom`（无硬件时去掉 body/reachy_mini，有硬件时加回）
+  - 允许 app: `chatroom/*`, `body/*`
+- **单机验证（2026-06-01）** — 已通过：
+  - Ghost B 成功调用 `apps.chatroom_chatroom.send()`，COMMAND-RESULT 返回 `已发送: 小追，我在听。开始吧。`
+  - chatroom app 订阅 `chatroom/love_show/messages` 正常，Zenoh pub/sub 链路完整
+  - **启动命令**：`MOSS_MODE_NAME=ghost_b uv run moss-run-ghost ghost_b --mode ghost_b`（需要 MOSS_MODE_NAME 提前设置，否则 cell_address 计算为 `host/default` 而非 `host/ghost_b`，导致 channel_proxy 失败）
+  - Ghost B soul 人设验证：高冷语气符合设定，好感度逻辑待上线后观察
+  - 已知小问题：Ghost B 偶发使用 `<voice>` 包裹语法，导致第一次 INTERPRET_ERROR 后自动重试成功；可在 soul 里加约束消除
+- TTS 与动作同步：待实现，需在 LLM 输出中标注时序或通过回调控制
+- 直播流程脚本：待注入为 Ghost A 的 system prompt（mode 级配置，不硬编码到 soul）
 - 后续迭代：军师团投票制、第三台机器人联动、小黄车带货
+
+## Next Steps
+
+### 下次有硬件时必验
+
+1. **Zenoh 跨机配置**：修改两台电脑的 `.moss_ws/configs/zenoh_config_main.json5`，把 `connect.endpoints` 从注释状态改为对端局域网 IP，例如：
+   ```json5
+   connect: { endpoints: ["tcp/192.168.x.x:20772"] }
+   ```
+2. **双机启动**：
+   - 电脑 A：`MOSS_MODE_NAME=ghost_a uv run moss-run-ghost ghost_a --mode ghost_a`
+   - 电脑 B：`MOSS_MODE_NAME=ghost_b uv run moss-run-ghost ghost_b --mode ghost_b`
+3. **验证跨机 input_signal**：Ghost A 通过 chatroom 发消息后，Ghost B 的 TUI 应自动出现 `[chatroom]` 开头的 input signal（不需要手动输入）；反向同理
+4. **验证 Reachy Mini 动作联动**：Ghost B 收到消息后能否联动躯体动作（头部转动、天线等）
+
+### 待修小问题
+
+- Ghost B 偶发 `<voice emotion="..."><say>` 包裹语法触发 INTERPRET_ERROR，下次在 `souls/ghost_b.md` 里加一句约束：「输出时不要使用 `<voice>` 标签包裹 `<say>`，直接使用 `<say voice="...">` 格式」
 
 ## Rejected Alternatives
 
