@@ -73,7 +73,11 @@ class HeadTracker:
             if position:
                 # ---- 追踪中：人脸在画面中 ----
                 self._last_face_seen_at = time.monotonic()
+                was_interpolating = self._interpolation_start_pose is not None
                 self._interpolation_start_pose = None
+
+                if was_interpolating or self._smooth_filter.pos is None:
+                    self._seed_smooth_filter()
 
                 offsets = self._compute_look_at_offsets(position, perception.image.shape)
                 self._apply_offsets(offsets)
@@ -133,6 +137,12 @@ class HeadTracker:
             rotation[0], rotation[1], rotation[2],
         ]
 
+    def _seed_smooth_filter(self):
+        current_pose = self._mini.get_current_head_pose()
+        current_pos = current_pose[:3, 3]
+        current_rot = R.from_matrix(current_pose[:3, :3]).as_euler("xyz", degrees=False)
+        self._smooth_filter.reset(current_pos, current_rot)
+
     def _apply_offsets(self, offsets: list[float]):
         """应用偏移量到电机控制。"""
         target_pos = np.array(offsets[:3], dtype=float)
@@ -167,6 +177,12 @@ class SmoothFilter:
         self.dt = dt
         self.pos = None
         self.rot = None
+        self.pos_vel = np.zeros(3)
+        self.rot_vel = np.zeros(3)
+
+    def reset(self, pos, rot):
+        self.pos = np.array(pos, dtype=float).copy()
+        self.rot = np.array(rot, dtype=float).copy()
         self.pos_vel = np.zeros(3)
         self.rot_vel = np.zeros(3)
 
