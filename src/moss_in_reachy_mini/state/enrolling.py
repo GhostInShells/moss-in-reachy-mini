@@ -49,6 +49,8 @@ class EnrollingState(BaseReachyState):
         self._verify_attempts = 3
         self._registration_task: Optional[asyncio.Task] = None
         self._cancelled = False
+        self._tts = None
+        self._player = None
 
     async def on_startup(self):
         self._cancelled = False
@@ -57,6 +59,20 @@ class EnrollingState(BaseReachyState):
             await self._stop_tracking()
         if self._head_reset:
             await self._head_reset(idle_mode="hold")
+
+        # Body app 是独立进程，没有 shell 的 _speech_context_manager 来启动 TTS。
+        # TTSServiceProvider 是非单例，每次 get_contract 创建新实例且 _started=False，
+        # 所以必须在 enrolling 内部自己管理 TTS 和 player 的生命周期。
+        from ghoshell_moss.contracts.speech import TTS, StreamAudioPlayer
+        from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
+
+        self._tts = CommandUtil.get_contract(TTS)
+        self._player = CommandUtil.get_contract(StreamAudioPlayer)
+        if self._tts:
+            await self._tts.start()
+        if self._player:
+            await self._player.start()
+
         self._registration_task = asyncio.create_task(self._start_registration_process())
 
     async def on_close(self):
@@ -69,6 +85,13 @@ class EnrollingState(BaseReachyState):
                 pass
         self._registration_task = None
         self.target_name = None
+
+        if self._tts:
+            await self._tts.close()
+            self._tts = None
+        if self._player:
+            await self._player.close()
+            self._player = None
 
     async def on_idle(self):
         try:
@@ -210,26 +233,22 @@ class EnrollingState(BaseReachyState):
         if self._cancelled:
             return
         try:
-            from ghoshell_moss.contracts.speech import AudioFormat, TTS, StreamAudioPlayer
-            from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
+            from ghoshell_moss.contracts.speech import AudioFormat
 
-            tts = CommandUtil.get_contract(TTS)
-            player = CommandUtil.get_contract(StreamAudioPlayer)
-
-            batch = tts.new_batch()
+            batch = self._tts.new_batch()
             batch.feed(text)
             batch.commit()
             await batch.start()
 
             async for item in batch.items():
-                player.add(
+                self._player.add(
                     item["audio"],
                     audio_type=AudioFormat(item["audio_format"]),
                     rate=item["sample_rate"],
                     channels=item["channels"],
                 )
 
-            await player.wait_play_done()
+            await self._player.wait_play_done()
             await batch.close()
         except Exception:
             self.logger.exception("Enrolling TTS failed")
