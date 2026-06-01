@@ -139,9 +139,9 @@ class ReachyMiniAudioFilePlayer:
         self,
         mini: ReachyMini,
         *,
+        mixer: AudioMixer,
         chunk_ms: int = 40,
         safety_delay_s: float = 0.2,
-        mixer: AudioMixer | None = None,
     ) -> None:
         self._mini = mini
         self._mixer = mixer
@@ -169,66 +169,34 @@ class ReachyMiniAudioFilePlayer:
         # normally (state transitions to "idle").  Signature: callback(source: str).
         self._on_finish: Callable[[str], None] | None = None
 
-    def _ensure_output_open(self) -> None:
-        if self._mixer is not None:
-            return
-        self._mini.media.start_playing()
-
     def status(self) -> AudioPlaybackStatus:
         with self._lock:
             return AudioPlaybackStatus(**self._status.__dict__)
 
     def pause(self) -> None:
-        # With a mixer, pausing is a mixer concern (disable the `music` source),
-        # and should not depend on the local status machine.
-        if self._mixer is not None:
-            with self._lock:
-                self._status.state = "paused"
-                if self._pause_started_ts is None and self._timing_start_ts is not None:
-                    self._pause_started_ts = time.monotonic()
-            self._pause_gate.clear()
-            # Drop already queued output chunks so pause is audible immediately.
-            self._mixer.clear("music")
-            self._mixer.set_enabled("music", False)
-            return
-
         with self._lock:
-            if self._status.state != "playing":
-                return
             self._status.state = "paused"
             if self._pause_started_ts is None and self._timing_start_ts is not None:
                 self._pause_started_ts = time.monotonic()
         self._pause_gate.clear()
+        self._mixer.clear("music")
+        self._mixer.set_enabled("music", False)
 
     def resume(self) -> None:
-        if self._mixer is not None:
-            with self._lock:
-                # Resume should be idempotent when mixer is used.
-                self._status.state = "playing"
-                if self._pause_started_ts is not None:
-                    self._paused_accum_s += max(0.0, time.monotonic() - self._pause_started_ts)
-                    self._pause_started_ts = None
-            self._pause_gate.set()
-            self._mixer.set_enabled("music", True)
-            return
-
         with self._lock:
-            if self._status.state != "paused":
-                return
             self._status.state = "playing"
             if self._pause_started_ts is not None:
                 self._paused_accum_s += max(0.0, time.monotonic() - self._pause_started_ts)
                 self._pause_started_ts = None
         self._pause_gate.set()
+        self._mixer.set_enabled("music", True)
 
     def stop(self, *, join_timeout_s: float = 1.0) -> None:
         self._stop.set()
         self._pause_gate.set()
 
-        if self._mixer is not None:
-            # Stop means drop queued audio immediately.
-            self._mixer.clear("music")
-            self._mixer.set_enabled("music", False)
+        self._mixer.clear("music")
+        self._mixer.set_enabled("music", False)
 
         th = self._thread
         if th is not None and th.is_alive():
@@ -243,9 +211,7 @@ class ReachyMiniAudioFilePlayer:
         # Stop previous playback first.
         self.stop(join_timeout_s=1.0)
 
-        # Re-enable music on new playback.
-        if self._mixer is not None:
-            self._mixer.set_enabled("music", True)
+        self._mixer.set_enabled("music", True)
 
         with self._lock:
             self._stop.clear()
@@ -284,10 +250,6 @@ class ReachyMiniAudioFilePlayer:
         # Prefer PyAV when available (supports many codecs and URLs).
         # Can be disabled for troubleshooting dylib conflicts (e.g. macOS cv2 vs av).
         disable_pyav = os.getenv("REACHY_MINI_AUDIO_DISABLE_PYAV", "").lower() in {"1", "true", "yes"}
-
-        # Ensure the output stream is open early so we can use the actual
-        # samplerate it runs at.
-        self._ensure_output_open()
 
         sr_out = int(self._mini.media.get_output_audio_samplerate())
         ch_out = int(self._mini.media.get_output_channels())
@@ -501,7 +463,6 @@ class ReachyMiniAudioFilePlayer:
 
                     while src_buffered_frames >= src_chunk_frames and not self._stop.is_set():
                         self._pause_gate.wait()
-                        self._ensure_output_open()
 
                         chunk_src = self._pop_from_buffer(src_buffer, src_chunk_frames)
                         src_buffered_frames -= int(chunk_src.shape[0])
@@ -511,15 +472,12 @@ class ReachyMiniAudioFilePlayer:
                         else:
                             chunk = chunk_src
 
-                        if self._mixer is not None:
-                            self._mixer.push(
-                                "music",
-                                chunk,
-                                rate=sr_out,
-                                channels=ch_out,
-                            )
-                        else:
-                            self._mini.media.push_audio_sample(chunk)
+                        self._mixer.push(
+                            "music",
+                            chunk,
+                            rate=sr_out,
+                            channels=ch_out,
+                        )
                         pushed_any = True
                         pushed_frames_ref[0] += int(chunk.shape[0])
                         self._pace(sr_out=sr_out, pushed_frames=pushed_frames_ref[0])
@@ -588,19 +546,15 @@ class ReachyMiniAudioFilePlayer:
             self._pause_gate.wait()
             if self._stop.is_set():
                 break
-            self._ensure_output_open()
             chunk = data[i : i + frames_per_chunk]
             if chunk.size == 0:
                 break
-            if self._mixer is not None:
-                self._mixer.push(
-                    "music",
-                    chunk,
-                    rate=sr_out,
-                    channels=int(chunk.shape[1]) if chunk.ndim == 2 else 1,
-                )
-            else:
-                self._mini.media.push_audio_sample(chunk)
+            self._mixer.push(
+                "music",
+                chunk,
+                rate=sr_out,
+                channels=int(chunk.shape[1]) if chunk.ndim == 2 else 1,
+            )
             pushed_frames_ref[0] += int(chunk.shape[0])
             i += frames_per_chunk
 

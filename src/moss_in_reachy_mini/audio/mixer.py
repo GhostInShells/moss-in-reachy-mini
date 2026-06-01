@@ -1,5 +1,4 @@
 import logging
-import os
 import threading
 import time
 from collections import deque
@@ -268,9 +267,4 @@ class AudioMixerProvider(Provider[AudioMixer]):
     def factory(self, con: IoCContainer) -> AudioMixer:
         logger = con.force_fetch(LoggerItf)
         mini = con.force_fetch(ReachyMini)
-        max_buffers = 3
-        try:
-            max_buffers = max(1, int(os.getenv("REACHY_MINI_MIXER_MAX_OUTPUT_BUFFERS", "3")))
-        except Exception:
-            pass
-        return AudioMixer(mini, logger=logger, max_output_buffers=max_buffers)
+        return AudioMixer(mini, logger=logger, max_output_buffers=3)

@@ -69,8 +69,7 @@ async def main(matrix: Matrix) -> None:
 
     # -- audio pipeline --
     mixer = AudioMixer(mini, logger=logger)
-    player = ReachyMiniAudioFilePlayer(mini)
-    player._mixer = mixer
+    player = ReachyMiniAudioFilePlayer(mini, mixer=mixer)
 
     # -- sound --
     sound_storage = ws.assets().sub_storage("audio")
