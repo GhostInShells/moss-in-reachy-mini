@@ -3,18 +3,19 @@ import logging
 from pathlib import Path
 from typing import List
 
+from PIL import Image
 from ghoshell_moss import Message, Base64Image, Text, PyChannel
 from ghoshell_moss.contracts import Storage, LoggerItf
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
-from framework.vision.perceiver import FacePerceiver
+from framework.vision.perceiver import Perceiver
 
 
 class Vision:
 
     def __init__(
         self,
-        perceiver: FacePerceiver,
+        perceiver: Perceiver,
         storage: Storage,
         appearance_img: Image.Image,
         logger: LoggerItf = None,

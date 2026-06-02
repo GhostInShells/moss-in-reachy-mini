@@ -2,6 +2,7 @@ import logging
 import os
 import time
 import urllib.request
+import zipfile
 from collections import deque
 from pathlib import Path
 
@@ -22,10 +23,21 @@ def _download_model(cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / "hand_landmarker.task"
     if dest.exists():
-        return dest
+        try:
+            with zipfile.ZipFile(dest, "r"):
+                return dest
+        except zipfile.BadZipFile:
+            logger.warning("Existing model file is corrupted, re-downloading")
+            dest.unlink()
     logger.info("Downloading hand_landmarker model to %s ...", dest)
     urllib.request.urlretrieve(_MODEL_URL, dest)
-    logger.info("Model downloaded to %s", dest)
+    try:
+        with zipfile.ZipFile(dest, "r"):
+            pass
+    except zipfile.BadZipFile:
+        dest.unlink()
+        raise RuntimeError(f"Downloaded model file is not a valid zip. Please check network and retry.")
+    logger.info("Model downloaded to %s (%d bytes)", dest, dest.stat().st_size)
     return dest
 
 
@@ -59,18 +71,36 @@ class WaveDetector:
         self._wrist_history: deque[float] = deque(maxlen=15)
         self._waving_counter: int = 0
         self._cooldown_until: float = 0.0
+        self._detect_count: int = 0  # 临时诊断用
 
     def _ensure_loaded(self) -> None:
         if self._hand_landmarker is not None:
             return
         from mediapipe.tasks.python.vision import HandLandmarker
 
+        print("[WaveDetector] downloading model...")
         model_path = _download_model(self._model_cache_dir)
+        print("[WaveDetector] model ready: %s" % model_path)
         self._hand_landmarker = HandLandmarker.create_from_model_path(str(model_path))
+        print("[WaveDetector] HandLandmarker loaded OK")
         logger.info("HandLandmarker loaded")
+
+    @property
+    def is_ready(self) -> bool:
+        return self._hand_landmarker is not None
+
+    def ensure_loaded_async(self) -> None:
+        """在后台线程中预加载模型，不阻塞调用者。"""
+        if self._hand_landmarker is not None:
+            return
+        import threading
+        t = threading.Thread(target=self._ensure_loaded, daemon=True)
+        t.start()
 
     def detect(self, frame_bgr: np.ndarray) -> bool:
         now = time.monotonic()
+        self._detect_count += 1
+
         if now < self._cooldown_until:
             self._wrist_history.clear()
             self._waving_counter = 0
@@ -90,9 +120,15 @@ class WaveDetector:
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
         result = self._hand_landmarker.detect(mp_image)
 
+        # 每隔 30 次检测打一次状态
+        if self._detect_count % 30 == 0:
+            has_hand = bool(result.hand_landmarks)
+            print("[WaveDetector] detect #%d, hand_found=%s, waving_counter=%d, wrist_history=%d" % (
+                self._detect_count, has_hand, self._waving_counter, len(self._wrist_history)))
+
         if not result.hand_landmarks:
             self._wrist_history.clear()
-            self._waving_counter = 0
+            self._waving_counter = max(0, self._waving_counter - 1)  # 没手时缓慢衰减
             return False
 
         # wrist = landmark 0
@@ -101,6 +137,7 @@ class WaveDetector:
 
         if self._is_waving():
             self._waving_counter += 1
+            print("[WaveDetector] waving! counter=%d/%d" % (self._waving_counter, self._confirm_frames))
         else:
             self._waving_counter = max(0, self._waving_counter - 1)
 

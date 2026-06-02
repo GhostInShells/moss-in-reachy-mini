@@ -3,16 +3,16 @@ from pathlib import Path
 import cv2
 from ghoshell_moss.contracts import LocalWorkspace, Storage
 
-from framework.vision.perceiver import FacePerceiver
+from framework.vision.perceiver import Perceiver
 from framework.vision.recognizer import FaceRecognizer
 
 
-def from_storage(face_perceiver: FacePerceiver, face_recognizer: FaceRecognizer, storage: Storage):
+def from_storage(face_perceiver: Perceiver, face_recognizer: FaceRecognizer, storage: Storage):
     """
     从目录批量训练已知人脸
 
     Args:
-        face_perceiver: FacePerceiver 实例（用于检测+提取 embedding）
+        face_perceiver: Perceiver 实例（用于检测+提取 embedding）
         face_recognizer: FaceRecognizer 实例（用于存储）
         storage: 数据目录，结构为：
             data_dir/
@@ -26,7 +26,7 @@ def from_storage(face_perceiver: FacePerceiver, face_recognizer: FaceRecognizer,
     from_path(face_perceiver, face_recognizer, path)
 
 
-def from_path(face_perceiver: FacePerceiver, face_recognizer: FaceRecognizer, path: str):
+def from_path(face_perceiver: Perceiver, face_recognizer: FaceRecognizer, path: str):
     data_path = Path(path)
     if not data_path.exists():
         print(f"Directory {path} does not exist")
@@ -68,7 +68,7 @@ def main():
         known_faces_storage=ws.configs().sub_storage("face_recognizer")
     )
 
-    # Standalone: create a FacePerceiver for extraction only
+    # Standalone: create a Perceiver for extraction only
     # Use a mock frame source since we only need extract_embedding
     class _DummyFrameSource:
         def get_frame(self):
@@ -76,7 +76,7 @@ def main():
         def close(self):
             pass
 
-    face_perceiver = FacePerceiver(source=_DummyFrameSource(), recognizer=face_recognizer)
+    face_perceiver = Perceiver(source=_DummyFrameSource(), recognizer=face_recognizer)
 
     from_storage(face_perceiver, face_recognizer, ws.runtime().sub_storage("vision").sub_storage("faces"))
 

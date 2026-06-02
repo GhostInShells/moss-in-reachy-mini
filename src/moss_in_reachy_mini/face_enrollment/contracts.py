@@ -1,7 +1,7 @@
 """Face enrollment 依赖契约。
 
 定义 FaceEnrollmentService 所需的最小接口，而非依赖具体类。
-高层模块定义契约，低层模块（FacePerceiver、FaceRecognizer）恰好实现。
+高层模块定义契约，低层模块（Perceiver、FaceRecognizer）恰好实现。
 """
 
 from typing import Optional, Protocol
@@ -13,9 +13,9 @@ from framework.vision.models import Perception
 
 
 class FaceDetector(Protocol):
-    """人脸检测能力——FaceEnrollmentService 所需的 FacePerceiver 子集。
+    """人脸检测能力——FaceEnrollmentService 所需的 Perceiver 子集。
 
-    FacePerceiver 自动满足此协议，无需显式继承。
+    Perceiver 自动满足此协议，无需显式继承。
     """
 
     def get_latest(self) -> Perception | None:

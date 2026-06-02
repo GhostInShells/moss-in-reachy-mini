@@ -13,9 +13,9 @@ from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
-from framework.vision.perceiver import FacePerceiver
+from framework.vision.perceiver import Perceiver
 from framework.vision.recognizer import FaceRecognizer
-from moss_in_reachy_mini.camera.frame_source import ReachyFrameSource
+from framework.vision.frame_source import FrameSource
 from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
@@ -57,20 +57,24 @@ async def main(matrix: Matrix) -> None:
     face_recognizer = FaceRecognizer(
         known_faces_storage=ws.configs().sub_storage("face_recognizer"),
     )
-    frame_source = ReachyFrameSource(mini)
-    face_perceiver = FacePerceiver(source=frame_source, recognizer=face_recognizer)
-    head_tracker = HeadTracker(mini, face_perceiver)
+    frame_source = matrix.container.force_fetch(FrameSource)
+    face_perceiver = Perceiver(source=frame_source, recognizer=face_recognizer, logger=logger)
+    face_perceiver.start()
+    head_tracker = HeadTracker(mini, face_perceiver, logger=logger)
 
     # -- emotions --
     emotions = _load_emotions(ws)
 
     # -- components --
     body = Body(mini, emotions)
-    head = Head(mini, head_tracker, face_perceiver)
+    head = Head(mini, head_tracker, face_perceiver, logger=logger)
     antennas = Antennas(mini)
 
     # -- audio pipeline --
-    mixer = AudioMixer(mini, logger=logger)
+    # AudioMixer is the single choke point for all audio output. Start it
+    # explicitly during app init so the GStreamer playback pipeline is fully
+    # initialised before any TTS or sound-file push arrives.
+    mixer = matrix.container.force_fetch(AudioMixer)
     player = ReachyMiniAudioFilePlayer(mini, mixer=mixer)
 
     # -- sound --
@@ -79,7 +83,7 @@ async def main(matrix: Matrix) -> None:
 
     # -- music --
     music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
-    music = Music(sound, mini, music_cache_dir, emotions=emotions, body=body, logger=logger)
+    music = Music(sound, mini, music_cache_dir, body=body, head=head, antennas=antennas, logger=logger)
 
     # -- states --
     waken = WakenState(mini, head_tracker, face_perceiver, body, head, antennas, music=music, logger=logger)
@@ -127,6 +131,7 @@ async def main(matrix: Matrix) -> None:
     except asyncio.CancelledError:
         pass
     finally:
+        face_perceiver.stop()
         await moss.aclose()
         logger.info("ReachyMini app shutdown complete")
 

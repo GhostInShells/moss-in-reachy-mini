@@ -16,11 +16,10 @@ from framework.vision.presence_detector import PresenceDetector, PresenceEvent
 from framework.vision.recognizer import FaceRecognizer
 from framework.vision.wave_detector import WaveDetector
 
-logger = logging.getLogger(__name__)
 
 
-class FacePerceiver:
-    """感知核心。持有 InsightFace 实例，独立线程做检测+识别，产出 Perception 快照。"""
+class Perceiver:
+    """视觉感知核心。持有 InsightFace + MediaPipe 等模型，独立线程做人脸检测/识别/手势/存在感，产出 Perception 快照。"""
 
     def __init__(
         self,
@@ -31,14 +30,16 @@ class FacePerceiver:
         det_thresh: float = 0.5,
         det_size: Tuple[int, int] = (480, 480),
         fps: float = 8.0,
+        logger = None,
     ):
+        self.logger = logger or logging.getLogger("Perceiver")
         self._source = source
         self.recognizer = recognizer
 
         providers = ['CoreMLExecutionProvider', 'CPUExecutionProvider']
         self._app = FaceAnalysis(name=model_name, providers=providers)
         self._app.prepare(ctx_id=-1, det_thresh=det_thresh, det_size=det_size)
-        logger.info(f"InsightFace model '{model_name}' loaded")
+        self.logger.info(f"InsightFace model '{model_name}' loaded")
 
         self._fps = max(1.0, float(fps))
         self._latest: Perception | None = None
@@ -59,9 +60,10 @@ class FacePerceiver:
         if self._thread is not None:
             return
         self._stop_event.clear()
+        self._wave_detector.ensure_loaded_async()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
-        logger.debug("FacePerceiver started")
+        self.logger.debug("Perceiver started")
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -69,7 +71,7 @@ class FacePerceiver:
             self._thread.join(timeout=2.0)
         self._wave_detector.close()
         self._source.close()
-        logger.debug("FacePerceiver stopped")
+        self.logger.debug("Perceiver stopped")
 
     def get_latest(self) -> Perception | None:
         return self._latest
@@ -96,7 +98,7 @@ class FacePerceiver:
                 return faces[0].normed_embedding.astype(np.float32)
             return None
         except Exception:
-            logger.exception("Error extracting face embedding")
+            self.logger.exception("Error extracting face embedding")
             return None
 
     def crop_face_from_bbox(
@@ -122,15 +124,23 @@ class FacePerceiver:
                 return None
             return face_img
         except Exception:
-            logger.exception("Error cropping face")
+            self.logger.exception("Error cropping face")
             return None
 
     def _loop(self) -> None:
+        self.logger.info("Perceiver loop started, fps=%.1f", self._fps)
+        print("[Perceiver] loop started, fps=%.1f" % self._fps)
         interval = 1.0 / self._fps
+        frame_count = 0
         while not self._stop_event.is_set():
             t_start = time.monotonic()
             try:
                 frame = self._source.get_frame()
+                frame_count += 1
+                if frame_count == 1:
+                    shape_str = str(frame.shape) if frame is not None else "None"
+                    self.logger.info("Perceiver first frame: %s", shape_str)
+                    print("[Perceiver] first frame: %s" % shape_str)
                 if frame is None:
                     time.sleep(0.01)
                     continue
@@ -170,19 +180,34 @@ class FacePerceiver:
 
                 # -- presence detection --
                 recognized = {p.name for p in positions if p.is_recognized and p.name}
+
+                if frame_count % 50 == 0:
+                    self.logger.info("Perceiver frame #%d, faces=%d, recognized=%d, version=%d",
+                                     frame_count, len(positions), len(recognized), self._version)
+                    print("[Perceiver] frame #%d, faces=%d, recognized=%d" % (
+                        frame_count, len(positions), len(recognized)))
                 for evt in self._presence_detector.update(recognized):
+                    self.logger.info("Perceiver event: %s name=%s", evt.type, evt.name)
+                    print("[Perceiver] event: %s name=%s" % (evt.type, evt.name))
                     self.push_event(evt)
 
                 # -- wave detection (every other frame to save CPU) --
-                if self._version % 2 == 0:
-                    if self._wave_detector.detect(frame):
-                        self.push_event(PresenceEvent("user_waving", "", time.monotonic()))
+                if self._version % 2 == 0 and self._wave_detector.is_ready:
+                    try:
+                        print("[Perceiver] calling wave_detector.detect(), version=%d" % self._version)
+                        if self._wave_detector.detect(frame):
+                            self.logger.info("Perceiver event: user_waving")
+                            print("[Perceiver] event: user_waving")
+                            self.push_event(PresenceEvent("user_waving", "", time.monotonic()))
+                    except Exception:
+                        print("[Perceiver] wave_detector.detect() crashed!")
+                        self.logger.exception("WaveDetector crash in loop")
 
             except Exception:
-                logger.exception("FacePerceiver loop error")
+                self.logger.exception("Perceiver loop error")
 
             elapsed = time.monotonic() - t_start
             if elapsed < interval:
                 time.sleep(interval - elapsed)
 
-        logger.debug("FacePerceiver thread exited")
+        self.logger.debug("Perceiver thread exited")

@@ -8,7 +8,7 @@ from ghoshell_moss import PyChannel, Message, Text
 from reachy_mini import ReachyMini
 from reachy_mini.utils import create_head_pose
 
-from framework.vision.perceiver import FacePerceiver
+from framework.vision.perceiver import Perceiver
 from moss_in_reachy_mini.moves.head_move import HeadMove, BreathingMove
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
 
@@ -24,7 +24,7 @@ class Head:
         self,
         mini: ReachyMini,
         head_tracker: HeadTracker,
-        perceiver: FacePerceiver,
+        perceiver: Perceiver,
         logger: LoggerItf = None,
     ):
         self.mini = mini
@@ -154,12 +154,17 @@ class Head:
 
     async def on_idle(self):
         self.logger.info("Head on-idle entering")
-        try:
-            if self._idle_mode == IdleMode.hold.value:
-                await asyncio.Future()
-            if self._idle_mode == IdleMode.head_tracking.value:
-                await self._head_tracker.run()
-            if self._idle_mode == IdleMode.breathing.value:
-                await self._breathing()
-        except asyncio.CancelledError:
-            self.logger.info("Head on_idle task cancelled successfully")
+        while True:
+            try:
+                if self._idle_mode == IdleMode.hold.value:
+                    await asyncio.Future()
+                elif self._idle_mode == IdleMode.head_tracking.value:
+                    await self._head_tracker.run()
+                elif self._idle_mode == IdleMode.breathing.value:
+                    await self._breathing()
+            except asyncio.CancelledError:
+                self.logger.info("Head on_idle task cancelled successfully")
+                raise
+            except Exception:
+                self.logger.exception("Head idle mode '%s' crashed, restarting in 1s", self._idle_mode)
+                await asyncio.sleep(1.0)

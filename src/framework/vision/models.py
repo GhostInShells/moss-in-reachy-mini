@@ -46,7 +46,7 @@ class KnownFace:
 
 @dataclass
 class Perception:
-    """感知快照。FacePerceiver 每轮推理产出一个不可变快照。"""
+    """感知快照。Perceiver 每轮推理产出一个不可变快照。"""
     image: NDArray[np.uint8]       # RGB 格式
     positions: List[Position]
     timestamp: float
