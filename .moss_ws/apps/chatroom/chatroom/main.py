@@ -16,7 +16,7 @@ from pydantic import Field
 class ChatroomConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
-        return "chatroom_config"
+        return "chatroom"
 
     room_id: str = Field(default="love_show", description="Zenoh 聊天室房间 ID，两端必须相同")
     ghost_name: str = Field(default="", description="本端 Ghost 名称，用于消息中的 sender 标识；空则取 matrix.this.address")
@@ -24,7 +24,7 @@ class ChatroomConfig(ConfigType):
 
 
 async def main(matrix: Matrix) -> None:
-    store = YamlConfigStore(LocalStorage(Path(__file__).parent))
+    store = YamlConfigStore(LocalStorage(Path(__file__).parent / "config"))
     config = store.get_or_create(ChatroomConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 

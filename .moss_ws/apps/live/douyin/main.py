@@ -19,7 +19,7 @@ from framework.apps.live.douyin_live import (
 
 async def main(matrix: Matrix) -> None:
     # 1. Load config
-    store = YamlConfigStore(LocalStorage(Path(__file__).parent))
+    store = YamlConfigStore(LocalStorage(Path(__file__).parent / "config"))
     config = store.get_or_create(DouyinLiveConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 

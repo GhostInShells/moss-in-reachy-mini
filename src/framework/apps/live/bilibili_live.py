@@ -39,7 +39,7 @@ def _patch_session_brotli(client):
 class BilibiliLiveConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
-        return "bilibili_live_config"
+        return "bilibili_live"
 
     mode: str = Field(default="room_id", description="接入模式：room_id | open_live")
     room_id: int = Field(default=0, description="测试用直播间 ID（room_id 模式）")

@@ -27,7 +27,7 @@ from framework.apps.utils import EnumEncoder
 class DouyinLiveConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
-        return "douyin_live_config"
+        return "douyin_live"
 
     live_id: str = Field(default="", description="douyin live id")
 

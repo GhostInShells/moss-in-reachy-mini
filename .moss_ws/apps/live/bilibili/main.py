@@ -21,7 +21,7 @@ logging.getLogger("blivedm").setLevel(logging.ERROR)
 
 
 async def main(matrix: Matrix) -> None:
-    store = YamlConfigStore(LocalStorage(Path(__file__).parent))
+    store = YamlConfigStore(LocalStorage(Path(__file__).parent / "config"))
     config = store.get_or_create(BilibiliLiveConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 

@@ -31,4 +31,4 @@ known_faces.json
 src/moss_in_reachy_mini/.workspace/assets/audio/
 
 # bilibili 配置含密钥，不提交
-.moss_ws/apps/live/bilibili/bilibili_live_config.yml
+.moss_ws/apps/live/bilibili/config/bilibili_live.yml
