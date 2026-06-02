@@ -7,6 +7,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_moss.core.blueprint.mindflow import InputSignal
 
 from framework.apps.live.douyin_live import (
     DouyinLive,
@@ -49,7 +50,7 @@ async def main(matrix: Matrix) -> None:
         user_history: DouyinLiveUserHistory,
         prompt: str,
     ):
-        parts = [prompt, "", event.to_natural()]
+        parts = [event.to_natural()]
 
         if user_history.history:
             recent = user_history.get_history_events(
@@ -72,11 +73,13 @@ async def main(matrix: Matrix) -> None:
             DouyinLiveEventType.medium_gift,
         )
 
-        matrix.session.add_input_signal(
+        signal = InputSignal().to_signal(
             "\n".join(parts),
             description=f"douyin_live:{event.event_type.value}",
             priority=99 if is_gift else None,
         )
+        signal.prompt = prompt
+        matrix.session.add_signal(signal)
 
     # 4. Create DouyinLive
     history_storage = matrix.workspace.runtime().sub_storage("douyin_live")
@@ -96,19 +99,17 @@ async def main(matrix: Matrix) -> None:
                 if not events:
                     continue
 
-                parts = []
-                if config.idle_task_prompt:
-                    parts.append(config.idle_task_prompt)
-                    parts.append("")
-
-                parts.append(f"直播间最新互动（{len(events)} 条）：")
+                parts = [f"直播间最新互动（{len(events)} 条）："]
                 for event in events:
                     parts.append(f"  {event.to_natural()}")
 
-                matrix.session.add_input_signal(
+                signal = InputSignal().to_signal(
                     "\n".join(parts),
                     description="douyin_live:aggregated",
                 )
+                if config.idle_task_prompt:
+                    signal.prompt = config.idle_task_prompt
+                matrix.session.add_signal(signal)
         except asyncio.CancelledError:
             pass
 
