@@ -1,11 +1,10 @@
 """B站直播 app — 官方直播开放平台 / 直连 WebSocket → input signals → ghost."""
 import asyncio
 import logging
-import os
+from pathlib import Path
 
-from dotenv import load_dotenv
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss.contracts import YamlConfigStore
+from ghoshell_moss.contracts import LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
 
@@ -17,42 +16,33 @@ from framework.apps.live.bilibili_live import (
     LiveUserHistory,
 )
 
-load_dotenv()
-
 # 屏蔽 blivedm 的 unknown cmd 噪音，只保留 ERROR 级别
 logging.getLogger("blivedm").setLevel(logging.ERROR)
 
-BILIBILI_MODE = os.getenv("BILIBILI_MODE", "room_id")
-BILIBILI_ACCESS_KEY_ID = os.getenv("BILIBILI_ACCESS_KEY_ID", "")
-BILIBILI_ACCESS_KEY_SECRET = os.getenv("BILIBILI_ACCESS_KEY_SECRET", "")
-BILIBILI_APP_ID = int(os.getenv("BILIBILI_APP_ID") or "0")
-BILIBILI_IDENTITY_CODE = os.getenv("BILIBILI_IDENTITY_CODE", "")
-BILIBILI_TEST_ROOM_ID = int(os.getenv("BILIBILI_TEST_ROOM_ID") or "0")
-
 
 async def main(matrix: Matrix) -> None:
-    store = YamlConfigStore(matrix.workspace.configs())
+    store = YamlConfigStore(LocalStorage(Path(__file__).parent))
     config = store.get_or_create(BilibiliLiveConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 
-    if BILIBILI_MODE == "open_live" and not BILIBILI_IDENTITY_CODE:
-        logger.warning("BilibiliLive: open_live 模式但 BILIBILI_IDENTITY_CODE 为空")
+    if config.mode == "open_live" and not config.identity_code:
+        logger.warning("BilibiliLive: open_live 模式但 identity_code 为空")
         channel = new_channel(name="live_platform", description="B站直播（未配置身份码，直播未连接）")
 
         @channel.build.context_messages
         async def _noop():
-            return ["B站直播未连接：BILIBILI_IDENTITY_CODE 为空，请在 .env 中配置"]
+            return ["B站直播未连接：identity_code 为空，请在 bilibili_live_config.yml 中配置"]
 
         await matrix.provide_channel(channel)
         return
 
-    if BILIBILI_MODE == "room_id" and not BILIBILI_TEST_ROOM_ID:
-        logger.warning("BilibiliLive: room_id 模式但 BILIBILI_TEST_ROOM_ID 为空")
+    if config.mode == "room_id" and not config.room_id:
+        logger.warning("BilibiliLive: room_id 模式但 room_id 为空")
         channel = new_channel(name="live_platform", description="B站直播（未配置房间号，直播未连接）")
 
         @channel.build.context_messages
         async def _noop_room():
-            return ["B站直播未连接：BILIBILI_TEST_ROOM_ID 为空，请在 .env 中配置"]
+            return ["B站直播未连接：room_id 为空，请在 bilibili_live_config.yml 中配置"]
 
         await matrix.provide_channel(channel)
         return
@@ -91,12 +81,12 @@ async def main(matrix: Matrix) -> None:
         on_event=on_live_event,
         history_storage=history_storage,
         config=config,
-        mode=BILIBILI_MODE,
-        room_id=BILIBILI_TEST_ROOM_ID,
-        access_key_id=BILIBILI_ACCESS_KEY_ID,
-        access_key_secret=BILIBILI_ACCESS_KEY_SECRET,
-        app_id=BILIBILI_APP_ID,
-        identity_code=BILIBILI_IDENTITY_CODE,
+        mode=config.mode,
+        room_id=config.room_id,
+        access_key_id=config.access_key_id,
+        access_key_secret=config.access_key_secret,
+        app_id=config.app_id,
+        identity_code=config.identity_code,
         logger=logger,
     )
 

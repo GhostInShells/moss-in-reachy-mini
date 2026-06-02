@@ -2,11 +2,12 @@
 import asyncio
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
 import orjson
 import zenoh
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss.contracts import ConfigType, YamlConfigStore
+from ghoshell_moss.contracts import ConfigType, LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from pydantic import Field
@@ -15,7 +16,7 @@ from pydantic import Field
 class ChatroomConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
-        return "chatroom/chatroom_config"
+        return "chatroom_config"
 
     room_id: str = Field(default="love_show", description="Zenoh 聊天室房间 ID，两端必须相同")
     ghost_name: str = Field(default="", description="本端 Ghost 名称，用于消息中的 sender 标识；空则取 matrix.this.address")
@@ -23,7 +24,7 @@ class ChatroomConfig(ConfigType):
 
 
 async def main(matrix: Matrix) -> None:
-    store = YamlConfigStore(matrix.workspace.configs())
+    store = YamlConfigStore(LocalStorage(Path(__file__).parent))
     config = store.get_or_create(ChatroomConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 

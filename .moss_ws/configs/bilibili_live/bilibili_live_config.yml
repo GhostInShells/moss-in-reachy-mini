@@ -1,8 +1,0 @@
-# dump from `framework.apps.live.bilibili_live:BilibiliLiveConfig` 
-p0_prompt: ''
-gift_prompt: ''
-max_user_history_size: 3
-snapshot_interval: 10
-max_events_in_snapshot: 20
-event_retention_seconds: 300
-idle_task_prompt: ''

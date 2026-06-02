@@ -39,8 +39,14 @@ def _patch_session_brotli(client):
 class BilibiliLiveConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
-        return "bilibili_live/bilibili_live_config"
+        return "bilibili_live_config"
 
+    mode: str = Field(default="room_id", description="接入模式：room_id | open_live")
+    room_id: int = Field(default=0, description="测试用直播间 ID（room_id 模式）")
+    access_key_id: str = Field(default="", description="开放平台 access_key_id（open_live 模式）")
+    access_key_secret: str = Field(default="", description="开放平台 access_key_secret（open_live 模式）")
+    app_id: int = Field(default=0, description="开放平台 app_id（open_live 模式）")
+    identity_code: str = Field(default="", description="主播身份码，每次开播更新（open_live 模式）")
     p0_prompt: str = Field(default="", description="P0 弹幕事件提示词")
     gift_prompt: str = Field(default="", description="礼物/舰长/SC 提示词")
     max_user_history_size: int = Field(default=3)
