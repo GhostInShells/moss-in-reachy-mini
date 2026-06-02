@@ -4,7 +4,7 @@ depends:
 - moss-upgrade
 description: 双 Reachy 机器人恋爱直播秀。两台电脑各运行独立 MOSS 实例 + 一台 Reachy Mini， 双 Ghost 通过通用 chatroom
   app（Zenoh P2P 广播）对等通信。Ghost A 接直播间弹幕军师团， Ghost B 本地独立判定好感度。
-updated: '2026-06-01'
+updated: '2026-06-02'
 priority: P1
 status: in-progress
 title: Dual Ghost Live Show
@@ -146,7 +146,7 @@ B 的 LLM prompt 中嵌入好感度判定规则：
   - chatroom app 订阅 `chatroom/love_show/messages` 正常，Zenoh pub/sub 链路完整
   - **启动命令**：`MOSS_MODE_NAME=ghost_b uv run moss-run-ghost ghost_b --mode ghost_b`（需要 MOSS_MODE_NAME 提前设置，否则 cell_address 计算为 `host/default` 而非 `host/ghost_b`，导致 channel_proxy 失败）
   - Ghost B soul 人设验证：高冷语气符合设定，好感度逻辑待上线后观察
-  - 已知小问题：Ghost B 偶发使用 `<voice>` 包裹语法，导致第一次 INTERPRET_ERROR 后自动重试成功；可在 soul 里加约束消除
+  - ~~已知小问题：Ghost B 偶发使用 `<voice>` 包裹语法~~ → 已修复：Ghost A/B soul 均已添加输出格式约束，直接使用 `<say voice="...">` 格式
 - TTS 与动作同步：待实现，需在 LLM 输出中标注时序或通过回调控制
 - 直播流程脚本：待注入为 Ghost A 的 system prompt（mode 级配置，不硬编码到 soul）
 - 后续迭代：军师团投票制、第三台机器人联动、小黄车带货
@@ -167,7 +167,7 @@ B 的 LLM prompt 中嵌入好感度判定规则：
 
 ### 待修小问题
 
-- Ghost B 偶发 `<voice emotion="..."><say>` 包裹语法触发 INTERPRET_ERROR，下次在 `souls/ghost_b.md` 里加一句约束：「输出时不要使用 `<voice>` 标签包裹 `<say>`，直接使用 `<say voice="...">` 格式」
+~~Ghost B 偶发 `<voice emotion="..."><say>` 包裹语法触发 INTERPRET_ERROR~~ → 已修复（2026-06-02）：Ghost A/B soul 均添加了「直接使用 `<say voice="...">` 格式」约束
 
 ## Rejected Alternatives
 
