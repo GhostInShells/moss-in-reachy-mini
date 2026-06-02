@@ -1,4 +1,6 @@
 import logging
+import os
+import queue
 import threading
 import time
 from collections import deque
@@ -37,6 +39,50 @@ class _Source:
     closed: bool = False
 
 
+@dataclass
+class _OutputSubscriber:
+    name: str
+    q: "queue.Queue[np.ndarray]"
+    drop_policy: str  # "drop_new" | "drop_oldest"
+    closed: threading.Event
+
+
+class OutputSubscription:
+    """Handle returned by AudioMixer.subscribe_output()."""
+
+    def __init__(self, mixer: "AudioMixer", sub: _OutputSubscriber):
+        self._mixer = mixer
+        self._sub = sub
+
+    @property
+    def rate(self) -> int:
+        return self._mixer.sample_rate()
+
+    @property
+    def channels(self) -> int:
+        return self._mixer.channels()
+
+    def get(self, timeout: float | None = None) -> np.ndarray:
+        return self._sub.q.get(timeout=timeout)
+
+    def get_nowait(self) -> np.ndarray:
+        return self._sub.q.get_nowait()
+
+    def task_done(self) -> None:
+        self._sub.q.task_done()
+
+    def drain(self) -> None:
+        while True:
+            try:
+                self._sub.q.get_nowait()
+                self._sub.q.task_done()
+            except queue.Empty:
+                break
+
+    def close(self) -> None:
+        self._mixer._unsubscribe_output(self)
+
+
 class AudioMixer:
     """Single-output audio mixer.
 
@@ -63,6 +109,7 @@ class AudioMixer:
 
         self._lock = threading.Lock()
         self._sources: dict[str, _Source] = {}
+        self._output_subs: dict[str, _OutputSubscriber] = {}
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -169,6 +216,35 @@ class AudioMixer:
                 self._sources[source_id] = src
             src.buffers.append(arr)
 
+    def subscribe_output(
+        self,
+        name: str,
+        *,
+        max_queue: int = 400,
+        drop_policy: str = "drop_oldest",
+    ) -> OutputSubscription:
+        self.start()
+        sub = _OutputSubscriber(
+            name=name,
+            q=queue.Queue(maxsize=max(1, int(max_queue))),
+            drop_policy=drop_policy,
+            closed=threading.Event(),
+        )
+        with self._lock:
+            old = self._output_subs.pop(name, None)
+            if old is not None:
+                old.closed.set()
+            self._output_subs[name] = sub
+        return OutputSubscription(self, sub)
+
+    def _unsubscribe_output(self, sub: OutputSubscription) -> None:
+        with self._lock:
+            stored = self._output_subs.get(sub._sub.name)
+            if stored is not sub._sub:
+                return
+            self._output_subs.pop(sub._sub.name, None)
+        sub._sub.closed.set()
+
     def _ensure_output_open(self) -> None:
         if self._output_started:
             return
@@ -215,45 +291,84 @@ class AudioMixer:
             chunk = np.concatenate([chunk, pad], axis=0)
         return chunk
 
+    # ---- loop sub-methods (split for testability) --------------------------
+
+    def _output_params(self) -> tuple[int, int, int]:
+        sr = int(self._sr or 16000)
+        ch = int(self._ch or 2)
+        frames = max(1, int(sr * self._chunk_ms / 1000))
+        return sr, ch, frames
+
+    def _snapshot_sources(self) -> list[_Source]:
+        with self._lock:
+            return list(self._sources.values())
+
+    def _collect_chunks(self, sources: list[_Source], frames: int, ch: int) -> tuple[list[np.ndarray], bool]:
+        chunks: list[np.ndarray] = []
+        any_data = False
+        with self._lock:
+            for src in sources:
+                if not src.enabled:
+                    continue
+                if not src.buffers:
+                    continue
+                any_data = True
+                chunks.append(self._take_frames(src, frames, ch_out=ch))
+        return chunks, any_data
+
+    @staticmethod
+    def _mix_chunks(chunks: list[np.ndarray], *, frames: int, ch: int, gain: float = 1.0) -> np.ndarray:
+        """Pure: sum float32 chunks into a (frames, ch) mixed array."""
+        mixed = np.zeros((frames, ch), dtype=np.float32)
+        for chunk in chunks:
+            if chunk.shape[0] > 0:
+                mixed += chunk
+        if gain < 1.0:
+            mixed *= gain
+        return np.clip(mixed, -1.0, 1.0)
+
+    def _output_to_hardware(self, mixed: np.ndarray) -> None:
+        self._mini.media.push_audio_sample(mixed)
+
+    def _fanout_to_subscribers(self, mixed: np.ndarray) -> None:
+        with self._lock:
+            output_subs = list(self._output_subs.values())
+        for sub in output_subs:
+            if sub.closed.is_set():
+                continue
+            try:
+                sub.q.put_nowait(mixed.copy())
+            except queue.Full:
+                if sub.drop_policy == "drop_oldest":
+                    try:
+                        sub.q.get_nowait()
+                        sub.q.task_done()
+                        sub.q.put_nowait(mixed.copy())
+                    except Exception:
+                        pass
+
+    def _sleep_till_next(self, next_ts: float, frames: int, sr: int) -> float:
+        next_ts += float(frames) / float(sr)
+        sleep_s = next_ts - time.monotonic()
+        if sleep_s > 0:
+            time.sleep(min(sleep_s, 0.05))
+        else:
+            next_ts = time.monotonic()
+        return next_ts
+
     def _loop(self) -> None:
         next_ts = time.monotonic()
         while not self._stop.is_set():
             try:
                 self._ensure_output_open()
-                sr = int(self._sr or 16000)
-                ch = int(self._ch or 2)
-                frames = max(1, int(sr * self._chunk_ms / 1000))
-
-                with self._lock:
-                    sources = list(self._sources.values())
-
-                if not sources:
-                    time.sleep(0.02)
-                    continue
-
-                mixed = np.zeros((frames, ch), dtype=np.float32)
-                any_data = False
-                with self._lock:
-                    for src in sources:
-                        if not src.enabled:
-                            continue
-                        if not src.buffers:
-                            continue
-                        any_data = True
-                        mixed += self._take_frames(src, frames, ch_out=ch)
-
+                sr, ch, frames = self._output_params()
+                sources = self._snapshot_sources()
+                chunks, any_data = self._collect_chunks(sources, frames, ch)
+                mixed = self._mix_chunks(chunks, frames=frames, ch=ch, gain=self._gain)
                 if any_data:
-                    if self._gain < 1.0:
-                        mixed *= self._gain
-                    mixed = np.clip(mixed, -1.0, 1.0)
-                    self._mini.media.push_audio_sample(mixed)
-
-                next_ts += float(frames) / float(sr)
-                sleep_s = next_ts - time.monotonic()
-                if sleep_s > 0:
-                    time.sleep(min(sleep_s, 0.05))
-                else:
-                    next_ts = time.monotonic()
+                    self._output_to_hardware(mixed)
+                self._fanout_to_subscribers(mixed)
+                next_ts = self._sleep_till_next(next_ts, frames, sr)
             except Exception as e:
                 self._logger.warning("AudioMixer loop error: %s", e)
                 time.sleep(0.05)

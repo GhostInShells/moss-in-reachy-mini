@@ -6,7 +6,6 @@ from ghoshell_moss.contracts.speech import AudioFormat
 from ghoshell_moss.core.speech.player.base_player import BaseAudioStreamPlayer
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorker
 from moss_in_reachy_mini.audio.mixer import AudioMixer
 
 
@@ -14,7 +13,6 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
     def __init__(
         self,
         mini: ReachyMini,
-        recorder: VideoRecorderWorker,
         mixer: AudioMixer,
         *,
         logger: LoggerItf | None = None,
@@ -22,7 +20,6 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
     ):
         self.mini = mini
         self._mixer = mixer
-        self._recorder = recorder
         super().__init__(
             sample_rate=self.mini.media.get_output_audio_samplerate(),
             channels=self.mini.media.get_output_channels(),
@@ -70,40 +67,6 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
         return
 
     def _audio_stream_write(self, data: np.ndarray):
-        if self._recorder is not None:
-            try:
-                out_channels = int(self.mini.media.get_output_channels())
-                if out_channels <= 0:
-                    out_channels = 2
-
-                arr = np.asarray(data)
-                if arr.ndim == 1:
-                    if out_channels > 1:
-                        arr = np.column_stack((arr,) * out_channels)
-                elif arr.ndim == 2:
-                    if arr.shape[1] > arr.shape[0]:
-                        arr = arr.T
-
-                    if arr.shape[1] < out_channels:
-                        arr = np.column_stack((arr[:, 0],) * out_channels)
-                    elif arr.shape[1] > out_channels:
-                        arr = arr[:, :out_channels]
-                else:
-                    arr = None
-
-                if arr is not None:
-                    if arr.dtype == np.int16:
-                        audio_i16 = arr
-                    else:
-                        audio_f32 = arr.astype(np.float32, copy=False)
-                        audio_f32 = np.clip(audio_f32, -1.0, 1.0)
-                        audio_i16 = (audio_f32 * 32767.0).astype(np.int16)
-
-                    audio_i16 = np.ascontiguousarray(audio_i16.astype("<i2", copy=False))
-                    self._recorder.push_output_audio(audio_i16.tobytes())
-            except Exception:
-                self.logger.warning("Failed to record output audio")
-
         self._mixer.push(
             "tts",
             data,
@@ -125,4 +88,4 @@ class ReachyMiniStreamPlayerProvider(Provider[StreamAudioPlayer]):
         logger = con.force_fetch(LoggerItf)
         mini = con.force_fetch(ReachyMini)
         mixer = con.force_fetch(AudioMixer)
-        return ReachyMiniStreamPlayer(mini, recorder=None, mixer=mixer, logger=logger)
+        return ReachyMiniStreamPlayer(mini, mixer=mixer, logger=logger)
