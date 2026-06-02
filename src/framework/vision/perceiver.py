@@ -1,6 +1,7 @@
 import logging
 import threading
 import time
+from collections import deque
 from typing import Optional, Tuple
 
 import cv2
@@ -11,7 +12,9 @@ from numpy.typing import NDArray
 
 from framework.vision.frame_source import FrameSource
 from framework.vision.models import Perception, Position
+from framework.vision.presence_detector import PresenceDetector, PresenceEvent
 from framework.vision.recognizer import FaceRecognizer
+from framework.vision.wave_detector import WaveDetector
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +44,14 @@ class FacePerceiver:
         self._latest: Perception | None = None
         self._version = 0
 
+        # -- detectors --
+        self._presence_detector = PresenceDetector(disappear_threshold=3.0)
+        self._wave_detector = WaveDetector()
+
+        # -- event queue (thread-safe) --
+        self._events: deque[PresenceEvent] = deque(maxlen=64)
+        self._events_lock = threading.Lock()
+
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -56,11 +67,24 @@ class FacePerceiver:
         self._stop_event.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        self._wave_detector.close()
         self._source.close()
         logger.debug("FacePerceiver stopped")
 
     def get_latest(self) -> Perception | None:
         return self._latest
+
+    def push_event(self, event: PresenceEvent) -> None:
+        """相机线程写入事件。"""
+        with self._events_lock:
+            self._events.append(event)
+
+    def drain_events(self) -> list[PresenceEvent]:
+        """主线程消费事件（一次性取出所有并清空）。"""
+        with self._events_lock:
+            events = list(self._events)
+            self._events.clear()
+        return events
 
     def extract_embedding(self, face_img: NDArray[np.uint8]) -> Optional[NDArray[np.float32]]:
         """从人脸图像提取特征向量。face_img: RGB 格式。"""
@@ -143,6 +167,16 @@ class FacePerceiver:
                     version=self._version,
                 )
                 self._version += 1
+
+                # -- presence detection --
+                recognized = {p.name for p in positions if p.is_recognized and p.name}
+                for evt in self._presence_detector.update(recognized):
+                    self.push_event(evt)
+
+                # -- wave detection (every other frame to save CPU) --
+                if self._version % 2 == 0:
+                    if self._wave_detector.detect(frame):
+                        self.push_event(PresenceEvent("user_waving", "", time.monotonic()))
 
             except Exception:
                 logger.exception("FacePerceiver loop error")

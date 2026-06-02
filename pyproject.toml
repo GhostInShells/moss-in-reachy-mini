@@ -6,7 +6,7 @@ license = { text = "Apache License 2.0" }
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "reachy-mini==1.7.3",
+    "reachy-mini==1.8.0",
     "reachy-mini-dances-library==0.2.1",
     "streamlit>=1.54.0",
     "insightface==0.7.3",
@@ -18,6 +18,7 @@ dependencies = [
     "av>=14.0.0",
     "librosa>=0.10.2",
     "pynput==1.8.1",
+    "mediapipe>=0.10.0",
 ]
 
 [project.optional-dependencies]

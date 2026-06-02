@@ -3,6 +3,9 @@ import logging
 import time
 
 from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss import Message, Text
+from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
+from ghoshell_moss.core.blueprint.mindflow import Priority, Signal
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from ghoshell_moss.core.concepts.command import PyCommand
 from reachy_mini import ReachyMini
@@ -129,6 +132,11 @@ class WakenState(BaseReachyState):
             head_task = asyncio.create_task(self._head.on_idle())
             while not head_task.done():
                 await asyncio.wait([head_task], timeout=1.0)
+
+                # -- poll vision events → MOSS signals --
+                for evt in self._perceiver.drain_events():
+                    self._send_signal(evt)
+
                 if time.time() - idle_start > 300:
                     self.logger.info("WakenState idle 300s, switching to boring")
                     head_task.cancel()
@@ -147,6 +155,29 @@ class WakenState(BaseReachyState):
             if head_task is not None and not head_task.done():
                 head_task.cancel()
         self.logger.info("WakenState.on_idle Exit")
+
+    def _send_signal(self, evt) -> None:
+        signal_map = {
+            "person_appeared": ("vision:person_appeared", lambda e: f"你看到了 {e.name}，可以主动打招呼"),
+            "person_left": ("vision:person_left", lambda e: f"{e.name or '某人'} 离开了你的视野"),
+            "user_waving": ("vision:user_waving", lambda e: "有人在向你挥手打招呼"),
+        }
+        entry = signal_map.get(evt.type)
+        if entry is None:
+            return
+        signal_name, desc_fn = entry
+        description = desc_fn(evt)
+        self.logger.info("WakenState sending signal: %s — %s", signal_name, description)
+        try:
+            signal = Signal.new(
+                signal_name,
+                Message.new().with_content(Text(text=description)),
+                priority=Priority.INFO,
+                description=f"waken vision event: {evt.type}",
+            )
+            CommandUtil.send_signal(signal)
+        except Exception:
+            self.logger.exception("Failed to send signal: %s", signal_name)
 
     def own_commands(self) -> dict[str, PyCommand]:
         return self._own_commands

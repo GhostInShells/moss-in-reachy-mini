@@ -1,13 +1,14 @@
 ---
 title: Proactive Interaction
-status: draft
+status: in-progress
 priority: P1
 created: 2026-05-26
-updated: 2026-05-30
+updated: 2026-06-02
 depends: [moss-upgrade, vision-optimization]
 milestone:
 description: >-
   在 MOSS ChannelState 架构下重新设计主动交互系统：分层级递进模型替代旧版随机概率搭话。
+  视觉 Signal 桥接已实现 (person_appeared / person_left / user_waving)，待实机测试。
 ---
 
 # Proactive Interaction
@@ -123,52 +124,93 @@ waken
 - 时间检测（morning_greet）不引入额外依赖，直接在 idle loop 中用 `datetime.now()` 判断。
 - 如果需要处理信号来源的 camera frame 分析（person detection 等），需要先确认 CameraWorker 当前的能力边界。旧版 `_has_stranger` 的逻辑依赖 `face_recognizer.known_faces`，这部分可能在迁移中也有变化。
 
-## Vision Module Analysis (2026-05-30)
+## Implementation: Vision Signals (2026-06-02) ✅
 
-当前视觉模块架构分为两层：
-
-### 底层 Camera Pipeline
+### 架构概览
 
 ```
-FrameHub (thread, 25fps) —— 唯一摄像头读取点，服务多个消费者
-  └─ CameraWorker (thread, ~5fps) —— 人脸检测 + 追踪偏移 + 平滑插值
-       └─ FaceRecognizer (InsightFace buffalo_l) —— 检测 + 识别 + 已知人脸库
+FacePerceiver._loop (同步线程, ~8fps)
+  │
+  ├─ InsightFace 检测 + FaceRecognizer 识别
+  │     │
+  │     └─ PresenceDetector ──▶ person_appeared / person_left
+  │         (仅跟踪认识的人, 3s 消失阈值消抖)
+  │
+  └─ WaveDetector (隔帧 ~4fps, MediaPipe HandLandmarker)
+        │
+        └─ user_waving (任何人挥手都检测, 5帧确认 + 30s冷却)
+             │
+             ▼
+        Event Queue (deque + threading.Lock)
+             │
+    drain_events() 每 1s 轮询
+             │
+        WakenState._send_signal()
+             │
+        CommandUtil.send_signal() ──▶ MOSS Brain
 ```
+
+### 新增文件
 
 | 文件 | 职责 |
 |------|------|
-| `camera/frame_hub.py` | 单一采集循环，`get_latest_frame()` 给多消费者 |
-| `camera/camera_worker.py` | 人脸检测 + `look_at_image` 追踪偏移，线程安全帧存储 |
-| `camera/face_recognizer.py` | InsightFace 封装，余弦相似度匹配，known_faces JSON 持久化 |
-| `camera/model.py` | `Position`、`KnownFace`、`CameraFrame` 数据类 |
-| `camera/drawer.py` | 人脸框 + 名字标注（PIL 中文渲染） |
-| `camera/magic.py` | ONNX 优化：关内存池/模式优化降低 CPU 内存 |
+| `src/framework/vision/presence_detector.py` | 人物出现/消失状态机，线程安全。根据每帧识别结果追踪 seen/appeared，3s 消失阈值，同一人只触发一次 |
+| `src/framework/vision/wave_detector.py` | MediaPipe HandLandmarker 挥手检测。懒加载 + 自动下载模型 `~/.cache/moss_in_reachy_mini/hand_landmarker.task`。wrist landmark x 坐标方向变化分析，5 帧确认，30s 冷却 |
 
-### 上层 MOSS Channel 组件
+### 修改文件
 
-| 文件 | 职责 |
+| 文件 | 改动 |
 |------|------|
-| `components/vision.py` | MOSS Channel：`look`/`enroll`/`unenroll`/`rename` + context_messages |
-| `components/head_tracker.py` | 异步头部追踪（50fps），SmoothFilter 平滑，track_lost 检测（10s） |
-| `components/head.py` | idle mode 管理（hold/breathing/head_tracking），`on_idle()` 调度 |
-| `state/waken.py` | 启动 head_tracker，300s 超时切 boring，`on_idle()` 跑 head 循环 |
+| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave |
+| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
+| `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
 
-### 现有能力 vs 主动交互所需
+### 已实现的 Signal（3/8）
 
-| 已有 | 缺失 |
-|------|------|
-| 人脸检测 + 识别 | 人物出现/消失状态机（presence detection） |
-| 单目标头部追踪 | 注视方向检测（user_looking） |
-| 追踪丢失检测 | 手势识别（user_waving） |
-| 给 LLM 的视觉 context | Signal 发射桥接（CameraWorker 是同步线程） |
-| 人脸录入/管理 | 对话时间线（silence_after_talk） |
+| Signal | 触发条件 | 向大脑传递的信息 | 状态 |
+|--------|---------|-----------------|------|
+| `vision:person_appeared` | 识别到已知人脸首次出现 | "你看到了 {name}，可以主动打招呼" | ✅ 已实现 |
+| `vision:person_left` | 已知人脸消失 3s+ | "{name} 离开了你的视野" | ✅ 已实现 |
+| `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | ✅ 已实现 |
+| `vision:user_looking` | — | — | ⏳ 待实现 |
+| `timer:idle_5min` | — | — | ⏳ 待实现 |
+| `timer:idle_30min` | — | — | ⏳ 待实现 |
+| `context:silence_after_talk` | — | — | ⏳ 待实现 |
+| `context:morning_greet` | — | — | ⏳ 待实现 |
 
-### 实现关注点
+### 关键决策
 
-1. **CameraWorker 线程 vs MOSS Signal**：CameraWorker 是同步线程，Signal 发送依赖 async/IoC 上下文。需要在 CameraWorker 中维护事件队列（presence_changed 等），由 WakenState.on_idle 消费并发送 Signal。
-2. **L1 <500ms 延迟 vs 推理成本**：InsightFace 每帧推理有 CPU/GPU 开销，当前 idle 时已节流到 2s 间隔。L1 触发需要更灵敏的检测，需要在响应性和资源间平衡。
-3. **HeadTracker suppress/resume 可复用**：L1 非语言动作（歪头等）期间可以 suppress track_lost，动作完 resume。
-4. **Presence 状态机**建议加在 CameraWorker 内（线程安全），维护 `last_person_seen_time` / `presence_changed` 队列。
+1. **MediaPipe Tasks API (0.10.x)** 替代旧 Solutions API。HandLandmarker 懒加载，模型首次运行时从 Google CDN 自动下载到 `~/.cache/moss_in_reachy_mini/`。5 帧确认 + 30s 冷却防止误触发。
+
+2. **PresenceDetector 仅跟踪认识的人** (`is_recognized and name is not None`)。未识别的人不触发 `person_appeared`，避免陌生人反复触发。
+
+3. **WaveDetector 独立于人脸识别**，直接消费原始 BGR 帧。任何人（包含陌生人）挥手都能触发 `user_waving`。
+
+4. **线程通信**用 `deque + threading.Lock`，不用 `queue.Queue`。因为消费者是一次性 drain 全量事件（不需要阻塞等待），deque 更轻量。
+
+5. **Signal 发送不在 FacePerceiver 线程内**（避免线程安全问题），而是由 WakenState.on_idle 在主 async loop 中轮询消费后发送。
+
+### 测试
+
+单元测试位于 `tests/vision/`，19 个用例全部通过：
+
+| 模块 | 测试数 | 覆盖点 |
+|------|--------|--------|
+| PresenceDetector | 9 | appeared/left 触发、去重、多人、消失阈值、再次出现 |
+| WaveDetector | 10 | _is_waving 算法、静止/漂移过滤、方向变化阈值、小抖动过滤、冷却、懒加载 |
+
+WaveDetector 测试不依赖真实 HandLandmarker 模型（懒加载设计），直接测试纯算法逻辑。
+
+## ⚠️ 待实机测试
+
+以下项目需要人类工程师在真实 Reachy Mini 硬件上验证：
+
+1. **MediaPipe HandLandmarker 模型下载**：首次运行时能否正常从 Google CDN 下载模型文件。网络受限环境需手动放置 `hand_landmarker.task` 到 `~/.cache/moss_in_reachy_mini/`。
+2. **挥手检测灵敏度**：实际使用中 `direction_changes_min`(3)、`confirm_frames`(5)、`cooldown_s`(30) 参数是否需要调整。挥手速度、距离摄像头远近对检测率的影响。
+3. **Signal 发送链路**：`CommandUtil.send_signal()` 在 WakenState.on_idle 上下文中是否能正常工作，大脑是否能正确接收并响应 `vision:user_waving` / `vision:person_appeared` / `vision:person_left`。
+4. **Presence 延迟**：`disappear_threshold=3.0s` 的离开检测延迟是否合适，是否会因为短暂的遮挡误触发 `person_left`。
+5. **CPU/GPU 负载**：FacePerceiver 线程增加 PresenceDetector（极轻量）和 WaveDetector（MediaPipe 隔帧推理）后的整体 CPU 占用。
+6. **WaveDetector ROI**：当前仅检测画面上部 70% 区域 (`hand_roi_top=0.0, hand_roi_bottom=0.7`)，实际挥手位置是否在此区域内。
 
 ## Rejected Alternatives
 
