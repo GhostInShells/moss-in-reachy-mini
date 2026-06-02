@@ -7,9 +7,9 @@ description: 基于 MOSS 原生架构重新设计人脸录入流程，使其成�
 milestone: null
 priority: P1
 status: in-progress
-status_note: 从 vision-optimization 拆出，开始独立推进。
+status_note: 代码完成，单元测试通过。待人类工程师实机验证。
 title: Face Enrollment App
-updated: '2026-06-01'
+updated: '2026-06-02'
 ---
 
 # Face Enrollment App
@@ -118,3 +118,76 @@ workspace/apps/sensing/face_enrollment/
 ## Rejected Alternatives
 
 - **保留 EnrollingState 改进** — ChannelState 机制本身不适合长程多步交互任务。正确的做法是 Ghost + Mindflow + App，与 ChannelState 是两个维度的抽象
+
+## Implementation (2026-06-02)
+
+### Done
+
+1. **FaceEnrollmentService** (`src/moss_in_reachy_mini/face_enrollment/service.py`)
+   - 纯业务逻辑，不依赖 MOSS 框架
+   - 原子方法：`wait_for_face()`, `capture_frame(name, pose)`, `train(name)`, `verify(name)`, `clear_enrollment(name)`
+   - 依赖抽象：FacePerceiver + FaceRecognizer + Storage，不绑定 ReachyMini 硬件
+
+2. **face_enrollment channel** (`src/moss_in_reachy_mini/face_enrollment/channel.py`)
+   - 暴露给 Ghost 的原子命令：`capture_frame`, `train`, `verify`, `cancel_enrollment`
+   - 通过 `CommandUtil.get_contract(FaceEnrollmentService)` 获取 service
+
+3. **MOSS App** (`.moss_ws/apps/sensing/face_enrollment/`)
+   - 通过 `moss apps create sensing/face_enrollment` 创建
+   - APP.md、CLAUDE.md、main.py 完整
+   - 当前由 body/reachy_mini app 在进程内挂载（共享 FacePerceiver/FaceRecognizer）
+   - main.py 保留为未来独立进程部署入口
+
+4. **已删除**
+   - `state/enrolling.py` — 整个 EnrollingState 类
+   - `components/vision.py:enroll()` — Vision.enroll() 方法
+   - `moss.py:start_enrolling()` — start_enrolling 命令
+   - `moss.py` — EnrollingState 的 import 和 with_state 注册
+
+5. **body/reachy_mini/main.py** 更新
+   - 创建 FaceEnrollmentService 并绑定到 IoC 容器
+   - 同时提供 reachy_mini 和 face_enrollment 两个 channel
+
+### 运行模式决策
+
+face_enrollment channel 当前由 body/reachy_mini app 在**同一进程**内提供，而非独立进程。原因是 FacePerceiver 需要摄像头硬件访问权，而 body app 已独占摄像头。独立进程部署需要摄像头多路复用层，留待后续。
+
+### Ghost Prompt 待办
+
+Ghost 需要新增 prompt 来驱动人脸录入流程。录入引导语和交互策略现在由 Ghost prompt 定义（不再是 EnrollingState 中的硬编码 TTS 文本）。核心流程：
+
+```
+1. 询问用户名字
+2. capture_frame(name, "front") — 引导用户正面朝向摄像头
+3. capture_frame(name, "left") — 引导用户向左转头
+4. capture_frame(name, "right") — 引导用户向右转头
+5. train(name) — 训练人脸模型
+6. verify(name) — 验证识别结果
+7. 成功则告知用户，失败则询问是否重试（最多2次）
+```
+
+### 可测性改造
+
+定义 `FaceDetector` 和 `FaceStore` 两个 Protocol（`contracts.py`），FaceEnrollmentService 依赖协议而非具体类。单测使用 FakeFaceDetector / FakeFaceStore / FakeStorage 三个 test double，零 InsightFace 模型依赖。
+
+### 单元测试 (2026-06-02)
+
+6 个面向目标的测试，全部通过：
+
+| 测试 | 目标 |
+|------|------|
+| `test_enroll_new_user_success` | 完整链路：3 角度采集 → 训练 → 验证识别 |
+| `test_capture_fails_when_no_face` | 无人脸时采集返回失败 |
+| `test_train_fails_without_images` | 无图片时训练返回失败 |
+| `test_verify_fails_when_not_recognized` | 检测到的人不是目标用户 |
+| `test_update_existing_user_adds_more_embeddings` | 重复录入追加 embedding |
+| `test_clear_enrollment_removes_images` | 取消录入清理数据 |
+
+## Pending: Human Verification
+
+以下需要人类工程师在实机上验证，AI 无法自行确认：
+
+- [ ] **Ghost prompt 集成**：在 Ghost prompt 中添加录入流程引导语，确认 Ghost 能正确调用 face_enrollment channel 的原子命令完成多步交互
+- [ ] **实机录入测试**：在 Reachy Mini 实机上跑完整录入流程（真人→采集→训练→验证），确认端到端行为正确
+- [ ] **已有功能回归**：确认 `Vision.unenroll()` 和 `Vision.rename()` 功能正常
+- [ ] **train_face.py 脚本**：确认独立训练脚本仍可用（或决定废弃）

@@ -23,10 +23,12 @@ from moss_in_reachy_mini.components.head_tracker import HeadTracker
 from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.components.sound import Sound
 from moss_in_reachy_mini.components.vision import Vision
+from moss_in_reachy_mini.face_enrollment import FaceEnrollmentService, face_enrollment_chan
 from moss_in_reachy_mini.moss import MossInReachyMini
+from moss_in_reachy_mini.video.recorder_channel import VideoRecorder
+from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorker
 from moss_in_reachy_mini.state.asleep import AsleepState
 from moss_in_reachy_mini.state.boring import BoringState
-from moss_in_reachy_mini.state.enrolling import EnrollingState
 from moss_in_reachy_mini.state.waken import WakenState
 
 
@@ -85,31 +87,39 @@ async def main(matrix: Matrix) -> None:
     asleep = AsleepState(mini, logger=logger)
 
     face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
-    enrolling = EnrollingState(
-        mini, face_perceiver, face_recognizer, face_storage,
-        stop_tracking_fn=head.stop_tracking_face,
-        head_reset_fn=head.reset,
-        start_tracking_fn=head.start_tracking_face,
+
+    # -- face enrollment --
+    face_enrollment_service = FaceEnrollmentService(
+        perceiver=face_perceiver,
+        face_recognizer=face_recognizer,
+        storage=face_storage,
         logger=logger,
     )
+    matrix.container.bind(FaceEnrollmentService, face_enrollment_service)
 
     # -- vision --
     vision_storage = ws.runtime().sub_storage("vision")
     appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
     vision = Vision(face_perceiver, vision_storage, appearance_img, logger=logger)
 
+    # -- video recorder --
+    recorder_worker = matrix.container.force_fetch(VideoRecorderWorker)
+    video_recorder = VideoRecorder(recorder_worker)
+
     # -- channel assembly --
     moss = MossInReachyMini(
         mini, head,
-        waken, boring, asleep, enrolling,
+        waken, boring, asleep,
         sound=sound,
         vision=vision,
         music=music,
+        video_recorder=video_recorder,
     )
 
     channel = moss.as_channel()
     await matrix.provide_channel(channel)
-    logger.info("reachy_mini channel provided, waiting for shutdown")
+    await matrix.provide_channel(face_enrollment_chan)
+    logger.info("reachy_mini and face_enrollment channels provided, waiting for shutdown")
 
     try:
         while True:

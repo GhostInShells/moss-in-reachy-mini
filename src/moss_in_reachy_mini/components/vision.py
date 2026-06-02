@@ -1,16 +1,12 @@
 import asyncio
-import io
 import logging
-import time
 from pathlib import Path
 from typing import List
 
-from PIL import Image
 from ghoshell_moss import Message, Base64Image, Text, PyChannel
 from ghoshell_moss.contracts import Storage, LoggerItf
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
-from framework.vision.models import get_closest_position
 from framework.vision.perceiver import FacePerceiver
 
 
@@ -72,45 +68,6 @@ class Vision:
                 *frames
             )]
         )
-
-    async def enroll(self, name: str):
-        """
-        用途：通过机器人摄像头主动获取一帧视觉图片，基于该帧获取到的人脸信息，添加到人脸数据库。
-        场景：1. 认识新朋友 2. 加强对老朋友的识别
-        要求：当需要录入新人但是不知道名字时，需要先向用户询问。
-
-        :param name: 录入的人名，仅支持中文名拼音或英文名
-        """
-        if not name.isascii():
-            raise ValueError("Enrollment name must be Pinyin name or English name")
-
-        perception = self.perceiver.get_latest()
-        if perception is None or perception.image is None:
-            raise ValueError("No frame available")
-
-        if name in self.face_recognizer.get_names():
-            face_positions = [p for p in perception.positions if p.name == name]
-            if not face_positions:
-                face_positions = [p for p in perception.positions if not p.is_recognized]
-        else:
-            face_positions = [p for p in perception.positions if not p.is_recognized]
-
-        if len(face_positions) == 0:
-            raise ValueError("No face found in the frame")
-
-        target = get_closest_position(face_positions)
-        img_np_data = self.perceiver.crop_face_from_bbox(perception.image, target.bbox)
-        if img_np_data is None:
-            raise ValueError("Failed to crop face from frame")
-
-        storage = self.vision_storage.sub_storage("faces").sub_storage(name)
-        img = Image.fromarray(img_np_data)
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        storage.put(f"enroll_face_{str(int(time.time()))}.png", buf.getvalue())
-
-        self.face_recognizer.add(name, target.embedding)
-        return f"Successfully enrolled {name}"
 
     async def unenroll(self, name: str):
         """
