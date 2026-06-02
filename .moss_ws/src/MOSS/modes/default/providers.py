@@ -2,6 +2,7 @@
 # 在此文件中定义 Provider 实例，Matrix 启动时自动发现并注入 IoC 容器。
 from moss_in_reachy_mini.audio.mixer import AudioMixerProvider
 from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayerProvider
+from moss_in_reachy_mini.camera.frame_source import ReachyMiniFrameSourceProvider
 from moss_in_reachy_mini.moss import ReachyMiniProvider
 from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorkerProvider
 
@@ -9,3 +10,4 @@ reachy_mini_provider = ReachyMiniProvider()
 player_service_provider = ReachyMiniStreamPlayerProvider()
 audio_mixer_provider = AudioMixerProvider()
 video_recorder_worker_provider = VideoRecorderWorkerProvider()
+frame_source_provider = ReachyMiniFrameSourceProvider()

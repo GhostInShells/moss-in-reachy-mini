@@ -1,6 +1,6 @@
 """Face Enrollment App — 提供 face_enrollment channel，暴露原子人脸录入命令。
 
-当前由 body/reachy_mini app 在进程内导入并挂载（共享 FacePerceiver 和 FaceRecognizer）。
+当前由 body/reachy_mini app 在进程内导入并挂载（共享 Perceiver 和 FaceRecognizer）。
 此文件保留为未来独立进程部署的入口点，届时需通过 IoC 容器获取依赖。
 """
 
@@ -13,7 +13,7 @@ from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from reachy_mini import ReachyMini
 
-from framework.vision.perceiver import FacePerceiver
+from framework.vision.perceiver import Perceiver
 from framework.vision.recognizer import FaceRecognizer
 from moss_in_reachy_mini.camera.frame_source import ReachyFrameSource
 from moss_in_reachy_mini.face_enrollment import FaceEnrollmentService, face_enrollment_chan
@@ -28,7 +28,7 @@ async def main(matrix: Matrix) -> None:
         known_faces_storage=ws.configs().sub_storage("face_recognizer"),
     )
     frame_source = ReachyFrameSource(mini)
-    face_perceiver = FacePerceiver(source=frame_source, recognizer=face_recognizer)
+    face_perceiver = Perceiver(source=frame_source, recognizer=face_recognizer, logger=logger)
     face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
 
     service = FaceEnrollmentService(
