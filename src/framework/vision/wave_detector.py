@@ -52,11 +52,11 @@ class WaveDetector:
 
     def __init__(
         self,
-        confirm_frames: int = 5,
+        confirm_frames: int = 3,
         cooldown_s: float = 30.0,
-        direction_changes_min: int = 3,
+        direction_changes_min: int = 2,
         hand_roi_top: float = 0.0,
-        hand_roi_bottom: float = 0.7,
+        hand_roi_bottom: float = 1.0,
         model_cache_dir: str | Path | None = None,
     ):
         self._confirm_frames = confirm_frames
@@ -68,7 +68,7 @@ class WaveDetector:
 
         self._hand_landmarker = None  # 懒加载
 
-        self._wrist_history: deque[float] = deque(maxlen=15)
+        self._wrist_history: deque[float] = deque(maxlen=20)
         self._waving_counter: int = 0
         self._cooldown_until: float = 0.0
         self._detect_count: int = 0  # 临时诊断用
@@ -155,11 +155,16 @@ class WaveDetector:
             return False
 
         history = list(self._wrist_history)
+
+        # 整体振幅不够 → 过滤打字等小范围动作
+        if max(history) - min(history) < 0.05:
+            return False
+
         changes = 0
         prev_direction = 0
         for i in range(1, len(history)):
             diff = history[i] - history[i - 1]
-            direction = 1 if diff > 0.005 else -1 if diff < -0.005 else 0
+            direction = 1 if diff > 0.008 else -1 if diff < -0.008 else 0
             if direction != 0 and direction != prev_direction:
                 changes += 1
             if direction != 0:

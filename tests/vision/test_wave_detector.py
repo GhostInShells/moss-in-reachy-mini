@@ -36,9 +36,16 @@ class TestWaveDetectorIsWaving:
         assert wd._is_waving() is False
 
     def test_small_jitter_not_counted_as_change(self):
-        """微小抖动（<0.005）不算方向变化"""
+        """微小抖动（<=0.008）不算方向变化"""
         wd = WaveDetector(direction_changes_min=2)
-        self._feed_wrist_history(wd, [0.3, 0.303, 0.301, 0.304, 0.3, 0.302])
+        self._feed_wrist_history(wd, [0.3, 0.306, 0.302, 0.307, 0.3, 0.305])
+        assert wd._is_waving() is False
+
+    def test_low_amplitude_not_waving(self):
+        """打字等小范围动作（振幅 < 0.05）不算挥手"""
+        wd = WaveDetector(direction_changes_min=2)
+        # 方向变化够，但振幅太小
+        self._feed_wrist_history(wd, [0.3, 0.32, 0.3, 0.32, 0.3, 0.32, 0.3])
         assert wd._is_waving() is False
 
 
@@ -69,11 +76,11 @@ class TestWaveDetectorCooldown:
 class TestWaveDetectorConfig:
     def test_default_values(self):
         wd = WaveDetector()
-        assert wd._confirm_frames == 5
+        assert wd._confirm_frames == 3
         assert wd._cooldown_s == 30.0
-        assert wd._direction_changes_min == 3
+        assert wd._direction_changes_min == 2
         assert wd._hand_roi_top == 0.0
-        assert wd._hand_roi_bottom == 0.7
+        assert wd._hand_roi_bottom == 1.0
 
     def test_custom_values(self):
         wd = WaveDetector(

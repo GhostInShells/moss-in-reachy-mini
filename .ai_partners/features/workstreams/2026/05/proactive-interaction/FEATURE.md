@@ -134,11 +134,11 @@ FacePerceiver._loop (同步线程, ~8fps)
   ├─ InsightFace 检测 + FaceRecognizer 识别
   │     │
   │     └─ PresenceDetector ──▶ person_appeared / person_left
-  │         (仅跟踪认识的人, 3s 消失阈值消抖)
+  │         (仅跟踪认识的人, 8s 消失阈值 + 2s 连续出现确认)
   │
   └─ WaveDetector (隔帧 ~4fps, MediaPipe HandLandmarker)
         │
-        └─ user_waving (任何人挥手都检测, 5帧确认 + 30s冷却)
+        └─ user_waving (任何人挥手都检测, 3帧确认 + 30s冷却, 方向变化>=2, 振幅>=0.05)
              │
              ▼
         Event Queue (deque + threading.Lock)
@@ -154,8 +154,8 @@ FacePerceiver._loop (同步线程, ~8fps)
 
 | 文件 | 职责 |
 |------|------|
-| `src/framework/vision/presence_detector.py` | 人物出现/消失状态机，线程安全。根据每帧识别结果追踪 seen/appeared，3s 消失阈值，同一人只触发一次 |
-| `src/framework/vision/wave_detector.py` | MediaPipe HandLandmarker 挥手检测。懒加载 + 自动下载模型 `~/.cache/moss_in_reachy_mini/hand_landmarker.task`。wrist landmark x 坐标方向变化分析，5 帧确认，30s 冷却 |
+| `src/framework/vision/presence_detector.py` | 人物出现/消失状态机，线程安全。根据每帧识别结果追踪 seen/appeared，8s 消失阈值 + 2s 连续出现确认，同一人只触发一次 |
+| `src/framework/vision/wave_detector.py` | MediaPipe HandLandmarker 挥手检测。懒加载 + 自动下载模型。wrist landmark x 坐标方向变化分析，3 帧确认 + 30s 冷却，方向变化>=2 + 振幅>=0.05（死区 0.008） |
 
 ### 修改文件
 
@@ -169,8 +169,8 @@ FacePerceiver._loop (同步线程, ~8fps)
 
 | Signal | 触发条件 | 向大脑传递的信息 | 状态 |
 |--------|---------|-----------------|------|
-| `vision:person_appeared` | 识别到已知人脸首次出现 | "你看到了 {name}，可以主动打招呼" | ✅ 已实现 |
-| `vision:person_left` | 已知人脸消失 3s+ | "{name} 离开了你的视野" | ✅ 已实现 |
+| `vision:person_appeared` | 连续 2s 识别到已知人脸 | "你看到了 {name}，可以主动打招呼" | ✅ 已实现 |
+| `vision:person_left` | 已知人脸消失 8s+ | "{name} 离开了你的视野" | ✅ 已实现 |
 | `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | ✅ 已实现 |
 | `vision:user_looking` | — | — | ⏳ 待实现 |
 | `timer:idle_5min` | — | — | ⏳ 待实现 |
@@ -180,11 +180,11 @@ FacePerceiver._loop (同步线程, ~8fps)
 
 ### 关键决策
 
-1. **MediaPipe Tasks API (0.10.x)** 替代旧 Solutions API。HandLandmarker 懒加载，模型首次运行时从 Google CDN 自动下载到 `~/.cache/moss_in_reachy_mini/`。5 帧确认 + 30s 冷却防止误触发。
+1. **MediaPipe Tasks API (0.10.x)** 替代旧 Solutions API。HandLandmarker 懒加载，模型首次运行时从 Google CDN 自动下载到 `~/.cache/moss_in_reachy_mini/`。3 帧确认 + 30s 冷却，方向变化>=2 + 振幅>=0.05（死区 0.008）。振幅门槛过滤打字等小范围动作，死区过滤微小抖动。
 
-2. **PresenceDetector 仅跟踪认识的人** (`is_recognized and name is not None`)。未识别的人不触发 `person_appeared`，避免陌生人反复触发。
+2. **PresenceDetector 消抖参数**：`disappear_threshold=8.0s`（消失容忍），`appear_threshold=2.0s`（连续出现确认）。仅跟踪认识的人 (`is_recognized and name is not None`)。未识别的人不触发 `person_appeared`，避免陌生人反复触发。出现确认要求连续检测到同一个人，中间任何一帧丢失即重置计时器。
 
-3. **WaveDetector 独立于人脸识别**，直接消费原始 BGR 帧。任何人（包含陌生人）挥手都能触发 `user_waving`。
+3. **WaveDetector 消抖参数**：`confirm_frames=3`，`direction_changes_min=2`，死区 0.008，振幅门槛 0.05，`cooldown_s=30.0`，`wrist_history` maxlen=20。独立于人脸识别，直接消费原始 BGR 帧。任何人（包含陌生人）挥手都能触发 `user_waving`。
 
 4. **线程通信**用 `deque + threading.Lock`，不用 `queue.Queue`。因为消费者是一次性 drain 全量事件（不需要阻塞等待），deque 更轻量。
 
@@ -192,25 +192,68 @@ FacePerceiver._loop (同步线程, ~8fps)
 
 ### 测试
 
-单元测试位于 `tests/vision/`，19 个用例全部通过：
+单元测试位于 `tests/vision/`，21 个用例全部通过：
 
 | 模块 | 测试数 | 覆盖点 |
 |------|--------|--------|
-| PresenceDetector | 9 | appeared/left 触发、去重、多人、消失阈值、再次出现 |
-| WaveDetector | 10 | _is_waving 算法、静止/漂移过滤、方向变化阈值、小抖动过滤、冷却、懒加载 |
+| PresenceDetector | 10 | appeared/left 触发、去重、多人、消失阈值、连续出现确认、再次出现 |
+| WaveDetector | 11 | _is_waving 算法、静止/漂移过滤、方向变化阈值、小抖动过滤、振幅门槛、冷却、懒加载 |
 
 WaveDetector 测试不依赖真实 HandLandmarker 模型（懒加载设计），直接测试纯算法逻辑。
 
-## ⚠️ 待实机测试
+## ⚠️ 实机测试问题追踪
 
-以下项目需要人类工程师在真实 Reachy Mini 硬件上验证：
+### 2026-06-02: 首次实机测试
+
+使用 `moss apps test body/reachy_mini` 进行测试。
+
+**现象：**
+- Perceiver 线程正常启动 + 运行（`[Perceiver] loop started, fps=8.0`、`[Perceiver] first frame: ...`、每 50 帧 heartbeat 正常输出）
+- PresenceDetector 正常（`[Perceiver] event: person_appeared ...` 有输出）
+- **WaveDetector 完全无输出** —— 无 model downloading、无 HandLandmarker loaded、无 detect 心跳、无 waving 检测
+
+**已排除的原因：**
+1. ~~Perceiver.start() 未调用~~ — 已修复（`main.py` 添加 `face_perceiver.start()`）
+2. ~~WaveDetector.detect() 是否需要单独启动~~ — 不需要。detect() 内部懒加载 `_ensure_loaded()`，首次调用自动下载模型 + 初始化 HandLandmarker
+
+**待排查：**
+1. `_version % 2 == 0` 分支是否被进入 → 已添加 `print("[Perceiver] calling wave_detector.detect()")` 诊断
+2. `WaveDetector.detect()` 内部是否抛出异常 → 已添加 try/except + print 包裹
+3. 如果分支进入了但 detect() 无输出，可能是 `_ensure_loaded()` 中 MediaPipe 模型下载或初始化失败，异常被旧的外层 `except Exception` 吞掉（当时只有 logger.exception，logger 在 moss apps test 中无输出）
+
+**Logger 问题：**
+- `moss apps test body/reachy_mini` 中所有 `logger.*` 输出均不可见，根因未定位（委托其他分身排查）
+- 临时方案：关键路径添加 `print()` 诊断
+
+### 2026-06-02: 参数调优后第二轮实机测试
+
+**现象：**
+- WaveDetector 模型加载 + 检测心跳正常（`[WaveDetector] detect #30, hand_found=...` 有输出）
+- 手部检测本身正常（`hand_found=True` 有输出）
+- **挥手检测率极低** —— 大部分挥手动作未被识别为 waving，`waving_counter` 很难积累到 `confirm_frames`
+
+**已尝试的调整：**
+- `confirm_frames`: 5 → 3
+- `direction_changes_min`: 3 → 2
+- `_wrist_history` maxlen: 15 → 20（检测窗口 ~5s）
+- 死区: 0.004 → 0.008
+- 新增振幅门槛: `max - min >= 0.05`
+- `hand_roi_bottom`: 0.7 → 1.0（全画面）
+
+**待进一步排查：**
+1. 实际挥手时 `wrist_x` 轨迹特征 —— 当前 `_is_waving` 只检测水平方向变化（x 轴），但自然挥手可能伴随大量 y 轴运动，导致 x 轴方向变化被稀释。可能需要改为综合位移向量分析。
+2. MediaPipe HandLandmarker 在机器人摄像头视角下的手部检测稳定性 —— 手部可能被头部/身体遮挡、距离过远导致检测不到。
+3. `_waving_counter` 衰减机制 —— 当前没手时 `waving_counter -= 1`（缓慢衰减），但挥手暂停一瞬就掉计数。可能需要保持计数更长时间。
+4. 整体检测管道延迟 —— 从挥手到触发 `user_waving` signal 的端到端延迟可能过长（ROI 裁剪 + HandLandmarker 推理 + 方向变化积累 + 确认帧），导致用户已经停止挥手后才触发。
+
+### 待实机测试（长期）
 
 1. **MediaPipe HandLandmarker 模型下载**：首次运行时能否正常从 Google CDN 下载模型文件。网络受限环境需手动放置 `hand_landmarker.task` 到 `~/.cache/moss_in_reachy_mini/`。
-2. **挥手检测灵敏度**：实际使用中 `direction_changes_min`(3)、`confirm_frames`(5)、`cooldown_s`(30) 参数是否需要调整。挥手速度、距离摄像头远近对检测率的影响。
+2. **挥手检测灵敏度**：`direction_changes_min=2`、`confirm_frames=3`、振幅门槛 0.05、死区 0.008 是否合适。挥手速度、距离对检测率的影响，以及打字等小动作是否还会误触发。
 3. **Signal 发送链路**：`CommandUtil.send_signal()` 在 WakenState.on_idle 上下文中是否能正常工作，大脑是否能正确接收并响应 `vision:user_waving` / `vision:person_appeared` / `vision:person_left`。
-4. **Presence 延迟**：`disappear_threshold=3.0s` 的离开检测延迟是否合适，是否会因为短暂的遮挡误触发 `person_left`。
-5. **CPU/GPU 负载**：FacePerceiver 线程增加 PresenceDetector（极轻量）和 WaveDetector（MediaPipe 隔帧推理）后的整体 CPU 占用。
-6. **WaveDetector ROI**：当前仅检测画面上部 70% 区域 (`hand_roi_top=0.0, hand_roi_bottom=0.7`)，实际挥手位置是否在此区域内。
+4. **Presence 消抖参数**：`disappear_threshold=8.0s` + `appear_threshold=2.0s` 是否合适，头部运动导致的短暂丢失是否还会误触发。
+5. **CPU/GPU 负载**：Perceiver 线程增加 PresenceDetector（极轻量）和 WaveDetector（MediaPipe 隔帧推理）后的整体 CPU 占用。
+6. **WaveDetector ROI**：当前全画面检测 (`hand_roi_top=0.0, hand_roi_bottom=1.0`)，全帧送入 HandLandmarker 的 CPU 负载是否可接受。
 
 ## Rejected Alternatives
 
