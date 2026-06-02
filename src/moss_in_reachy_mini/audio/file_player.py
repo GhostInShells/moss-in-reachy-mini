@@ -13,9 +13,6 @@ from reachy_mini import ReachyMini
 from moss_in_reachy_mini.audio.mixer import AudioMixer
 from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32
 
-logger = logging.getLogger(__name__)
-
-
 @dataclass
 class AudioPlaybackStatus:
     state: str = "idle"  # idle|playing|paused|stopped|error
@@ -54,7 +51,7 @@ def _normalize_pyav_audio_frame(raw: np.ndarray, out_frame, *, ch_out: int) -> n
     """Normalize PyAV audio frame ndarray to float32 (frames, channels).
 
     PyAV/FFmpeg can surface audio frames in multiple layouts depending on codec
-    and build options.
+    and build options.  Handles planar/interleaved, int/float formats.
     """
 
     arr = raw
@@ -84,6 +81,26 @@ def _normalize_pyav_audio_frame(raw: np.ndarray, out_frame, *, ch_out: int) -> n
     except Exception:
         is_planar = None
 
+    # -- detect integer format and normalise to [-1.0, 1.0] --
+    fmt_name = ""
+    try:
+        fmt_name = getattr(getattr(out_frame, "format", None), "name", "")
+    except Exception:
+        pass
+    is_s16 = "s16" in fmt_name
+    is_s32 = "s32" in fmt_name
+    is_u8 = "u8" in fmt_name
+
+    def _norm(a: np.ndarray) -> np.ndarray:
+        if is_s16:
+            return a.astype(np.float32, copy=False) / 32768.0
+        elif is_s32:
+            return a.astype(np.float32, copy=False) / 2147483648.0
+        elif is_u8:
+            return (a.astype(np.float32, copy=False) - 128.0) / 128.0
+        else:
+            return a.astype(np.float32, copy=False)
+
     # Normalize shape.
     if arr.ndim == 2:
         # Some builds return packed audio as a 2D row/col vector,
@@ -104,11 +121,14 @@ def _normalize_pyav_audio_frame(raw: np.ndarray, out_frame, *, ch_out: int) -> n
 
         # Planar: (channels, samples)
         if is_planar is True or (ch_in and arr.shape[0] == ch_in and arr.shape[0] <= 8):
-            arr = arr.T
+            arr = _norm(arr.T)
+        else:
+            arr = _norm(arr)
 
         if arr.shape[0] == 0:
             return np.zeros((0, max(1, ch_out)), dtype=np.float32)
     elif arr.ndim == 1:
+        arr = _norm(arr)
         # Packed interleaved: reshape to (samples, channels).
         if ch_in and ch_in > 1:
             if samples and arr.size == samples * ch_in:
@@ -123,7 +143,7 @@ def _normalize_pyav_audio_frame(raw: np.ndarray, out_frame, *, ch_out: int) -> n
         raise ValueError(f"Unsupported PyAV audio ndarray shape: {arr.shape}")
 
     arr = _ensure_channels(arr, ch_out)
-    arr = np.clip(arr.astype(np.float32, copy=False), -1.0, 1.0)
+    arr = np.clip(arr, -1.0, 1.0)
     return np.ascontiguousarray(arr)
 
 
@@ -142,9 +162,11 @@ class ReachyMiniAudioFilePlayer:
         mixer: AudioMixer,
         chunk_ms: int = 40,
         safety_delay_s: float = 0.2,
+        logger: logging.Logger | None = None,
     ) -> None:
         self._mini = mini
         self._mixer = mixer
+        self._logger = logger or logging.getLogger(__name__)
         self._chunk_ms = int(chunk_ms)
         self._safety_delay_s = float(safety_delay_s)
 
@@ -226,25 +248,38 @@ class ReachyMiniAudioFilePlayer:
 
     def _worker(self, source: str) -> None:
         started = False
+        t0 = time.monotonic()
+        self._logger.info("[audio] _worker START source=%s", source)
         try:
             started = self._stream_source(source)
+            elapsed = time.monotonic() - t0
             with self._lock:
                 if self._status.state not in {"stopped", "error"}:
                     self._status.state = "idle"
+            self._logger.info(
+                "[audio] _worker DONE source=%s elapsed=%.2fs started=%s state=%s",
+                source, elapsed, started, self._status.state,
+            )
         except Exception as e:
-            logger.exception("Audio playback failed")
+            elapsed = time.monotonic() - t0
+            self._logger.exception(
+                "[audio] _worker ERROR source=%s elapsed=%.2fs error=%s",
+                source, elapsed, e,
+            )
             with self._lock:
                 self._status.state = "error"
                 self._status.error = str(e)
         finally:
-            if started and self._on_finish is not None:
+            cb = self._on_finish
+            if started and cb is not None:
                 with self._lock:
                     state = self._status.state
                 if state == "idle":
+                    self._logger.info("[audio] _worker calling on_finish source=%s", source)
                     try:
-                        self._on_finish(source)
+                        cb(source)
                     except Exception:
-                        logger.exception("on_finish callback failed")
+                        self._logger.exception("[audio] on_finish callback failed")
 
     def _stream_source(self, source: str) -> bool:
         # Prefer PyAV when available (supports many codecs and URLs).
@@ -265,6 +300,15 @@ class ReachyMiniAudioFilePlayer:
             self._pause_started_ts = None
             self._paused_accum_s = 0.0
         pushed_frames = 0
+
+        if self._debug:
+            self._logger.debug(
+                "_stream_source: source=%s sr_out=%d ch_out=%d chunk_ms=%d",
+                source,
+                sr_out,
+                ch_out,
+                self._chunk_ms,
+            )
 
         if not disable_pyav:
             self._stream_with_pyav(
@@ -294,7 +338,7 @@ class ReachyMiniAudioFilePlayer:
         if data.size == 0:
             return False
 
-        logger.info(
+        self._logger.info(
             "Audio decode via soundfile: src=%s sr_in=%s shape=%s -> sr_out=%s ch_out=%s",
             source,
             sr_in,
@@ -334,169 +378,166 @@ class ReachyMiniAudioFilePlayer:
         try:
             stream = next((s for s in container.streams if s.type == "audio"), None)
             if stream is None:
+                self._logger.warning("[audio] No audio stream found in source=%s", source)
                 return
 
-            logger.info(
-                "Audio decode via PyAV: src=%s -> sr_out=%s ch_out=%s",
-                source,
-                sr_out,
-                ch_out,
+            # Source sample rate from the stream itself — never from a resampler.
+            src_sr = getattr(stream, "rate", None) or getattr(stream, "sample_rate", None) or 0
+            if not src_sr:
+                src_sr = sr_out
+
+            # Log stream metadata for diagnosing format issues.
+            try:
+                codec_name = getattr(stream.codec_context, "name", "?") if stream.codec_context else "?"
+            except Exception:
+                codec_name = "?"
+            try:
+                fmt_obj = getattr(stream.codec_context, "format", None) if stream.codec_context else None
+                fmt_name = getattr(fmt_obj, "name", "?") if fmt_obj else "?"
+            except Exception:
+                fmt_name = "?"
+            try:
+                layout_obj = getattr(stream, "layout", None)
+                stream_ch = int(getattr(layout_obj, "channels", 0) or 0) if layout_obj else 0
+            except Exception:
+                stream_ch = 0
+
+            self._logger.info(
+                "[audio] PyAV stream: src=%s codec=%s fmt=%s sr=%d ch=%d "
+                "-> sr_out=%d ch_out=%d batch_frames=%d",
+                source, codec_name, fmt_name, src_sr, stream_ch,
+                sr_out, ch_out, max(1, int(src_sr // 2)),
             )
 
-            # duration is in microseconds for container.duration.
             if container.duration is not None:
+                dur_s = float(container.duration) / 1_000_000.0
+                self._logger.info("[audio] container duration=%.1fs", dur_s)
                 with self._lock:
-                    self._status.duration_s = float(container.duration) / 1_000_000.0
+                    self._status.duration_s = dur_s
 
-            layout = "stereo" if ch_out == 2 else ("mono" if ch_out == 1 else None)
-            # IMPORTANT:
-            # Do NOT request PyAV/FFmpeg to change the sample rate here.
-            #
-            # On some environments (notably macOS with multiple ffmpeg dylibs
-            # from cv2 + av), we observed cases where the output frame reports
-            # `sample_rate == sr_out` (e.g. 16000) while the PCM data still
-            # behaves like the input rate (e.g. 48000), resulting in a slowed
-            # down playback when pushed into a 16k output stream.
-            #
-            # We therefore only use the resampler to convert sample format/layout
-            # to float, and always do sample-rate conversion ourselves using
-            # `_resample_f32` when needed.
-            resampler = av.audio.resampler.AudioResampler(format="flt", layout=layout)
+            # Resample in batches (~0.5 s of source audio) to minimise
+            # FIR filter edge artefacts at chunk boundaries.
+            src_batch_frames = max(1, int(src_sr // 2))  # 0.5 s at source rate
 
-            logged_rates = False
-            pushed_any = False
-
-            src_sr: int | None = None
-            src_chunk_frames: int | None = None
-
-            # Buffer in the *source* sample rate domain (e.g. 48k). We resample
-            # in bigger chunks to reduce Python overhead and avoid underruns
-            # (which can sound like "slow playback").
             src_buffer: list[np.ndarray] = []
             src_buffered_frames = 0
+            pushed_any = False
+            batch_count = 0
+            frame_count = 0
 
             for packet in container.demux(stream):
                 if self._stop.is_set():
+                    self._logger.info(
+                        "[audio] decode loop BREAK (_stop) after %d batches %d frames",
+                        batch_count, frame_count,
+                    )
                     break
 
-                # Pause gate: blocks pushing new PCM (buffered audio may still play).
                 self._pause_gate.wait()
                 if self._stop.is_set():
+                    self._logger.info("[audio] decode loop BREAK (_stop after pause_gate)")
                     break
 
                 for frame in packet.decode():
                     if self._stop.is_set():
+                        self._logger.info("[audio] decode loop BREAK (_stop in frame loop)")
                         break
                     self._pause_gate.wait()
 
                     if frame is None:
                         continue
 
-                    # Resample to output format/rate/layout.
-                    # NOTE: PyAV may return a single frame or a list of frames.
-                    res = resampler.resample(frame)
-                    if res is None:
-                        continue
+                    frame_count += 1
 
-                    frames = res if isinstance(res, list) else [res]
-                    for out_frame in frames:
-                        if out_frame is None:
-                            continue
+                    # Process raw decoded frame — no PyAV resampler.
+                    raw_arr = frame.to_ndarray()
+                    arr = _normalize_pyav_audio_frame(raw_arr, frame, ch_out=ch_out)
 
-                        frame_sr = getattr(out_frame, "sample_rate", None) or getattr(out_frame, "rate", None)
-                        if not logged_rates:
-                            try:
-                                in_sr = getattr(frame, "sample_rate", None) or getattr(frame, "rate", None)
-                                logger.info(
-                                    "PyAV frame rates: in_sr=%s out_sr=%s target_sr=%s",
-                                    in_sr,
-                                    frame_sr,
-                                    sr_out,
-                                )
-                            except Exception:
-                                pass
-                            logged_rates = True
+                    # Log first frame for format diagnostics.
+                    if frame_count == 1:
+                        self._logger.info(
+                            "[audio] first frame: raw_shape=%s norm_shape=%s "
+                            "min=%.4f max=%.4f mean=%.6f",
+                            raw_arr.shape, arr.shape,
+                            float(arr.min()), float(arr.max()), float(arr.mean()),
+                        )
 
-                        if frame_sr is not None and int(frame_sr) > 0:
-                            cur_sr = int(frame_sr)
-                        else:
-                            # Fallback: use stream/sample rate.
-                            maybe = getattr(frame, "sample_rate", None) or getattr(frame, "rate", None)
-                            cur_sr = int(maybe) if maybe else sr_out
+                    src_buffer.append(arr)
+                    src_buffered_frames += int(arr.shape[0])
 
-                        if src_sr is None:
-                            src_sr = cur_sr
-                            # How many source frames correspond to one output chunk.
-                            src_chunk_frames = max(1, int(round(frames_per_chunk * float(src_sr) / float(sr_out))))
-                            logger.info(
-                                "PyAV stream inferred src_sr=%s -> sr_out=%s, src_chunk_frames=%s",
-                                src_sr,
-                                sr_out,
-                                src_chunk_frames,
-                            )
-                        elif cur_sr != src_sr:
-                            # Rare for typical files; ignore mismatch and treat as src_sr.
-                            cur_sr = src_sr
-
-                        raw_arr = out_frame.to_ndarray()
-                        arr = _normalize_pyav_audio_frame(raw_arr, out_frame, ch_out=ch_out)
-                        if self._debug:
-                            try:
-                                logger.info(
-                                    "PyAV frame: raw_shape=%s samples=%s layout=%s planar=%s -> norm_shape=%s",
-                                    tuple(getattr(raw_arr, "shape", ())),
-                                    getattr(out_frame, "samples", None),
-                                    getattr(getattr(out_frame, "layout", None), "name", None),
-                                    getattr(getattr(out_frame, "format", None), "is_planar", None),
-                                    tuple(arr.shape),
-                                )
-                            except Exception:
-                                pass
-
-                        # Buffer at source sample rate.
-                        src_buffer.append(arr)
-                        src_buffered_frames += int(arr.shape[0])
-
-                    # Keep latency bounded: push roughly in frames_per_chunk.
-                    if src_sr is None or src_chunk_frames is None:
-                        continue
-
-                    while src_buffered_frames >= src_chunk_frames and not self._stop.is_set():
+                    while src_buffered_frames >= src_batch_frames and not self._stop.is_set():
                         self._pause_gate.wait()
 
-                        chunk_src = self._pop_from_buffer(src_buffer, src_chunk_frames)
-                        src_buffered_frames -= int(chunk_src.shape[0])
+                        batch_src = self._pop_from_buffer(src_buffer, src_batch_frames)
+                        src_buffered_frames -= int(batch_src.shape[0])
+                        batch_count += 1
 
                         if src_sr != sr_out:
-                            chunk = _resample_f32(chunk_src, origin_rate=src_sr, target_rate=sr_out)
+                            batch = _resample_f32(batch_src, origin_rate=src_sr, target_rate=sr_out)
                         else:
-                            chunk = chunk_src
+                            batch = batch_src
 
+                        # Log every batch with min/max/mean — silence (mean≈0) is a red flag.
+                        batch_min = float(batch.min())
+                        batch_max = float(batch.max())
+                        batch_mean = float(batch.mean())
+                        if batch_count % 50 == 1 or abs(batch_mean) < 1e-6:
+                            self._logger.info(
+                                "[audio] push batch #%d: src_frames=%d out_frames=%d "
+                                "shape=%s min=%.4f max=%.4f mean=%.6f%s",
+                                batch_count,
+                                int(batch_src.shape[0]),
+                                int(batch.shape[0]),
+                                batch.shape,
+                                batch_min, batch_max, batch_mean,
+                                " <<< NEAR-SILENCE" if abs(batch_mean) < 1e-6 else "",
+                            )
+
+                        # Push entire batch to mixer at once — do NOT split
+                        # into small chunks with per-chunk pacing, which would
+                        # block the decode loop and starve the buffer.
                         self._mixer.push(
                             "music",
-                            chunk,
+                            batch,
                             rate=sr_out,
                             channels=ch_out,
                         )
                         pushed_any = True
-                        pushed_frames_ref[0] += int(chunk.shape[0])
+                        pushed_frames_ref[0] += int(batch.shape[0])
                         self._pace(sr_out=sr_out, pushed_frames=pushed_frames_ref[0])
 
             # Flush remaining buffered audio.
+            tail_frames = src_buffered_frames
             if not self._stop.is_set() and src_buffer:
                 tail_src = np.concatenate(src_buffer, axis=0) if len(src_buffer) > 1 else src_buffer[0]
-                if src_sr is not None and src_sr != sr_out:
+                if src_sr != sr_out:
                     tail = _resample_f32(tail_src, origin_rate=src_sr, target_rate=sr_out)
                 else:
                     tail = tail_src
 
-                self._push_in_chunks(
+                self._logger.info(
+                    "[audio] tail flush: src_frames=%d out_frames=%d "
+                    "total_batches=%d total_frames=%d",
+                    int(tail_src.shape[0]), int(tail.shape[0]),
+                    batch_count, frame_count,
+                )
+
+                self._mixer.push(
+                    "music",
                     tail,
-                    sr_out=sr_out,
-                    frames_per_chunk=frames_per_chunk,
-                    pushed_frames_ref=pushed_frames_ref,
+                    rate=sr_out,
+                    channels=ch_out,
                 )
                 pushed_any = pushed_any or bool(tail.size)
+                pushed_frames_ref[0] += int(tail.shape[0])
+            else:
+                reason = "_stop" if self._stop.is_set() else "empty buffer"
+                self._logger.info(
+                    "[audio] no tail flush (%s): batches=%d frames=%d "
+                    "pushed_frames=%d tail_frames=%d",
+                    reason, batch_count, frame_count,
+                    pushed_frames_ref[0], tail_frames,
+                )
         finally:
             try:
                 container.close()
@@ -507,8 +548,13 @@ class ReachyMiniAudioFilePlayer:
             raise RuntimeError(f"PyAV decoded no playable audio frames: source={source}")
 
         # Allow device buffer to finish.
-        # We typically keep ~self._target_buffer_s of audio queued.
-        time.sleep(max(self._safety_delay_s, float(self._target_buffer_s) + 0.2))
+        safety = max(self._safety_delay_s, float(self._target_buffer_s) + 0.2)
+        self._logger.info(
+            "[audio] decode done: batches=%d frames=%d pushed=%d "
+            "sleeping %.2fs for buffer drain",
+            batch_count, frame_count, pushed_frames_ref[0], safety,
+        )
+        time.sleep(safety)
 
     @staticmethod
     def _pop_from_buffer(buffer: list[np.ndarray], frames: int) -> np.ndarray:
@@ -563,7 +609,11 @@ class ReachyMiniAudioFilePlayer:
         time.sleep(self._safety_delay_s)
 
     def _pace(self, *, sr_out: int, pushed_frames: int) -> None:
-        """Keep a small buffer ahead of playback, avoiding underruns."""
+        """Keep a small buffer ahead of playback, avoiding underruns.
+
+        Sleeps in small increments, checking _stop between each, so that
+        stop/pause commands remain responsive even when the buffer is large.
+        """
 
         now = time.monotonic()
 
@@ -582,11 +632,43 @@ class ReachyMiniAudioFilePlayer:
         played_est = elapsed_s * float(sr_out)
         buffered = max(0.0, float(pushed_frames) - played_est)
         target = float(self._target_buffer_s) * float(sr_out)
+
+        if self._debug:
+            self._logger.debug(
+                "_pace: pushed=%d played_est=%d buffered=%d target=%d elapsed=%.3f",
+                pushed_frames,
+                int(played_est),
+                int(buffered),
+                int(target),
+                elapsed_s,
+            )
+
+        # Warn when buffer drops below 25% of target — underrun risk.
+        if buffered < target * 0.25:
+            self._logger.warning(
+                "[audio] _pace LOW BUFFER: pushed=%d played_est=%d "
+                "buffered=%d target=%d elapsed=%.3f",
+                pushed_frames, int(played_est),
+                int(buffered), int(target), elapsed_s,
+            )
+
         if buffered > target:
-            # Sleep just enough to get close to the target buffer.
             sleep_s = (buffered - target) / float(sr_out)
             if sleep_s > 0:
-                time.sleep(min(sleep_s, 0.1))
+                # Sleep in small steps, checking _stop between each so
+                # stop/pause remain responsive.
+                slept = 0.0
+                while sleep_s > 0 and not self._stop.is_set():
+                    s = min(sleep_s, 0.1)
+                    time.sleep(s)
+                    sleep_s -= s
+                    slept += s
+                if self._stop.is_set() and sleep_s > 0:
+                    self._logger.warning(
+                        "[audio] _pace sleep interrupted by _stop: "
+                        "slept=%.3fs remaining=%.3fs pushed=%d buffered=%d",
+                        slept, sleep_s, pushed_frames, int(buffered),
+                    )
 
         # Update status based on estimated played time (not pushed time), so we
         # don't jump to EOF instantly.

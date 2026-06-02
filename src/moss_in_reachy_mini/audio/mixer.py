@@ -223,7 +223,6 @@ class AudioMixer:
         max_queue: int = 400,
         drop_policy: str = "drop_oldest",
     ) -> OutputSubscription:
-        self.start()
         sub = _OutputSubscriber(
             name=name,
             q=queue.Queue(maxsize=max(1, int(max_queue))),
@@ -358,6 +357,7 @@ class AudioMixer:
 
     def _loop(self) -> None:
         next_ts = time.monotonic()
+        silent_ticks = 0  # consecutive silent iterations
         while not self._stop.is_set():
             try:
                 self._ensure_output_open()
@@ -369,6 +369,18 @@ class AudioMixer:
                     self._output_to_hardware(mixed)
                 self._fanout_to_subscribers(mixed)
                 next_ts = self._sleep_till_next(next_ts, frames, sr)
+
+                # Detect sustained buffer underrun for enabled sources.
+                music_src = next((s for s in sources if s.name == "music"), None)
+                if music_src is not None and music_src.enabled and not music_src.buffers:
+                    silent_ticks += 1
+                    if silent_ticks == 1 or silent_ticks % 50 == 0:
+                        self._logger.warning(
+                            "[mixer] music source ENABLED but buffer EMPTY for %d ticks (~%.1fs)",
+                            silent_ticks, silent_ticks * self._chunk_ms / 1000.0,
+                        )
+                else:
+                    silent_ticks = 0
             except Exception as e:
                 self._logger.warning("AudioMixer loop error: %s", e)
                 time.sleep(0.05)
@@ -382,4 +394,6 @@ class AudioMixerProvider(Provider[AudioMixer]):
     def factory(self, con: IoCContainer) -> AudioMixer:
         logger = con.force_fetch(LoggerItf)
         mini = con.force_fetch(ReachyMini)
-        return AudioMixer(mini, logger=logger, max_output_buffers=3)
+        mixer = AudioMixer(mini, logger=logger, max_output_buffers=3)
+        mixer.start()
+        return mixer

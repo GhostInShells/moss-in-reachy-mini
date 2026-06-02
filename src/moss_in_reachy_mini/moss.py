@@ -31,6 +31,7 @@ class MossInReachyMini:
         vision: Vision,
         music: Music,
         video_recorder: VideoRecorder | None = None,
+        rgb=None,
         logger: LoggerItf = None,
 
     ):
@@ -46,6 +47,7 @@ class MossInReachyMini:
         self._vision = vision
         self._music = music
         self._video_recorder = video_recorder
+        self._rgb = rgb
 
     # -- context messages -----------------------------------------------------
 
@@ -90,6 +92,8 @@ class MossInReachyMini:
         ]
         if self._video_recorder is not None:
             channels.append(self._video_recorder.as_channel())
+        if self._rgb is not None:
+            channels.append(self._rgb)
         channel.import_channels(*channels)
 
         return channel
@@ -97,7 +101,6 @@ class MossInReachyMini:
     # -- lifecycle ------------------------------------------------------------
 
     async def bootstrap(self):
-        self._mini.__enter__()
         runtime = ChannelCtx.runtime()
         if isinstance(runtime, StatefulChannelRuntime):
             await runtime.switch_state("waken")
@@ -112,4 +115,6 @@ class ReachyMiniProvider(Provider[ReachyMini]):
         return True
 
     def factory(self, con: IoCContainer) -> ReachyMini:
-        return ReachyMini()
+        m = ReachyMini(log_level="WARNING")
+        m.__enter__()
+        return m

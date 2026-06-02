@@ -75,7 +75,7 @@ async def main(matrix: Matrix) -> None:
     # explicitly during app init so the GStreamer playback pipeline is fully
     # initialised before any TTS or sound-file push arrives.
     mixer = matrix.container.force_fetch(AudioMixer)
-    player = ReachyMiniAudioFilePlayer(mini, mixer=mixer)
+    player = ReachyMiniAudioFilePlayer(mini, mixer=mixer, logger=logger)
 
     # -- sound --
     sound_storage = ws.assets().sub_storage("audio")

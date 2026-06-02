@@ -10,7 +10,7 @@ from ghoshell_moss.core.concepts.channel import ChannelCtx
 from ghoshell_moss.core.concepts.command import PyCommand
 from reachy_mini import ReachyMini
 
-from framework.vision.perceiver import FacePerceiver
+from framework.vision.perceiver import Perceiver
 from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
@@ -27,7 +27,7 @@ class WakenState(BaseReachyState):
         self,
         mini: ReachyMini,
         head_tracker: HeadTracker,
-        perceiver: FacePerceiver,
+        perceiver: Perceiver,
         body: Body,
         head: Head,
         antennas: Antennas,
@@ -87,6 +87,11 @@ class WakenState(BaseReachyState):
         }
 
         self._own_commands.update({
+            "download_music": PyCommand(
+                self._music.download_music,
+                name="download_music",
+                blocking=False,
+            ),
             "play_music": PyCommand(
                 self._music.play_music,
                 name="play_music",
@@ -168,9 +173,10 @@ class WakenState(BaseReachyState):
         signal_name, desc_fn = entry
         description = desc_fn(evt)
         self.logger.info("WakenState sending signal: %s — %s", signal_name, description)
+        print("[WakenState] sending signal: %s — %s" % (signal_name, description))
         try:
             signal = Signal.new(
-                signal_name,
+                "input",
                 Message.new().with_content(Text(text=description)),
                 priority=Priority.INFO,
                 description=f"waken vision event: {evt.type}",

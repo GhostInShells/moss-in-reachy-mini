@@ -67,6 +67,7 @@ class TestOutputSubscription:
 
     def test_subscribe_and_receive(self):
         mixer = _TestMixer()
+        mixer.start()
         sub = mixer.subscribe_output("test_sub", max_queue=100)
         # Push some audio through a source so the mixer has data to mix.
         mixer.set_enabled("tts", True)
@@ -85,6 +86,7 @@ class TestOutputSubscription:
 
     def test_drain_clears_queue(self):
         mixer = _TestMixer()
+        mixer.start()
         sub = mixer.subscribe_output("test_drain", max_queue=100)
         mixer.set_enabled("tts", True)
         mixer.push("tts", np.ones((320, 2), dtype=np.float32) * 0.5, rate=16000, channels=2)
@@ -100,6 +102,7 @@ class TestOutputSubscription:
 
     def test_unsubscribe_stops_delivery(self):
         mixer = _TestMixer()
+        mixer.start()
         sub = mixer.subscribe_output("test_unsub", max_queue=100)
         mixer.set_enabled("tts", True)
         mixer.push("tts", np.ones((320, 2), dtype=np.float32) * 0.5, rate=16000, channels=2)
