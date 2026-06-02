@@ -3,7 +3,7 @@ title: Live Optimization
 status: in-progress
 priority: P1
 created: 2026-05-31
-updated: 2026-05-31
+updated: 2026-06-02
 depends:
 - moss-upgrade
 description: 直播 signal 链路优化：补齐 B 站弹幕采集，引入专用 live signal type 和 LiveSignalNucleus 替代手动聚合循环。
@@ -80,9 +80,19 @@ B 站弹幕协议为自定义二进制协议（头部 16 字节 + JSON body）�
 - `InputSignalNucleus` 是纯 Python，无外部依赖，`LiveSignalNucleus` 可以继承或组合它
 - suppress 逻辑需区分"礼物立即触发"和"普通事件等一批"，按 description 判断事件类型
 
+## Progress
+
+- [x] B 站弹幕采集接入（`bilibili_live.py` + `.moss_ws/apps/live/bilibili/main.py`）
+- [x] 抖音直播 app（`.moss_ws/apps/live/douyin/main.py`）
+- [ ] `LiveSignalNucleus` 实现（替代两个 app 的手动聚合循环）
+- [ ] app 侧删聚合循环，改用 `add_signal("live", ...)`
+- [ ] prompt 移至 nucleus 注入 Impulse `reaction_instruction`
+
 ## Validation
 
 2026-05-29 验证了抖音直播 app 完整链路：WebSocket 接收事件 → BarrageClassifier 分类 → EventBuffer → realtime_queue 触发回调 / 聚合循环 → `add_input_signal` → ghost 消费。
+
+2026-06-02 B 站弹幕采集完整接入，结构与抖音 app 对称；两个 app 均仍保留手动聚合循环，待 LiveSignalNucleus 完成后清除。
 
 ## Rejected Alternatives
 
