@@ -6,10 +6,10 @@ description: 将 reachy_mini SDK 从 1.3.1 升级到 1.7.3，适配 GStreamer �
   等 API 变更，覆盖音频/视觉/运控三个模块。
 milestone: null
 priority: P0
-status: in-progress
-status_note: 'Phase 1 已完成（sim 模式测试通过）；Phase 2: 细节优化；Phase 3: 新功能引入'
+status: completed
+status_note: Phase 1+2 done, Phase 3 assessed as out of scope
 title: Reachy Mini Sdk Upgrade
-updated: '2026-05-31'
+updated: '2026-06-01'
 ---
 
 # Reachy Mini SDK Upgrade
@@ -53,25 +53,37 @@ updated: '2026-05-31'
 | `.moss_ws/src/MOSS/modes/default/providers.py` | 注册 `AudioMixerProvider` | Provider 注册 |
 | `body/reachy_mini/main.py` | 无需改动：`connection_mode='auto'`、`spawn_daemon=False` 均为默认值 | 默认值已正确 |
 
-### Phase 2：细节优化
+### Phase 2：细节优化（2026-06-01）
 
 目标：消除技术债，代码更干净。
 
-- 消除 mixer/file_player 重复代码（~60 行）
-- 强制 mixer 为唯一输出路径（移除 file_player 直接 push 分支）
-- `_sync_output_format()` 删除
-- `set_max_output_buffers()` 替换 env var hack
-- AudioMixer singleton 共享
+- ~~消除 mixer/file_player 重复代码（~60 行）~~ → Phase 1 已删除
+- ~~`_sync_output_format()` 删除~~ → Phase 1 已删除
+- 强制 mixer 为唯一输出路径（移除 file_player 直接 push 分支）✅
+- `set_max_output_buffers()` 替换 env var hack ✅
+- AudioMixer singleton 共享 → Provider 已声明 singleton，但 main.py 仍手动构造绕过容器
 
-### Phase 3：新功能引入
+#### 实际改动记录
 
-目标：利用 1.7.3 新 API 增强机器人能力。
+| 文件 | 变更 | 原因 |
+|------|------|------|
+| `audio/file_player.py` | `mixer` 参数从可选改为必选；删除 `_ensure_output_open()` 方法；`pause()`/`resume()`/`stop()`/`play()` 删除无 mixer 分支；`_stream_with_pyav()` 和 `_push_in_chunks()` 删除 `push_audio_sample` fallback 及所有 `_ensure_output_open()` 调用 | mixer 强制为唯一输出路径 |
+| `audio/mixer.py` | `AudioMixerProvider.factory()` 删除 `REACHY_MINI_MIXER_MAX_OUTPUT_BUFFERS` env var 读取；删除 `import os` | SDK 的 `set_max_output_buffers()` 已在 `_ensure_output_open()` 中调用 |
+| `body/reachy_mini/main.py` | `ReachyMiniAudioFilePlayer(mini, mixer=mixer)` 替代 `player._mixer = mixer` monkey-patch | mixer 必选后支持显式构造
 
-- `cancel_move()` → `cancel_performance` 命令暴露给 LLM
-- `goto_target()` → `Head.move()` 加插值风格
-- `release_media()`/`acquire_media()` → MicHub 硬件所有权
-- `get_DoA()` → 多模态声源注意力
-- IMU → 姿态感知辅助状态切换
+### Phase 3：新功能引入（不做，2026-06-01 评估）
+
+结论：SDK 升级的目标是适配 1.7.3 API 变更，不是引入新功能。以下五项评估后均不纳入本次升级范围。
+
+| 功能 | 不做原因 |
+|------|----------|
+| `cancel_move()` → `cancel_performance` 命令 | MOSS 框架原生支持动作取消，无需额外暴露 |
+| `goto_target()` 插值风格 | 四种插值用户感知差异极小，当前 `HeadMove` 已满足需求；属于 API 存在就忍不住用的诱惑，非真实需求 |
+| `release_media()`/`acquire_media()` | MicHub PyAudio 和 daemon GStreamer 未出现实际设备冲突，等遇到再修 |
+| `get_DoA()` 声源定位 | 依赖 ReSpeaker 硬件，多数配置无此硬件，写了也是优雅降级 |
+| IMU 姿态感知 | 多数配置无 IMU 硬件；即便有，改动量小但价值有限 |
+
+原则：不在这次升级中引入新能力。新功能应有独立 feature workstream，有明确的用户场景驱动，而非对着 SDK changelog 脑补需求。
 
 ## Key Decisions
 

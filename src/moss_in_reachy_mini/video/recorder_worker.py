@@ -17,8 +17,7 @@ from ghoshell_container import Container, IoCContainer, Provider
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.mic_hub import MicHub, MicSubscription
-from moss_in_reachy_mini.camera.camera_worker import CameraWorker
-from moss_in_reachy_mini.camera.frame_hub import FrameHub
+from framework.vision.frame_source import FrameSource
 from moss_in_reachy_mini.video.recorder_debug_logger import get_video_recorder_logger
 from moss_in_reachy_mini.video.settings import VideoRecordSettings
 
@@ -53,7 +52,7 @@ class _StartRequest:
 class VideoRecorderWorker:
     """Background A/V recorder.
 
-    - Video: from FrameHub (single camera capture source)
+    - Video: from FrameSource (single camera capture source)
     - Audio output: tapped from ReachyMiniStreamPlayer (push_output_audio)
     - Audio input: recorded from system microphone via PyAudio (optional)
     - Mux/encode: ffmpeg subprocess
@@ -62,8 +61,7 @@ class VideoRecorderWorker:
     def __init__(
         self,
         mini: ReachyMini,
-        frame_hub: FrameHub,
-        camera_worker: CameraWorker | None,
+        frame_source: FrameSource,
         storage: Storage,
         *,
         fps: int = 10,
@@ -73,7 +71,6 @@ class VideoRecorderWorker:
         x264_crf: int = 18,
         x264_preset: str = "fast",
         audio_bitrate_kbps: int = 256,
-        frame_source: str = "raw",
         scale: str = "",
         max_width: int = 0,
         max_height: int = 0,
@@ -81,15 +78,13 @@ class VideoRecorderWorker:
         container: IoCContainer | None = None,
     ):
         self._mini = mini
-        self._frame_hub = frame_hub
-        self._camera_worker = camera_worker
+        self._frame_source = frame_source
         self._storage = storage
         self._fps = max(1, int(fps))
         self._mic_enabled = mic_enabled
         self._x264_crf = int(x264_crf)
         self._x264_preset = (x264_preset or "fast").strip()
         self._audio_bitrate_kbps = int(audio_bitrate_kbps)
-        self._frame_source = (frame_source or "raw").strip().lower()
         self._scale = (scale or "").strip()
         self._max_width = max(0, int(max_width))
         self._max_height = max(0, int(max_height))
@@ -272,25 +267,9 @@ class VideoRecorderWorker:
             except Exception:
                 return False
 
-    def _is_annotated(self) -> bool:
-        return self._frame_source in ("annotated", "anno", "overlay")
-
     def _get_latest_video_frame(self) -> Optional[np.ndarray]:
-        """Return frame in RGB format."""
-        if self._is_annotated():
-            if self._camera_worker is None:
-                return None
-            cam_frame = self._camera_worker.get_latest_frame()
-            if cam_frame is None or cam_frame.image is None:
-                return None
-            # CameraWorker stores RGB already
-            return cam_frame.image.copy()
-
-        raw = self._frame_hub.get_latest_frame()
-        if raw is None:
-            return None
-        # FrameHub provides BGR from SDK; convert to RGB
-        return raw[:, :, ::-1].copy()
+        """Return frame in BGR format from FrameSource (zero-copy)."""
+        return self._frame_source.get_frame()
 
     # ---- Internals ----
 
@@ -320,7 +299,7 @@ class VideoRecorderWorker:
 
         # Wait for first frame to know width/height.
         # IMPORTANT: do NOT call `mini.media.get_frame()` here, as the camera capture
-        # loop should be centralized in FrameHub to avoid concurrent camera access.
+        # should go through FrameSource to avoid concurrent camera access.
         start_at = time.time()
         frame = None
         while frame is None and time.time() - start_at < 5.0:
@@ -344,7 +323,7 @@ class VideoRecorderWorker:
             "-f",
             "rawvideo",
             "-pix_fmt",
-            "rgb24",
+            "bgr24",
             "-s",
             f"{width}x{height}",
             "-r",
@@ -664,7 +643,7 @@ class VideoRecorderWorker:
             "has_audio_out": result.has_audio_out,
             "has_audio_in": result.has_audio_in,
             "keep_tmp": self._keep_tmp,
-            "frame_source": self._frame_source,
+            "frame_source": "raw",
             "fps": self._fps,
             "scale": self._scale,
             "max_width": self._max_width,
@@ -792,8 +771,6 @@ class VideoRecorderWorker:
             pa.terminate()
 
     def _loop(self) -> None:
-        self._frame_hub.start()
-
         last_frame_at = 0.0
         frame_interval = 1.0 / self._fps
         last_heartbeat_at = 0.0
@@ -896,8 +873,7 @@ class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
 
     def factory(self, con: IoCContainer) -> VideoRecorderWorker:
         mini = con.force_fetch(ReachyMini)
-        frame_hub = con.force_fetch(FrameHub)
-        camera_worker = con.get(CameraWorker)
+        frame_source = con.force_fetch(FrameSource)
         ws = con.force_fetch(Workspace)
         storage = ws.runtime().sub_storage("video_records")
         if not hasattr(storage, "abspath"):
@@ -907,8 +883,7 @@ class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
 
         return VideoRecorderWorker(
             mini=mini,
-            frame_hub=frame_hub,
-            camera_worker=camera_worker,
+            frame_source=frame_source,
             storage=storage,
             fps=cfg.video_record_fps,
             mic_enabled=cfg.video_record_mic_enabled,
@@ -917,7 +892,6 @@ class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
             x264_crf=cfg.video_record_x264_crf,
             x264_preset=cfg.video_record_x264_preset,
             audio_bitrate_kbps=cfg.video_record_audio_bitrate_kbps,
-            frame_source=cfg.video_record_frame_source,
             scale=cfg.video_record_scale,
             max_width=cfg.video_record_max_width,
             max_height=cfg.video_record_max_height,

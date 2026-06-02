@@ -1,13 +1,14 @@
 ---
-title: Vision Optimization
-status: draft
-priority: P1
 created: 2026-05-30
-updated: 2026-05-31
-depends: [moss-upgrade]
-milestone:
-description: >-
-  重构视觉模块的线程模型、类拓扑和项目结构，修复已知的线程安全和内存泄漏问题。
+depends:
+- moss-upgrade
+description: 重构视觉模块的线程模型、类拓扑和项目结构；基于 MOSS 原生架构重新设计人脸录入流程，使其成为可独立复用的 App。
+milestone: null
+priority: P1
+status: completed
+status_note: Phase 1-3 全部完成。人脸录入独立为 face-enrollment-app feature。
+title: Vision Optimization
+updated: '2026-06-01'
 ---
 
 # Vision Optimization
@@ -16,72 +17,110 @@ description: >-
 
 > 第一次接手这个 feature 先看这里。**必须看完架构图再往下读。**
 
-**一句话**：把当前 4 线程、6 文件、CameraWorker 一头独大的混乱视觉模块，重构成 3 线程、5 文件、FrameProcessor 单一入口的精简架构。
+**一句话**：把当前 4 线程、6 文件、CameraWorker 一头独大的混乱视觉模块，重构成以 FacePerceiver 为感知核心、FrameSource 协议解耦硬件、独立消费者各取所需的精简架构。
 
 **目标架构图**：
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                                                                   │
-│  ┌──────────────────────────────────────────────────────────┐    │
-│  │         FrameProcessor [thread, max 25fps]                 │    │
-│  │                                                            │    │
-│  │  职责: 采集 + 检测 + 识别。                                │    │
-│  │  输出: ProcessedFrame { image, positions[], timestamp }   │    │
-│  │                                                            │    │
-│  │  _loop() 每帧执行:                                          │    │
-│  │    1. mini.media.get_frame() — 唯一摄像头读点              │    │
-│  │    2. 慢路径 (每 N 帧): detector + recognizer → 更新缓存   │    │
-│  │    3. 快路径 (每帧): raw.copy() + 缓存 → ProcessedFrame   │    │
-│  │    4. Lock 内替换 _latest, version++                     │    │
-│  │    5. 自适应 sleep 补齐 25fps 间隔                        │    │
-│  │                                                            │    │
-│  │  ┌──────────────────────────────────────────────────┐      │    │
-│  │  │ 内部 (同线程调用，零锁):                           │      │    │
-│  │  │  FaceDetector        FaceRecognizer [Lock]        │      │    │
-│  │  │  InsightFace          known_faces CRUD            │      │    │
-│  │  └──────────────────────────────────────────────────┘      │    │
-│  │                                                            │    │
-│  │  public:                                                   │    │
-│  │    get_latest() → (ProcessedFrame | None, version: int)   │    │
-│  │    start() / stop()                                        │    │
-│  └────────────────────────┬─────────────────────────────────┘    │
-│                           │                                       │
-│                    get_latest()                                    │
-│                           │                                       │
-│     ┌─────────────────────┼───────────────────┐                   │
-│     ▼                     ▼                   ▼                   │
-│  ┌──────────────┐  ┌─────────────────┐  ┌──────────────────┐     │
-│  │ HeadTracker  │  │ Vision + Head   │  │ VideoRecorder    │     │
-│  │ [async task] │  │ [async]         │  │ [thread]          │     │
-│  │              │  │                 │  │                   │     │
-│  │ set_target() │  │ look()          │  │ image → ffmpeg   │     │
-│  │  → run() 循环│  │ enroll()        │  │                   │     │
-│  │              │  │ context_msgs()  │  │                   │     │
-│  │ run():       │  │                 │  │                   │     │
-│  │  find target │  │                 │  │                   │     │
-│  │  look_at()   │  │                 │  │                   │     │
-│  │  SmoothFilter│  │                 │  │                   │     │
-│  │  set_target()│  │                 │  │                   │     │
-│  │              │  │                 │  │                   │     │
-│  │ track_lost:  │  │                 │  │                   │     │
-│  │  2s → 插值   │  │                 │  │                   │     │
-│  │  10s → 清    │  │                 │  │                   │     │
-│  └──────────────┘  └─────────────────┘  └──────────────────┘     │
-│                                                                   │
-│  线程: 3 (FrameProcessor, HeadTracker, VideoRecorder)             │
-│  消失: FrameHub, CameraWorker, CameraCapture, VisionHub,         │
-│        FaceTracker, drawer, magic                                │
-│  公开: FrameProcessor (其余内部实现)                               │
-└──────────────────────────────────────────────────────────────────┘
+                        ┌─────────────────────────┐
+                        │   ReachyMini SDK         │
+                        │                          │
+                        │  mini.media.get_frame()  │
+                        │  mini.set_target_*()     │
+                        │  mini.enable_motors()    │
+                        │  mini.goto_sleep()       │
+                        └──────┬────────────┬──────┘
+                               │            │
+               ┌───────────────┘            └───────────────┐
+               ▼                                            ▼
+┌──────────────────────────┐              ┌──────────────────────────┐
+│ ReachyFrameSource        │              │ HeadTracker              │
+│ (FrameSource impl)       │              │ [async, ~50fps]          │
+│                          │              │                          │
+│ 唯一 import ReachyMini   │              │ 视觉伺服，必须绑定硬件     │
+│ 做帧采集的代码            │              │                          │
+└──────────┬───────────────┘              │ 从 FacePerceiver 拿      │
+           │                              │ Perception               │
+           │                              │ 调用 SDK 控制电机         │
+           ▼                              │                          │
+┌──────────────────────┐                  │ run():                   │
+│ FrameSource          │                  │  find target             │
+│ (Protocol)           │                  │  look_at() → SDK         │
+│ get_frame() → NDArray│                  │  SmoothFilter            │
+└──────────┬───────────┘                  │  set_target() → SDK      │
+           │                              │                          │
+           │                              │ track_lost:              │
+     ┌─────┴─────┐                        │  2s → 插值               │
+     ▼           ▼                        │  10s → 清 target         │
+┌───────────┐ ┌──────────────┐            └──────────────────────────┘
+│FacePerceiver│ │VideoRecorder│
+│[thread]    │ │[thread]      │
+│ ~8fps      │ │ ~25fps       │
+│            │ │              │
+│ 依赖:      │ │ 依赖:        │
+│ FrameSource│ │ FrameSource  │
+│ 协议(非SDK)│ │ 协议(非SDK)   │
+│            │ │              │
+│ frame =    │ │ frame =      │
+│  source    │ │  source      │
+│  .get_frame│ │  .get_frame  │
+│ faces =    │ │ ffmpeg       │
+│  app.get() │ │  .write      │
+│ positions =│ │  (frame)     │
+│  recognizer│ │              │
+│  .match()  │ │              │
+│            │ │              │
+│ 产出:      │ └──────────────┘
+│ Perception │
+│ {image,    │
+│  positions,│
+│  timestamp,│
+│  version}  │
+└─────┬──────┘
+      │
+      │  get_latest() 缓存
+
+┌───────────────┐         ┌──────────────────────┐
+│GestureDetector│         │ Vision [async]       │
+│[thread]       │         │                      │
+│ ~15fps        │         │ 依赖: FacePerceiver  │
+│               │         │ (非 SDK)              │
+│ 依赖:         │         │                      │
+│ FrameSource   │         │ look()               │
+│ 协议(非SDK)    │         │ context_msgs()       │
+│               │         │ enroll() → 将来替换  │
+│ frame = source │         │  为 App              │
+│  .get_frame() │         └──────────────────────┘
+│ 多帧运动分析   │
+│ 手部检测/光流  │
+│               │
+│ 产出:         │
+│ GestureEvent  │
+│ {type,        │
+│  direction,   │
+│  confidence}  │
+└───────────────┘
+
+
+解耦边界:
+  ┌─ FrameSource 协议层 ─────────────────────────┐
+  │ FacePerceiver, GestureDetector, VideoRecorder │
+  │ 换硬件 = 换 ReachyFrameSource，其他不变        │
+  └───────────────────────────────────────────────┘
+
+  ┌─ 必然绑定硬件的组件 ──────────────────────────┐
+  │ HeadTracker（电机控制）                        │
+  │ ReachyFrameSource（帧采集）                    │
+  └───────────────────────────────────────────────┘
 ```
 
-**关键设计决策（理解 why）**：
 
-1. FrameProcessor 自己就是入口，不需要独立 VisionHub
-2. 追踪逻辑（look_at、插值、track_lost）全部在 HeadTracker，FrameProcessor 只管输出 "画面里有什么"
-3. 快慢双路径：InsightFace 检测节流（~8fps 慢路径），tracking 计算每帧都跑（25fps 快路径）
-4. ProcessedFrame 只有 3 个字段（image、positions、timestamp），旧 CameraFrame 的 6 个字段砍掉追踪状态冗余
+**关键设计点**：
+
+1. **帧源层解耦，消费者无限扩展**：FacePerceiver、GestureDetector、VideoRecorder 只依赖 FrameSource 协议，不依赖 ReachyMini SDK。换摄像头硬件只需换适配器。加任何新感知（手势、表情、姿态）只需要加一个新的独立消费者，现有代码零改动。
+2. **HeadTracker 必然绑定硬件**：它需要调用 SDK 的电机控制 API（set_target_body_yaw、enable_motors 等），这是不可避免的。但它不直接从 SDK 取帧——感知数据从 FacePerceiver 拿，电机指令直接调 SDK。
+3. **FacePerceiver 合并检测+识别**：InsightFace 一次推理同时出 bbox 和 embedding，不拆成 FaceDetector + FaceRecognizer 两个类。
+4. **GestureDetector 是独立消费者（本 feature 不实现，但架构保证其扩展性）**：它从 FrameSource 取连续多帧，做运动分析（光流/手部检测），产出 GestureEvent。与 FacePerceiver 完全独立，各自控制帧率。
 
 **依赖关系**：
 
@@ -95,9 +134,10 @@ moss-upgrade (前置，已完成)
 
 1. 读 Motivation → 理解为什么要做
 2. 读 Current Problems → 理解现有 7 个 bug + 架构问题
-3. 读 Key Design Decisions → 理解 6 个设计决策 + Rejected Alternatives
-4. 按 Migration Strategy 三阶段推进
-5. Phase 2 实现时参考 Old→New Mapping 表
+3. 读 Target Design → 理解新架构的设计原则和文件结构
+4. 读 Key Design Decisions → 理解每个决策的 why
+5. 按 Migration Strategy 三阶段推进
+6. Phase 2 实现时参考 Old→New Mapping 表
 
 **代码位置**：
 
@@ -134,15 +174,15 @@ CameraWorker.working_loop   [thread, ~5fps]    检测+识别+追踪+标注+存�
 
 ### Known Bugs
 
-| # | Bug | 严重度 | 位置 |
+| # | Bug | 严重度 | 状态 |
 |---|-----|--------|------|
-| 1 | `known_faces` 字典无锁并发读写，`recognize()` 迭代时 `enroll()` 可能修改 → RuntimeError | 高 | face_recognizer.py:222 |
-| 2 | `target_track_name` 锁使用不一致：120 行用锁读，140 行不用锁读 | 中 | camera_worker.py:140 |
-| 3 | `CameraFrame.copy()` 浅拷贝：Position 对象共享引用，内部 numpy array 可能被 InsightFace 复用覆盖 | 低 | model.py:66-73 |
-| 4 | InsightFace `image.ImageCache.data.clear()` 是给全局泄漏打补丁 | 高 | face_recognizer.py:71,99 |
-| 5 | 每帧 3-4 份拷贝：FrameHub copy → CameraWorker copy → CameraFrame image + raw_image | 中 | camera_worker.py:245-265 |
-| 6 | ONNX 禁掉内存池（`enable_cpu_mem_arena=False`）换低内存 | 中 | magic.py:31-33 |
-| 7 | 死代码：`elif self.last_face_detected_time is None ... pass` | 低 | camera_worker.py:181-184 |
+| 1 | `known_faces` 字典无锁并发读写，`recognize()` 迭代时 `enroll()` 可能修改 → RuntimeError | 高 | **已修复** — `face_recognizer.py`: 加 `threading.Lock`，所有 CRUD + `recognize()` 锁内执行 |
+| 2 | `target_track_name` 锁使用不一致：120 行用锁读，140 行不用锁读 | 中 | **已修复** — `camera_worker.py`: 140 行加锁 |
+| 3 | `CameraFrame.copy()` 浅拷贝：Position 对象共享引用，内部 numpy array 可能被 InsightFace 复用覆盖 | 低 | **已修复** — `model.py`: `copy()` 深拷贝 Position 内 numpy 数组 |
+| 4 | InsightFace `image.ImageCache.data.clear()` 是给全局泄漏打补丁 | 高 | **Phase 1 维持现状** — 两处 `app.get()` 后均有 `clear()`，Phase 2 由 FacePerceiver try/finally 封装 |
+| 5 | 每帧 3-4 份拷贝：FrameHub copy → CameraWorker copy → CameraFrame image + raw_image | 中 | **已修复** — `camera_worker.py`: 非追踪路径不存 `raw_image`，减少一份大数组 |
+| 6 | ONNX 禁掉内存池（`enable_cpu_mem_arena=False`）换低内存 | 中 | **已修复** — 删除 `magic.py` monkey-patch，ONNX 1.23 默认配置替代 |
+| 7 | 死代码：`elif self.last_face_detected_time is None ... pass` | 低 | **已修复** — 删除无用代码块 |
 
 ### Naming Confusion
 
@@ -171,42 +211,176 @@ camera/
 
 ### Design Principles
 
-1. **单一入口**：FrameProcessor 是视觉数据的唯一来源，消费者不需要知道内部实现
-2. **职责正交**：FrameProcessor 输出 facts（谁在画面里），HeadTracker 做 decisions（看谁、怎么动）
-3. **线程安全内置**：FaceRecognizer 加锁保护 known_faces，ProcessedFrame 不可变快照
-4. **快慢双路径**：InsightFace 检测节流在慢路径，tracking 计算（纯几何）每帧都跑快路径
-5. **最小拷贝**：ProcessedFrame 只存一份 image，消费者通过 lock 共享引用
-6. **消灭冗余概念**：没有独立 Hub、没有 CameraCapture、没有 FaceTracker 类
+1. **消费者模式**：每个感知/处理任务（人脸检测识别、视觉伺服、录像）是独立消费者，各自从帧源按自己频率取帧
+2. **帧源协议解耦**：FrameSource 是极简协议，消费者只依赖协议不依赖 SDK。换设备只需换适配器
+3. **检测+识别不拆分**：InsightFace 一次推理同时出 bbox 和 embedding，FacePerceiver 合并两者，不创建虚拟边界
+4. **感知结果为不可变快照**：FacePerceiver 产出 `Perception {image, positions[], timestamp, version}`，消费者通过 `get_latest()` 读取，共享引用不拷贝
+5. **视觉伺服独立于感知**：HeadTracker 从 FacePerceiver 读感知结果，自己决定"看谁、怎么动"
+6. **无中心化帧分发**：不存在 FrameHub 或 FrameProcessor 这类中间层，消费者各自从帧源取帧
+
+### FrameSource Protocol
+
+```python
+class FrameSource(Protocol):
+    """帧源协议。消费者只依赖此协议，不依赖任何具体硬件 SDK。"""
+    def get_frame(self) -> NDArray: ...
+    def close(self) -> None: ...
+```
+
+SDK 适配器是这个协议的唯一实现：
+
+```python
+class ReachyFrameSource:
+    """ReachyMini SDK → FrameSource 协议适配器。唯一 import ReachyMini 做帧采集的代码。"""
+    def __init__(self, mini: ReachyMini): ...
+    def get_frame(self) -> NDArray:
+        return self._mini.media.get_frame()
+    def close(self) -> None: ...
+```
 
 ### New File Structure
 
 ```
 camera/
-├── processor.py      # FrameProcessor（唯一公开类）
-├── detector.py       # FaceDetector（InsightFace 封装，内部组件）
-├── recognizer.py     # FaceRecognizer（known_faces + Lock，内部组件）
-├── models.py         # ProcessedFrame, Position, KnownFace, Detection
-├── onnx_config.py    # ONNX SessionOptions 工厂
+├── frame_source.py    # FrameSource 协议 + ReachyFrameSource 适配器
+├── perceiver.py       # FacePerceiver（InsightFace 检测+识别，独立线程）
+├── recognizer.py      # known_faces 管理（Lock 保护，CRUD + 持久化）
+├── models.py          # Perception, Position, KnownFace
+├── onnx_config.py     # ONNX SessionOptions 工厂
 └── __init__.py
 ```
 
-5 个文件，1 个公开类。每个文件单一职责。
+6 个文件。公开类：`FrameSource`、`ReachyFrameSource`、`FacePerceiver`。
 
 ### Thread Model
 
-3 线程：FrameProcessor（采集+检测+识别）、HeadTracker（async task，视觉伺服）、VideoRecorder（录像）。
+3 线程：FacePerceiver（人脸检测+识别）、HeadTracker（async task，视觉伺服）、VideoRecorder（录像）。
 
-消失的组件：FrameHub、CameraWorker、CameraCapture、VisionHub、FaceTracker、drawer、magic。
+**线程间数据流**：
+
+```
+ReachyMini SDK
+  │
+  ├── ReachyFrameSource.get_frame()
+  │     ├── FacePerceiver._loop()        [thread, ~8fps]
+  │     │     └── source.get_frame() → app.get() → recognizer.match()
+  │     │           → self._latest = Perception(...)
+  │     │
+  │     └── VideoRecorder._loop()        [thread, ~25fps]
+  │           └── source.get_frame() → ffmpeg
+  │
+  └── HeadTracker.run()                  [async, ~50fps]
+        ├── perceiver.get_latest() → 视觉伺服（look_at、SmoothFilter）
+        └── mini.set_target_*()    → 电机控制（硬件绑定）
+```
+
+依赖关系：
+- FacePerceiver → 只依赖 FrameSource 协议（解耦硬件）
+- VideoRecorder → 只依赖 FrameSource 协议（解耦硬件）
+- HeadTracker → 依赖 FacePerceiver（感知） + ReachyMini SDK（电机控制，必然绑定）
+- Vision → 只依赖 FacePerceiver（解耦硬件）
+- ReachyFrameSource → 依赖 ReachyMini SDK（帧采集适配器，必然绑定）
+
+消失的组件：FrameHub、CameraWorker、CameraCapture、VisionHub、FrameProcessor、FaceDetector、FaceTracker、drawer、magic。
+
+### FacePerceiver 内部结构
+
+```python
+class FacePerceiver:
+    def __init__(self, source: FrameSource, recognizer: FaceRecognizer, onnx_config=None):
+        self._source = source
+        self._app = FaceAnalysis(...)  # InsightFace 实例
+        self._recognizer = recognizer  # known_faces CRUD + Lock
+        self._latest: Perception | None = None
+        self._version = 0
+
+    def _loop(self):
+        while self._running:
+            frame = self._source.get_frame()
+            faces = self._app.get(frame.copy())
+            image.ImageCache.data.clear()  # 防止全局泄漏
+
+            positions = []
+            for face in faces:
+                embedding = face.normed_embedding.astype(np.float32)
+                name, score = self._recognizer.match(embedding)
+                positions.append(Position(
+                    bbox=face.bbox,
+                    center=self._compute_center(face.bbox, frame.shape),
+                    confidence=face.det_confidence,
+                    name=name,
+                    embedding=embedding,
+                    is_recognized=name is not None,
+                ))
+
+            self._latest = Perception(
+                image=frame.copy(),
+                positions=positions,
+                timestamp=time.monotonic(),
+                version=self._version,
+            )
+            self._version += 1
+            self._sleep_remainder()  # 补齐到 ~8fps
+
+    def get_latest(self) -> Perception | None:
+        return self._latest
+```
+
+FacePerceiver 不拆分 FaceDetector + FaceRecognizer 两个类，因为 InsightFace 的 `app.get()` 一次推理就出 bbox + embedding，拆分类只会增加概念负担和参数传递，没有实际收益。
+
+### FaceRecognizer（known_faces 管理）
+
+```python
+class FaceRecognizer:
+    """已知人脸库，Lock 保护并发读写。"""
+
+    def __init__(self, storage: Storage | None = None): ...
+
+    def match(self, embedding: np.ndarray) -> tuple[str | None, float]:
+        """Lock 内遍历 known_faces，返回 (name, score)"""
+
+    def add(self, name: str, embedding: np.ndarray) -> None:
+        """Lock 内写入 + 自动持久化"""
+
+    def remove(self, name: str) -> bool: ...
+    def rename(self, old: str, new: str) -> bool: ...
+    def get_names(self) -> list[str]: ...
+
+    def load(self) -> None: ...
+    def save(self) -> None: ...
+```
+
+FaceRecognizer 不再持有 InsightFace `app`。模型参数（model_name、det_thresh、det_size）移到 FacePerceiver 的构造参数。FaceRecognizer 只管 known_faces 的 CRUD 和余弦相似度匹配。
 
 ## Key Design Decisions
 
-### 1. FrameProcessor 自己就是入口，不需要独立 Hub
+### 1. FrameSource 协议解耦硬件
 
-所有消费者都用 `get_latest()` 同步快照，没有一个需要 `wait_frame()` 事件通知。增加独立 Hub 只多一个类、多一层间接、多一把锁，没有收益。`get_latest()` 在 Lock 内返回引用，消费者共享同一份 ProcessedFrame，零额外拷贝。
+FacePerceiver 和 VideoRecorder 不 import ReachyMini。它们只依赖 `FrameSource` 协议。整个项目中只有 `ReachyFrameSource` 知道 SDK。
 
-### 2. 追踪逻辑全部在 HeadTracker，不在 FrameProcessor
+换设备时：写一个新的 FrameSource 适配器（比如 `USBCameraSource`），FacePerceiver 和 VideoRecorder 一行不改。
 
-FrameProcessor 只输出 ProcessedFrame { image, positions[], timestamp }。它不知道"追踪"是什么。
+### 2. 无中心化帧分发
+
+不存在 FrameHub / FrameProcessor 这类中间层。每个消费者各自从 FrameSource 取帧：
+
+- FacePerceiver ~8fps（InsightFace 推理 ~100ms 决定）
+- VideoRecorder ~25fps（视频帧率要求）
+
+消费者采样率本就不同，不需要也不应该共享同一帧。各自取各自需要的频率。
+
+### 3. FacePerceiver 合并检测和识别
+
+InsightFace `app.get()` 一次推理同时出 bbox 和 embedding。强行拆成 FaceDetector + FaceRecognizer 两个类只会：
+- 增加 embedding 传递的中间结构
+- 让调用方必须理解检测→识别的顺序
+- 产生一个不解决实际问题的概念边界
+
+FacePerceiver 内部直接做完整流程：取帧 → InsightFace 推理 → known_faces 匹配 → 产出 Perception。
+
+### 4. 追踪逻辑全部在 HeadTracker
+
+FacePerceiver 只输出 `Perception {image, positions[], timestamp, version}`。它不知道"追踪"是什么。
 
 HeadTracker 承担完整的视觉伺服 pipeline：
 
@@ -220,90 +394,114 @@ HeadTracker 承担完整的视觉伺服 pipeline：
                                               [计时 10s] ──▶ 清 target + stop
 ```
 
-变化：`look_at_image()` 从 CameraWorker 线程移到 HeadTracker async context；`*0.6` 缩放系数留在 HeadTracker；平滑插值逻辑从 CameraWorker 移到 HeadTracker。旧 `face_tracking_lock` 删除（look_at 不再跨线程）。
+`look_at_image()` 从 CameraWorker 线程移到 HeadTracker async context；`*0.6` 缩放系数留在 HeadTracker；平滑插值逻辑从 CameraWorker 移到 HeadTracker。旧 `face_tracking_lock` 删除（look_at 不再跨线程）。
 
 HeadTracker 的 `run()` 保持 ~50fps（`asyncio.sleep(0.02)`），通过 `version` 去重跳过重复帧。电机指令下发频率由 SmoothFilter 的 `min_movement_threshold` 自然控制。
 
-### 3. 快慢双路径解耦帧率约束
+### 5. Perception 是最小化的事实快照
 
-```
-慢路径 (每 N 帧):  raw → detector.detect() → recognizer.match() → 更新 _cached_dets
-快路径 (每帧):      raw → raw.copy() + _cached_dets → ProcessedFrame → get_latest()
-```
+三个字段：image（BGR 单份副本）、positions（人脸列表，已包含识别结果）、timestamp（monotonic 采集时刻）。无追踪状态。
 
-InsightFace 推理耗时 ~100ms，只在慢路径执行，不拖快路径。检测滞后 1 帧（40ms @ 25fps），人脸移动速度远低于此，不可感知。外部消费者始终以 25fps 拿到最新图像 + 最近一次检测结果。
+`get_latest()` 返回引用。下一轮 `_loop()` 创建新的 Perception 赋值给 `self._latest`，不会修改旧对象。消费者不需要额外拷贝。
 
-### 4. ProcessedFrame 是最小化的事实快照
+### 6. FaceRecognizer 内置锁
 
-三个字段：image（BGR 单份副本）、positions（人脸列表，可能是上一次检测缓存）、timestamp（monotonic 采集时刻）。
+`match()` 和所有 CRUD 方法在 Lock 内执行。锁内写 JSON 可能耗时几十 ms，enroll 是低频操作，代价可接受。
 
-对比旧 CameraFrame 6 字段，砍掉了 tracking offsets、track_name、track_lost、raw_image。这些要么是 HeadTracker 内部状态，要么是冗余数据。
+### 7. InsightFace 内存管理 + ONNX 显式配置
 
-### 5. FaceRecognizer 内置锁
-
-接口约束：
-
-- `match(embedding)` — Lock 内遍历 known_faces，返回 `(name|None, score)`
-- `add_known_face / remove_known_face / rename_known_face` — Lock 内修改 + 持久化
-- `get_known_faces` — Lock 内返回名字快照
-- `crop_face_from_bbox` — 无状态工具方法，不需要锁
-
-锁内写 JSON 可能耗时几十 ms，enroll 是低频操作，代价可接受。
-
-### 6. InsightFace 内存管理 + ONNX 显式配置
-
-- `FaceDetector` 内部持有 `app` 实例，`detect()` 方法内 try/finally 确保 `image.ImageCache.data.clear()`，不再依赖外部调用者记得清理
-- ONNX SessionOptions 创建集中在 `onnx_config.py` 纯函数，FaceDetector 初始化时显式接收配置，不依赖模块级状态
+- FacePerceiver 内 try/finally 确保 `image.ImageCache.data.clear()`，不依赖外部调用者
+- ONNX SessionOptions 在 `onnx_config.py` 纯函数创建，FacePerceiver 初始化时显式接收配置
 - `enable_cpu_mem_arena` 和 `enable_mem_pattern` 的关闭保留（已验证的降内存手段），但作为参数而非隐式 monkey-patch
 
 ## Additional Implementation Notes
 
-实现时容易踩坑的点：
+### Position 是一个类型
 
-### Detection 与 Position 是两个类型
+Detection 和 Position 不需要拆成两个类型。FacePerceiver 内部 InsightFace 推理后直接构造 Position（含 bbox、embedding、center、name、is_recognized）。没有中间类型。
 
-拆成 FaceDetector + FaceRecognizer 后，需要两个类型：
+### 扩展性：手势识别等新感知
 
-- **Detection**：FaceDetector 原始输出 — bbox、embedding（512d）、confidence。此时还不知道是谁
-- **Position**：FaceRecognizer 匹配后输出 — 在 Detection 基础上增加 center（归一化坐标）、name、is_recognized
+加任何新感知只是加一个新的消费者：
 
-好处：检测和识别的职责边界由类型系统表达；各自可独立测试；HeadTracker / Vision 等消费者只接触 Position。
+```
+FrameSource
+  │
+  ├── FacePerceiver [thread]     ← 现有
+  ├── GestureDetector [thread]   ← 新增，不需要改动任何现有代码
+  └── VideoRecorder [thread]     ← 现有
+```
 
-### 消费者数据安全
+GestureDetector 从 FrameSource 取连续多帧做运动分析，产出 GestureEvent。FacePerceiver 不受影响。
 
-`get_latest()` 在 Lock 内返回 `(ProcessedFrame, version)` 的引用。下一次 `_loop()` 迭代创建**新的** ProcessedFrame 赋给 `self._latest`，不会修改旧对象。ProcessedFrame.image 是 `raw.copy()` 的独立 numpy 数组，positions 引用的 Position 列表在两次慢路径之间保持不变。消费者不需要额外拷贝。旧 ProcessedFrame 在所有引用释放后由 GC 正常回收。
+### ONNX 配置
 
-### FaceDetector / FaceRecognizer 切分边界
+`onnx_config.py` 是纯函数模块，不持有全局状态：
 
-- **FaceDetector 拿走模型参数**：持有 InsightFace `app` 实例，暴露 `detect(bgr) → list[Detection]`。内部自动处理 ImageCache 清理
-- **FaceRecognizer 只保留识别逻辑**：持有 known_faces 字典（Lock 保护），暴露 `match(embedding) → (name|None, score)` 和 CRUD 方法
-- 两者通过 embedding（512d float32 数组）传递，不共享任何可变状态
+```python
+def create_session_options(
+    enable_mem_arena: bool = False,
+    enable_mem_pattern: bool = False,
+) -> ort.SessionOptions: ...
+```
+
+FacePerceiver 在 `__init__` 时调用此函数创建配置，传入 InsightFace 的 `providers` 参数中。
 
 ## Migration Strategy
 
-### Phase 1 — 修复 bug（不改结构）
+### Phase 1 — 修复 bug（不改结构）✅ 已完成 2026-05-31
 
 - FaceRecognizer 加锁（fix #1）
 - CameraWorker target_track_name 锁一致化（fix #2）
 - 删除死代码（fix #7）
 - 加固 InsightFace 内存清理
+- **附加**：Python 3.10 → 3.12，ONNX 1.15.0 → 1.23.0，删除 `magic.py` monkey-patch
 - 可直接合并到 moss-upgrade
 
-### Phase 2 — 重构结构（保持外部接口兼容）
+### Phase 2 — 重构结构（保持外部接口兼容）✅ 已完成 2026-05-31
 
-- 新建 `camera/processor.py`、`detector.py`、`onnx_config.py`
-- 迁移 `face_recognizer.py`（加锁重构）→ `recognizer.py`
-- 迁移 `model.py` → `models.py`（CameraFrame → ProcessedFrame）
+- 新建 `framework/vision/`：FrameSource 协议、FacePerceiver、FaceRecognizer、models、onnx_config（通用代码独立于 ReachyMini）
+- 新建 `camera/frame_source.py`：ReachyFrameSource 适配器（唯一 import ReachyMini 做帧采集的代码）
+- 迁移 `face_recognizer.py`（去模型参数，加锁，纯 CRUD）→ `framework/vision/recognizer.py`
+- 迁移 `model.py` → `framework/vision/models.py`（CameraFrame → Perception，砍掉追踪状态）
 - HeadTracker 重构：收入 `look_at`、插值、track_lost 完整状态机
-- 消费者迁移到 FrameProcessor.get_latest()
-- 删除旧文件：frame_hub, camera_worker, drawer, magic
-- Head、Vision 的 MOSS 命令接口不变（方法签名保持），但构造函数依赖从 CameraWorker 改为 FrameProcessor
+- 消费者迁移：HeadTracker/Vision 从 FacePerceiver 读感知结果，VideoRecorder 从 FrameSource 取帧
+- 删除旧文件：frame_hub, camera_worker, drawer, magic, face_recognizer, model
+- `main.py` 组装：创建 ReachyFrameSource → FacePerceiver(source) → HeadTracker(perceiver) → ...
+- **实施偏差**：通用部分（FrameSource 协议、FacePerceiver、FaceRecognizer 等）提取到 `src/framework/vision/` 而非 `camera/`，便于跨项目复用。`camera/` 只保留 ReachyFrameSource 适配器和重导出 `__init__.py`。
+- VideoRecorder `annotated` 帧源模式随 drawer 删除一并移除，统一为 raw 模式。
 
-### Phase 3 — 优化
+**Phase 2 代码审查 (2026-06-01)**：
+- 架构方向确认正确：消费者模式、FrameSource 解耦、FacePerceiver 合并检测识别、HeadTracker 独立追踪均落在架构上。
+- 线程安全无问题，内存管理合理，消费者接入正确。
 
-- 评估帧 buffer 池化
-- Python 3.12 + 新版 ONNX 验证
-- VideoRecorder 路径统一和优化（待深入评估）
+审查后发现并修复 4 个小问题：
+- `FacePerceiver.__init__` 移除未使用的 `onnx_session_options` 参数（ONNX 1.23 默认配置已足够）
+- `FacePerceiver.stop()` 增加 `self._source.close()` 调用，补全 FrameSource 协议契约
+- `FaceRecognizer.remove()` 的 `save` 默认值从 `False` 改为 `True`，与 `add()` / `rename()` 一致
+- `recorder_worker.py` 两处残留注释 `FrameHub` → `FrameSource`
+
+**追踪行为修复 (2026-06-01)**：
+
+持久化 `SmoothFilter` 首次 `update()` 时 `self.pos` 为 `None`，直接复制 target 返回，导致首帧跳变且后续平滑输出锚定在 target 而非物理头部姿态。修复方案：
+- `SmoothFilter` 新增 `reset(pos, rot)` 方法，用物理头部姿态初始化内部状态并清零速度
+- `HeadTracker._seed_smooth_filter()` 在追踪启动（首帧）或从插值恢复时调用，锚定 filter 到现实
+- 不在每帧重建 filter（旧版做法），保留持久化 filter 的跨帧速度预测优势
+- `.moss_ws/runtime/vision/` 添加 `.gitignore`，运行时人脸图片不入版本控制
+
+### Phase 3 — 优化 ✅ 已完成 2026-06-01
+
+- **帧 buffer 池化** ✅ 已评估，不做
+- **Python 3.12 + 新版 ONNX 验证** ✅ 已验证
+- **VideoRecorder 路径统一和优化** ✅ 已完成
+
+**帧 buffer 池化决策**：Phase 2 已将旧架构"每帧 3-4 份拷贝"降到 2 份（frame.copy 给 InsightFace + cv2.cvtColor 出 Perception.image），拷贝开销不是瓶颈（InsightFace ONNX 推理 ~100ms vs 分配 ~0.1ms）。Perception.image 跨线程共享（get_latest 返回引用），池化会破坏不可变快照语义，需要多缓冲轮转 + 引用计数，复杂度远超收益。不做。
+
+**VideoRecorder 优化（2026-06-01）**：
+- 双帧源路径：annotated 模式随 Phase 2 drawer 删除已移除，统一为 raw。清理 `settings.py` 中无人读取的 `video_record_frame_source` 字段。
+- BGR→RGB 拷贝：`_get_latest_video_frame()` 消除 `raw[:, :, ::-1].copy()`，ffmpeg 原生支持 bgr24 像素格式，零拷贝直传 SDK 原始帧。25fps 省 150MB/s 分配。
+- 线程开销：Worker 线程常驻 + ffmpeg 子进程按需启停，开销可忽略，不需要改。
+- 音画同步：视频帧和音频均使用 `time.monotonic()` 共用时钟源，无漂移风险。
 
 ## Old → New Mapping
 
@@ -311,37 +509,129 @@ Phase 2 实现时的导航表：
 
 | 旧位置 | 新位置 | 说明 |
 |--------|--------|------|
-| CameraWorker.working_loop — 取帧 | FrameProcessor._loop — 内联 get_frame() | FrameHub 消失 |
-| CameraWorker — InsightFace 调用 | `detector.py` FaceDetector.detect() | 独立类 |
-| FaceRecognizer.__init__ — model 参数 | FaceDetector + `onnx_config.py` | 移走 |
-| FaceRecognizer.get_face_positions() | FrameProcessor._loop 内联调用 detector + recognizer | 编排逻辑上移 |
-| FaceRecognizer.recognize() | `recognizer.py` FaceRecognizer.match() | 加锁 |
+| FrameHub._loop — 取帧 | FacePerceiver/Videorecorder 各自调 source.get_frame() | FrameHub 消失 |
+| CameraWorker.working_loop — InsightFace 调用 | `perceiver.py` FacePerceiver._loop | 独立线程，只做检测+识别 |
+| FaceRecognizer.__init__ — model 参数 | FacePerceiver 构造参数 | InsightFace 实例由 FacePerceiver 持有 |
+| FaceRecognizer.get_face_positions() | FacePerceiver._loop 内部调用 app.get() + recognizer.match() | 合并 |
+| FaceRecognizer.recognize() | `recognizer.py` FaceRecognizer.match() | 加锁，纯 CRUD |
+| FaceRecognizer.add_known_face() 等 | `recognizer.py` FaceRecognizer.add() 等 | 加锁 |
 | CameraWorker — look_at + 偏移计算 | `head_tracker.py` HeadTracker.run() | 线程→async |
 | CameraWorker — 插值回 neutral | `head_tracker.py` HeadTracker._handle_lost() | 线程→async |
 | CameraWorker.face_tracking_lock | 删除（look_at 不再跨线程） | — |
-| FrameHub | 删除 | FrameProcessor 内联 |
+| FrameHub | 删除 | 消费者各自从 FrameSource 取帧 |
 | drawer.draw_detections | 删除 | 不再绘制标注 |
 | magic.get_model | `onnx_config.py` 纯函数 | monkey-patch→工厂 |
-| CameraFrame (6字段) | ProcessedFrame (3字段) | 砍掉追踪状态 |
-| CameraFrame.raw_image | 删除 | 仅 enroll 临时需要时可从 image 转 |
+| CameraFrame (6 字段) | Perception (3 字段: image, positions, timestamp + version) | 砍掉追踪状态 |
+| CameraFrame.raw_image | 删除 | 不再保留原始帧 |
 | CameraWorker.set_target_track_name() | HeadTracker.set_target() | 只改入口 |
 
 ## Pending: VideoRecorder
 
-VideoRecorder 当前有独特的架构问题，Phase 2 中只做最小迁移（从 FrameHub/CameraWorker 切到 FrameProcessor.get_latest()），不做重构。以下问题需要后续单独评估：
+VideoRecorder 当前有独特的架构问题，Phase 2 中只做最小迁移（从 FrameHub 切到 FrameSource.get_frame()），不做重构。以下问题需要后续单独评估：
 
 - **双帧源路径**：`frame_source` 配置在 raw/annotated 间切换，新架构下 annotated 模式面临删减，需确认是否影响上层功能
 - **线程开销**：VideoRecorder 自己开一个线程 + ffmpeg 子进程，是否可以用更轻的方式（直接写文件而非 pipe 给 ffmpeg？按需启动而非常驻？）
-- **从 FrameProcessor 读帧的拷贝问题**：25fps 录制意味着每帧都要 `get_latest()` → `.tobytes()` 序列化，内存吞吐需要实测
+- **从 FrameSource 读帧的拷贝问题**：25fps 录制意味着每帧都要 get_frame() → tobytes() 序列化，内存吞吐需要实测
 - **音画同步**：MicHub 和帧数据依赖 monotonic 时间戳对齐，但相机帧和音频使用独立时钟源，是否有漂移风险
 
 这些不影响 Phase 1/2 的实施，但 Phase 3 开始前需要完成评估。
 
+## Face Enrollment: MOSS-Native Redesign
+
+### Current State
+
+人脸录入目前有两条路径，都不是正确的 MOSS 原生做法：
+
+**路径 A — EnrollingState（`state/enrolling.py`）**
+- 把整个录入流程（采集→训练→验证）塞进 `on_startup()` 的后台 `asyncio.Task`
+- `on_idle()` 只是 `await asyncio.Future()` 永久阻塞
+- TTS 文本硬编码，LLM 完全无感知
+- 本质问题：把 ChannelState 当脚本执行器用，绕过了状态机制的核心价值
+
+**路径 B — Vision.enroll()（`components/vision.py:74`）**
+- 单帧录入，无多角度、无验证
+- 作为 LLM 命令挂在 vision 子 channel 上
+- 本质问题：只是一个原子操作，无法承载多步交互流程
+
+### Why Current Approach Is Wrong
+
+ChannelState 的核心语义是切换可用命令集，不是编排多步流程。它的生命周期是 `on_startup → on_running → on_idle(循环) → on_close`。
+
+更根本的问题是：人脸录入不是一个"模式切换"。它不是 waken/boring/asleep 这种"机器人处于什么状态"的概念，而是一个有结构的、多步的、需要和人持续交互的长程任务。这个性质决定了它不适合用 ChannelState 实现。
+
+### MOSS-Native Design
+
+基于 MOSS 的核心抽象分层：
+
+```
+Ghost（任务大脑）
+  职责：管"我是谁、我要做什么、做到哪了"
+  - memories() 持久化录入进度
+  - 跨轮次生命周期，不随一次 articulate 结束而消失
+  - 超时主动提醒用户（反身性）
+  - 引导策略写在 prompt 里，不硬编码在代码里
+
+Mindflow（调度中枢）
+  职责：管"现在该听还是该说、谁的信号更重要"
+  感知循环(Nucleus) → 思考循环(Ghost) → 执行循环(Channel)
+  Impulse 优先级 + Attention 抢占仲裁多源并发
+
+Channel 树（能力反射）
+  职责：管"我能操作什么"，只暴露原子能力，不包含编排逻辑
+  face_enrollment (StatefulChannel)
+  ├── camera: capture_frame()
+  ├── face_store: save_face() / train() / verify()
+  └── user_guide: show_instruction() / play_voice()
+```
+
+### Decoupling: Face Enrollment as Independent App
+
+人脸录入是独立的 MOSS App，可以跨项目复用：
+
+```
+workspace/apps/sensing/face_enrollment/
+├── APP.md
+├── pyproject.toml
+├── main.py                  # App 入口
+├── channels/                # Channel 树（原子能力）
+├── ghost/                   # Ghost（任务状态 + prompt）
+└── mindflow/                # Mindflow 配置
+```
+
+解耦要点：
+
+1. App 通过 Matrix 注册为 Cell，独立进程，通过 zenoh 总线通讯
+2. Channel 只暴露原子能力，不包含录入流程逻辑
+3. Ghost 持有任务状态（进度、重试、超时），可序列化，进程重启可恢复
+4. 引导策略是 prompt 不是代码，不同项目可替换 prompt 改变交互风格
+5. 不依赖 ReachyMini 硬件：摄像头抽象为 `capture_frame() → image`，人脸检测抽象为 `detect(image) → faces`，具体实现在 bootstrap 时注入
+
+### What Happens to Existing Code
+
+| 现有代码 | 去向 |
+|---------|------|
+| `EnrollingState` | 删除。ChannelState 不适合做长程任务编排 |
+| `Vision.enroll()` | 删除。替换为 face_enrollment App 的 Channel 命令 |
+| `Vision.unenroll()` / `Vision.rename()` | 保留。简单的 CRUD 操作，适合作为 Channel 命令 |
+| `train_face.py` | 迁移到 face_enrollment App 的 store_channel.train() |
+| `MossInReachyMini.start_enrolling()` | 删除。替换为 Ghost 打开 face_enrollment App |
+| `FaceRecognizer.add_known_face()` 等 | 保留。作为底层能力被 face_enrollment App 调用 |
+
+### Design Principles for Face Enrollment
+
+1. 任务状态不下沉到 Channel。录入进度、重试次数、用户偏好属于 Ghost 的记忆层
+2. 引导策略写成 prompt 而非代码。不同用户需要不同的引导风格
+3. 感知超时要优雅降级。Mindflow Impulse 超时后 Ghost 进入静默等待状态
+4. App 独立性：可独立迭代、独立测试，不依赖 ReachyMini 具体硬件
+5. 双工交互：AI 主动说话，用户用语音和动作自然回应
+
 ## Rejected Alternatives
 
-- **不改结构，只修 bug** — 类拓扑的混乱会在后续 Proactive Interaction 开发中持续制造问题，不值得拖延
-- **全异步化（FaceDetector 改为 async）** — InsightFace ONNX 推理是 CPU 密集型，放 async 会阻塞事件循环。线程做推理是对的
+- **不改结构，只修 bug** — 类拓扑的混乱会在后续开发中持续制造问题
+- **FrameProcessor（采集+检测+识别）单一入口** — 把不同性质的计算（IO 采集 vs ONNX 推理）塞进同一个循环，和 CameraWorker 犯了同样的错误。正确的边界是：感知（FacePerceiver）和采集是独立消费者，各自从帧源按自己的频率取帧
+- **FaceDetector + FaceRecognizer 拆分成两个类** — InsightFace 一次推理同时出 bbox 和 embedding，拆分只增加概念负担和参数传递，不解决实际问题。FacePerceiver 合并两者
+- **引入中心化帧分发（FrameHub / SharedFrameSource）** — 消费者采样率本就不同，不需要也不应该共享同一帧。各自从 FrameSource 取各自需要的频率
+- **全异步化（FacePerceiver 改为 async）** — InsightFace ONNX 推理是 CPU 密集型，放 async 会阻塞事件循环。线程做推理是对的
 - **引入 multiprocessing** — 跨进程共享 numpy 的复杂度远超收益
-- **引入独立 VisionHub** — 所有消费者用 `get_latest()` 同步快照即可，不需要事件通知层。Hub 只增加了类和锁，没有实际收益
-- **CameraCapture 独立线程** — 只有 FrameProcessor 一个消费者，不需要单独的采集线程
 - **FaceTracker 独立类** — 偏移计算、插值、track_lost 是 HeadTracker 的视觉伺服逻辑，不应拆开
+- **人脸录入保留 EnrollingState 改进** — ChannelState 机制本身不适合长程多步交互任务。正确的做法是 Ghost + Mindflow + App，与 ChannelState 是两个维度的抽象
