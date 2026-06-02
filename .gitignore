@@ -32,3 +32,7 @@ src/moss_in_reachy_mini/.workspace/assets/audio/
 
 # bilibili 配置含密钥，不提交
 .moss_ws/apps/live/bilibili/config/bilibili_live.yml
+
+# test workspaces，单机验证双 Ghost 用，不提交
+.moss_ws_test_a/
+.moss_ws_test_b/
