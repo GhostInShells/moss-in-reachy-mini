@@ -1,0 +1,4 @@
+# dump from `__main__:ChatroomConfig` 
+room_id: love_show
+ghost_name: ''
+max_history: 20

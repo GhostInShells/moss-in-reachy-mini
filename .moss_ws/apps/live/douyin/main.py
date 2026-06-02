@@ -1,8 +1,10 @@
 """Douyin live stream app — WebSocket events → input signals → ghost."""
 import asyncio
 
+from pathlib import Path
+
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss.contracts import YamlConfigStore
+from ghoshell_moss.contracts import LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
 
@@ -17,7 +19,7 @@ from framework.apps.live.douyin_live import (
 
 async def main(matrix: Matrix) -> None:
     # 1. Load config
-    store = YamlConfigStore(matrix.workspace.configs())
+    store = YamlConfigStore(LocalStorage(Path(__file__).parent / "config"))
     config = store.get_or_create(DouyinLiveConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 
