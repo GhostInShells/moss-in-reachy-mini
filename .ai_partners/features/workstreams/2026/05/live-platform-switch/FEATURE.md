@@ -5,9 +5,9 @@ depends:
 description: 统一直播平台接入层：集成 B 站直播弹幕采集，与已有抖音直播通过 switch 切换，两平台互斥运行。
 milestone: null
 priority: P1
-status: in-progress
+status: completed
 title: Live Platform Switch
-updated: '2026-05-29'
+updated: '2026-06-02'
 ---
 
 # Live Platform Switch
@@ -88,35 +88,47 @@ class LiveEventType(enum.Enum):
 
 **Why:** 事件类型在语义上是跨平台通用的（聊天、礼物、进入直播间等是所有直播平台的共性），B 站不需要重新发明一套类型系统。
 
-### 5. B 站 WebSocket 接入方案
+### 5. B 站接入方案：双模式 + blivedm 封装
 
-B 站直播弹幕通过 WebSocket 接入，协议不同于抖音：
+B 站接入通过 `blivedm` 库封装，支持两种模式，由 app 目录下 `.env` 的 `BILIBILI_MODE` 控制：
 
-- 连接 `broadcastlv.chat.bilibili.com:2243`（或 wss 端口）
-- 需要获取直播间 `room_id`（从短链或主播 UID 解析真实房间号）
-- 弹幕协议为 B 站自定义二进制协议（头部 16 字节 + JSON body）
-- 需要处理心跳（30s 间隔）
+**生产模式（`open_live`）：官方直播开放平台**
+- 使用 `open-live.bilibili.com` 官方 WebSocket API
+- 凭证：`access_key_id` + `access_key_secret`（开发者平台申请，固定不变）
+- 身份码：`identity_code`（每次开播在直播姬生成，每播更新）
+- 仅能监听自己的直播间，事件完整（含点赞、进房）
 
-实现方式：在 `src/framework/apps/live/` 下新建 `BilibiliLiveWebFetcher/` 目录，独立于 `DouyinLiveWebFetcher/`。
+**测试模式（`room_id`）：直连 WebSocket**
+- 直连 `broadcastlv.chat.bilibili.com`，可监听任意直播间
+- 用于开发调试，无需身份码
+- 点赞等部分事件支持有限
 
-**Why:** B 站和抖音的 WebSocket 协议完全不同（抖音用 protobuf，B 站用二进制头+JSON），各自维护独立的 fetcher 是最清晰的分层。
+底层不自行实现 WebSocket 协议，直接封装 `blivedm`（从 GitHub 安装，PyPI 版本 0.1.0 过时）。
 
-### 6. 配置文件分离
+**Why:** B 站协议（二进制头 + JSON + Brotli 压缩）维护成本高，`blivedm` 是成熟实现。双模式让生产合规（官方 API）、测试灵活（任意房间），切换只需改 `.env`。
 
-抖音和 B 站各自保留独立的配置文件：
+### 6. B 站配置：环境变量而非 YAML
 
-- `.moss_ws/configs/douyin_live/douyin_live_config.yml` — 抖音参数
-- `.moss_ws/configs/bilibili_live/bilibili_live_config.yml` — B 站参数
-- `.moss_ws/configs/live_platform/live_platform_config.yml` — 平台选择
+B 站凭证存在 `.moss_ws/apps/live/bilibili/.env`，不走 YAML 配置：
 
-`live_platform_config` 只负责选择平台，平台专属参数由各自配置管理。
+```
+BILIBILI_MODE=open_live        # open_live | room_id
+BILIBILI_ACCESS_KEY_ID=        # 开发者平台密钥
+BILIBILI_ACCESS_KEY_SECRET=    # 开发者平台密钥
+BILIBILI_IDENTITY_CODE=        # 主播身份码，每次开播更新
+BILIBILI_TEST_ROOM_ID=         # 测试模式用房间号
+```
 
-**Why:** 平台参数差异大（抖音需要 live_id + cookie，B 站需要 room_id + token），混在一个配置文件里难以维护。
+模板见 `.moss_ws/apps/live/bilibili/.env.example`，`.env` 已在 `.gitignore` 中。
+
+抖音保留 YAML 配置（`douyin_live_config.yml`）不变，平台切换配置保留：
+- `.moss_ws/configs/live_platform/live_platform_config.yml` — `platform: douyin | bilibili`
+
+**Why:** B 站凭证含敏感密钥（access_key_secret），不适合放 YAML 提交到 git。抖音的 live_id 不是密钥，YAML 足够。
 
 ## Implementation Notes
 
-- B 站弹幕协议参考：`broadcastlv.chat.bilibili.com` 的二进制协议（4 bytes 包长度 + 2 bytes 头长度 + 2 bytes 协议版本 + 4 bytes 操作码 + 4 bytes 序列号 + JSON body）
-- B 站需支持的操作码：`OP_HEARTBEAT=2`, `OP_HEARTBEAT_REPLY=3`, `OP_SEND_SMS_REPLY=5`（弹幕消息）, `OP_AUTH=7`, `OP_AUTH_REPLY=8`
+- B 站弹幕协议由 `blivedm` 封装，无需自行处理二进制帧、Brotli 解压、心跳
 - 弹幕分类器（`barrage_classify`）是平台无关的，B 站事件直接复用
 - `platform_switch` app 应做到：改配置→重启→切换平台，零代码改动
 - 先实现 B 站基础弹幕采集（chat + gift + enter），再迭代补齐 social / like 等次要事件
@@ -138,6 +150,7 @@ B 站直播弹幕通过 WebSocket 接入，协议不同于抖音：
 ## Rejected Alternatives
 
 - **运行时热切换** — 两平台不会同时直播，热切换增加复杂度但无实用价值
-- **B 站复用 DouyinLiveWebFetcher** — 协议完全不同，强行复用会导致 fetcher 内部充满 if-else 分支
+- **自己实现 BilibiliLiveWebFetcher** — B 站协议（二进制帧 + Brotli + 心跳）维护成本高，`blivedm` 已有成熟实现，直接封装即可
 - **为每个平台各创建一个 channel** — ghost 需要感知平台差异，违背统一抽象原则
 - **合并配置文件** — 平台参数差异大，合并后字段命名混乱且难以区分哪些是哪个平台专用
+- **`platform_switch` app（统一切换层）** — 两个独立 mode（`douyin_chat` / `bilibili_chat`）已足够，切换平台只需换 `--mode` 参数，引入额外 app 增加复杂度但无收益
