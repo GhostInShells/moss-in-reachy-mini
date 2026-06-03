@@ -3,7 +3,6 @@ import logging
 from typing import Optional
 
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss.core.blueprint.states_channel import StatefulChannelRuntime
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 
 from moss_in_reachy_mini.face_enrollment.service import FaceEnrollmentService
@@ -211,5 +210,7 @@ class FaceEnrollmentState(BaseReachyState):
         if self._cancelled:
             return
         runtime = ChannelCtx.runtime()
-        if isinstance(runtime, StatefulChannelRuntime):
-            await runtime.switch_state("waken")
+        if runtime is not None:
+            await runtime.execute_command("switch_state", kwargs={"name": "waken"})
+        else:
+            self.logger.warning("FaceEnrollmentState: ChannelCtx.runtime() is None, cannot switch to waken")
