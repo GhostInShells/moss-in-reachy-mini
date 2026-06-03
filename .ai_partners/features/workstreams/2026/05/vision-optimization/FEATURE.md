@@ -8,7 +8,7 @@ priority: P1
 status: completed
 status_note: Phase 1-3 全部完成。人脸录入独立为 face-enrollment-app feature。
 title: Vision Optimization
-updated: '2026-06-02'
+updated: '2026-06-01'
 ---
 
 # Vision Optimization
@@ -502,64 +502,6 @@ FacePerceiver 在 `__init__` 时调用此函数创建配置，传入 InsightFace
 - BGR→RGB 拷贝：`_get_latest_video_frame()` 消除 `raw[:, :, ::-1].copy()`，ffmpeg 原生支持 bgr24 像素格式，零拷贝直传 SDK 原始帧。25fps 省 150MB/s 分配。
 - 线程开销：Worker 线程常驻 + ffmpeg 子进程按需启停，开销可忽略，不需要改。
 - 音画同步：视频帧和音频均使用 `time.monotonic()` 共用时钟源，无漂移风险。
-
-## 运控平滑优化 (2026-06-02)
-
-Phase 3 完成后发现人脸追踪运控存在三个问题：**抽搐**（head jitter）、**颈部下沉**（neck drift）、**延迟**（lag）。问题链：
-
-```
-InsightFace bbox 抖动（±2-3px）→ look_at 目标角度跳动
-  → 二阶速度预测滤波器 overshoot → 电机抽搐
-  → 实时 current_pos 正反馈 → 颈部逐渐下沉
-  → 版本门控导致滤波器 8fps 更新 → 响应延迟
-```
-
-修改文件：`src/moss_in_reachy_mini/components/head_tracker.py`。
-
-### 1. SmoothFilter 从二阶降为一阶
-
-**Why**: 旧版 `update()` 对速度做 EMA + 位置预测 + 混合，形成二阶系统。bbox 抖动时 `error/dt` 放大噪声（0.1mm 误差 → 5mm/s 虚假速度），预测项产生 overshoot。
-
-**Change**: 去掉 `dt`、`pos_vel`、`rot_vel`，改为纯一阶 EMA：
-```python
-self.pos = (1 - alpha) * self.pos + alpha * target_pos
-self.rot = self.rot + alpha * angle_diff(target_rot, self.rot)
-```
-一阶系统无 overshoot，对阶跃输入单调收敛。参数：`alpha_pos=0.5, alpha_rot=0.3`（tuned for 50fps 更新率）。
-
-### 2. 颈部参考位置锁定
-
-**Why**: 旧版每次从 `get_current_head_pose()` 读取实时位置作为目标。硬件因重力/机械柔顺性有微小下沉趋势 → 实时读数偏低 → 滤波器跟踪偏低值 → 电机驱动更低位置 → 正反馈 → 颈部逐渐缩入不再抬起。
-
-**Change**: 追踪启动时在 `_seed_smooth_filter()` 中锁定 `_reference_pos`。后续始终使用锁定的参考位置构建 target_pose，不再读取实时位置。
-
-### 3. 目标更新与滤波器执行频率解耦
-
-**Why**: 上一版将滤波器更新放在版本门控内（~8fps），单次更新只修正 40%，需要三个感知周期（~375ms）才能接近目标，延迟明显。
-
-**Change**: 两层速率分离：
-- **目标层（8fps）**: 版本门控 + 死区检查 → 更新缓存的 `_active_target_rot`
-- **执行层（50fps）**: 每轮迭代调用 `_apply_offsets_from_target()`，用缓存目标驱动滤波器
-
-效果：6 次小步进（每步 30%）在一个感知周期内收敛至 88%，既平滑又跟手。
-
-### 4. Target 死区
-
-**Why**: bbox 抖动导致连续感知帧的目标角度在均值附近波动，滤波器会追逐这些波动。
-
-**Change**: 新目标与 `_active_target_rot` 的角差距 < `0.015 rad`（~0.86°）时丢弃更新。死区在目标层面工作，不影响滤波器对已接受目标的收敛。使用 `SmoothFilter._angle_diff()` 处理角度环绕。
-
-### 5. 参数调整
-
-| 参数 | 旧值 | 新值 | 原因 |
-|------|------|------|------|
-| `min_movement_threshold` | 0.05 rad | 0.08 rad (~4.6°) | 减少微小抖动指令 |
-| `_target_deadband` | (不存在) | 0.015 rad (~0.86°) | 抑制检测抖动 |
-| `alpha_rot` | 0.25(旧二阶)→0.4(初一阶) | 0.3 | 适配 50fps 执行层 |
-
-### 插值路径
-
-人脸丢失 → neutral 的插值仍走 `_apply_offsets_interpolated()`，不经 SmoothFilter，保证动画精确。也使用锁定的 `_reference_pos` 防止回 neutral 时颈部跳动。
 
 ## Old → New Mapping
 

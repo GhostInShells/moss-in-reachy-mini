@@ -1,6 +1,6 @@
 ---
 title: Proactive Interaction
-status: in-progress
+status: draft
 priority: P1
 created: 2026-05-26
 updated: 2026-06-05
@@ -118,9 +118,11 @@ waken
 - WakenState 当前没有 `Session` 依赖。发 signal 需要 `CommandUtil.get_contract(Session)`，而 Session 需要 IoC 容器注册。确认 body app 的 container 是否已经注册 Session。
 - L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调——歪头时追踪可能要短暂挂起。
 
-## Implementation: Vision Signals (2026-06-02) ✅
+## Vision Module Analysis (2026-05-30)
 
-### 架构概览
+当前视觉模块架构分为两层：
+
+### 底层 Camera Pipeline
 
 ```
 Perceiver._loop (同步线程, ~8fps)
@@ -149,16 +151,18 @@ Perceiver._loop (同步线程, ~8fps)
         CommandUtil.send_signal() ──▶ MOSS Brain
 ```
 
-### 新增文件
-
 | 文件 | 职责 |
 |------|------|
-| `src/framework/vision/presence_detector.py` | 人物出现/消失状态机，线程安全。根据每帧识别结果追踪 seen/appeared，8s 消失阈值 + 2s 连续出现确认，同一人只触发一次 |
-| `src/framework/vision/wave_detector.py` | MediaPipe HandLandmarker 挥手检测。懒加载 + 自动下载模型。wrist landmark x 坐标方向变化分析，3 帧确认 + 30s 冷却，方向变化>=2 + 振幅>=0.05（死区 0.008） |
+| `camera/frame_hub.py` | 单一采集循环，`get_latest_frame()` 给多消费者 |
+| `camera/camera_worker.py` | 人脸检测 + `look_at_image` 追踪偏移，线程安全帧存储 |
+| `camera/face_recognizer.py` | InsightFace 封装，余弦相似度匹配，known_faces JSON 持久化 |
+| `camera/model.py` | `Position`、`KnownFace`、`CameraFrame` 数据类 |
+| `camera/drawer.py` | 人脸框 + 名字标注（PIL 中文渲染） |
+| `camera/magic.py` | ONNX 优化：关内存池/模式优化降低 CPU 内存 |
 
-### 修改文件
+### 上层 MOSS Channel 组件
 
-| 文件 | 改动 |
+| 文件 | 职责 |
 |------|------|
 | `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave；后续由 motion gate 替代 `reset_presence_state()` |
 | `src/framework/vision/presence_detector.py` | 初始版本：disappear/appear 状态机；`reset()` 方法 + `threading.Lock`。后续新增 `update_silent()` 和 `person_not_found` 超时 |
@@ -176,7 +180,7 @@ Perceiver._loop (同步线程, ~8fps)
 
 > **2026-06-04**：`person_left` 描述从纯告警改为附带行动提示（「左右转动头部尝试重新找到他」），原则是 signal 提供方向但不代替 LLM 决策，保持简洁、纯中文。同样应用于 `person_appeared` 和 `user_waving`。待人类工程师验证。
 
-### 关键决策
+### 实现关注点
 
 1. **MediaPipe Tasks API (0.10.x)** 替代旧 Solutions API。HandLandmarker 懒加载，模型首次运行时从 Google CDN 自动下载到 `~/.cache/moss_in_reachy_mini/`。3 帧确认 + 30s 冷却，方向变化>=2 + 振幅>=0.05（死区 0.008）。振幅门槛过滤打字等小范围动作，死区过滤微小抖动。
 

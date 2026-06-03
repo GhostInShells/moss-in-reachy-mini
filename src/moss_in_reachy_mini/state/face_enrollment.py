@@ -1,38 +1,39 @@
 import asyncio
 import logging
+from typing import List
 
 from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss import Message, Text
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from ghoshell_moss.core.concepts.command import PyCommand
 
 from moss_in_reachy_mini.face_enrollment.service import FaceEnrollmentService
 from moss_in_reachy_mini.state.abcd import BaseReachyState
 
+_POSES = ["front", "left", "right"]
+_POSE_LABELS = {"front": "正面", "left": "左侧", "right": "右侧"}
+
 
 class FaceEnrollmentState(BaseReachyState):
     NAME = "face_enrollment"
-    DESCRIPTION = (
-        "人脸录入状态：采集多角度人脸图像、训练识别模型、验证。完成或取消后自动返回 waken。\n"
-        "【分轮规范】每个步骤必须单独一轮，不可在同一响应中批量发出多条命令：\n"
-        "  轮1: 进入状态，告知用户开始，引导正面看镜头\n"
-        "  轮2: capture_frame(pose=\"front\") → 等结果 → 告知用户慢慢转向左侧\n"
-        "  轮3: capture_frame(pose=\"left\") → 等结果 → 告知用户慢慢转向右侧\n"
-        "  轮4: capture_frame(pose=\"right\") → 等结果 → 告知用户保持不动，开始训练\n"
-        "  轮5: train → 等结果 → verify，verify 完成后自动返回 waken"
-    )
+    DESCRIPTION = "人脸录入状态：分步采集正面/左侧/右侧图像、训练、验证。完成或取消后自动返回 waken。"
 
     def __init__(self, service: FaceEnrollmentService, logger: LoggerItf = None):
         self._service = service
         self.logger = logger or logging.getLogger("FaceEnrollmentState")
 
+        self._current_name: str = ""
+        self._captured_poses: list[str] = []
+        self._trained: bool = False
+
         self._own_commands = {
             "capture_frame": PyCommand(
-                self._service.capture_frame,
+                self._capture_frame,
                 name="capture_frame",
                 blocking=True,
             ),
             "train": PyCommand(
-                self._service.train,
+                self._train,
                 name="train",
                 blocking=True,
             ),
@@ -49,7 +50,9 @@ class FaceEnrollmentState(BaseReachyState):
         }
 
     async def on_startup(self):
-        pass
+        self._current_name = ""
+        self._captured_poses = []
+        self._trained = False
 
     async def on_close(self):
         pass
@@ -63,8 +66,34 @@ class FaceEnrollmentState(BaseReachyState):
         except asyncio.CancelledError:
             pass
 
+    async def get_context_messages(self) -> List[Message]:
+        step = self._next_step_hint()
+        return [
+            Message.new("face_enrollment_progress").with_content(
+                Text(text=f"[人脸录入进度] {step}\n每轮只执行一个命令，等待结果后再进行下一步。")
+            )
+        ]
+
     def own_commands(self) -> dict[str, PyCommand]:
         return self._own_commands
+
+    # -- command wrappers --
+
+    async def _capture_frame(self, name: str, pose: str) -> str:
+        success = await self._service.capture_frame(name, pose)
+        if success:
+            self._current_name = name
+            if pose not in self._captured_poses:
+                self._captured_poses.append(pose)
+            return f"已采集 {name} 的 {_POSE_LABELS.get(pose, pose)} 图像"
+        return "采集失败：未检测到人脸，请确认用户面部在摄像头视野中"
+
+    def _train(self, name: str) -> str:
+        success = self._service.train(name)
+        if success:
+            self._trained = True
+            return f"{name} 的人脸模型训练完成"
+        return f"训练失败：没有找到 {name} 的有效人脸图像"
 
     async def _verify_and_exit(self, name: str) -> str:
         recognized = await self._service.verify(name)
@@ -77,6 +106,23 @@ class FaceEnrollmentState(BaseReachyState):
         self._service.clear_enrollment(name)
         await self._switch_to_waken()
         return f"已清理 {name} 的录入数据"
+
+    # -- helpers --
+
+    def _next_step_hint(self) -> str:
+        remaining = [p for p in _POSES if p not in self._captured_poses]
+        if remaining:
+            next_pose = remaining[0]
+            label = _POSE_LABELS[next_pose]
+            done = "、".join(_POSE_LABELS[p] for p in self._captured_poses) if self._captured_poses else "无"
+            name_hint = f'name="{self._current_name}"' if self._current_name else 'name=<用户姓名>'
+            return (
+                f"已采集: [{done}]。"
+                f"引导用户摆 {label} 姿势，调用 capture_frame({name_hint}, pose=\"{next_pose}\")"
+            )
+        if not self._trained:
+            return f"三个角度采集完成，调用 train(name=\"{self._current_name}\")"
+        return f"训练完成，调用 verify(name=\"{self._current_name}\") 验证并结束录入"
 
     async def _switch_to_waken(self):
         runtime = ChannelCtx.runtime()
