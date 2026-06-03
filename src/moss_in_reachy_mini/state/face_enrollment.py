@@ -59,9 +59,16 @@ class FaceEnrollmentState(BaseReachyState):
 
     async def on_idle(self):
         try:
-            await asyncio.Future()
+            await asyncio.sleep(120)
         except asyncio.CancelledError:
-            pass
+            return
+        # 超时：录入流程卡住，强制回 waken
+        self.logger.warning("FaceEnrollmentState: idle timeout, forcing switch to waken")
+        self._cancelled = True
+        if self._registration_task and not self._registration_task.done():
+            self._registration_task.cancel()
+        self._send_signal("人脸录入超时，已取消。")
+        await self._switch_to_waken()
 
     # -- TTS lifecycle --------------------------------------------------------
 
@@ -103,14 +110,14 @@ class FaceEnrollmentState(BaseReachyState):
             raise
         except Exception:
             self.logger.exception("face enrollment error for %s", self._target_name)
-            await self._speak("录入过程出现异常，返回唤醒模式。")
+            await self._announce("录入过程出现异常，返回唤醒模式。")
             await self._switch_to_waken()
 
     async def _do_enrollment(self):
         name = self._target_name
         if not name:
             self.logger.warning("FaceEnrollmentState: target_name is empty")
-            await self._speak("未获取到用户名称，返回唤醒模式。")
+            await self._announce("未获取到用户名称，返回唤醒模式。")
             await self._switch_to_waken()
             return
 
@@ -130,13 +137,13 @@ class FaceEnrollmentState(BaseReachyState):
                 await asyncio.sleep(1.0)
 
             if not success:
-                await self._speak(f"{label}采集失败，请重新尝试。")
+                await self._announce(f"{label}采集失败，请重新尝试。")
                 await self._switch_to_waken()
                 return
 
         await self._speak("照片拍好了，正在学习你的样子。")
         if not self._service.train(name):
-            await self._speak("学习失败，请重新尝试。")
+            await self._announce("学习失败，请重新尝试。")
             await self._switch_to_waken()
             return
 
@@ -145,20 +152,20 @@ class FaceEnrollmentState(BaseReachyState):
 
         verified = await self._service.verify(name)
         if verified:
-            await self._speak(f"太好了，{name}，我记住你了！")
+            await self._announce(f"太好了，{name}，我记住你了！")
         else:
-            await self._speak(f"{name}的人脸已录入，但验证未通过，可以稍后重新尝试。")
+            await self._announce(f"{name}的人脸已录入，但验证未通过，可以稍后重新尝试。")
 
         await self._switch_to_waken()
 
     # -- helpers --------------------------------------------------------------
 
-    async def _speak(self, text: str):
+    async def _speak(self, text: str) -> bool:
+        """TTS 语音播报。返回 True 表示播放成功，False 表示 TTS 不可用。"""
         if self._cancelled:
-            return
+            return False
         if not self._tts or not self._player:
-            self.logger.info("TTS unavailable, skipping speech: %s", text)
-            return
+            return False
         try:
             from ghoshell_moss.contracts.speech import AudioFormat
             batch = self._tts.new_batch()
@@ -174,8 +181,31 @@ class FaceEnrollmentState(BaseReachyState):
                 )
             await self._player.wait_play_done()
             await batch.close()
+            return True
         except Exception:
             self.logger.exception("TTS failed: %s", text)
+            return False
+
+    async def _announce(self, text: str):
+        """播报最终结果。优先 TTS，TTS 不可用时发送 Ghost 信号作为兜底。"""
+        spoke = await self._speak(text)
+        if not spoke:
+            self._send_signal(text)
+
+    def _send_signal(self, text: str):
+        try:
+            from ghoshell_moss import Message, Text
+            from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
+            from ghoshell_moss.core.blueprint.mindflow import Priority, Signal
+            signal = Signal.new(
+                "input",
+                Message.new().with_content(Text(text=text)),
+                priority=Priority.INFO,
+                description="face_enrollment result",
+            )
+            CommandUtil.send_signal(signal)
+        except Exception:
+            self.logger.exception("Failed to send signal: %s", text)
 
     async def _switch_to_waken(self):
         if self._cancelled:
