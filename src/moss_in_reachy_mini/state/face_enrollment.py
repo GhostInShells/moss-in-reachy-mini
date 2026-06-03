@@ -39,6 +39,15 @@ class FaceEnrollmentState(BaseReachyState):
     def set_name(self, name: str) -> None:
         self._target_name = name
 
+    async def get_context_messages(self):
+        return [
+            "你正处于人脸录入状态。系统正在通过语音自动引导用户完成录入全流程，"
+            "录入完成后会自动切回唤醒状态。"
+            "在此状态下你没有任何可用的命令，也不应执行任何操作。"
+            "只需安静等待，不要调用任何命令。"
+            "不要发送 emotion、look 或其他任何命令。"
+        ]
+
     async def on_startup(self):
         self._cancelled = False
         self._tts, self._player = await self._init_tts()

@@ -91,7 +91,7 @@ class MossInReachyMini:
             当用户说要录入人脸、注册人脸或要求认识用户时调用此命令。调用后不要再做任何其他操作，等待录入完成信号。
             :param name: 用户姓名（必须使用用户明确说出的名字）
             """
-            if self._face_enrollment.is_running:
+            if self._face_enrollment.is_running or self._face_enrollment.current_name:
                 return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"
             self._face_enrollment.set_name(name)
             runtime = ChannelCtx.runtime()
