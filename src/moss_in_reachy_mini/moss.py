@@ -92,7 +92,7 @@ class MossInReachyMini:
             :param name: 用户姓名（必须使用用户明确说出的名字）
             """
             if self._face_enrollment.is_running:
-                return f"正在为 {self._face_enrollment._current_name} 录入人脸，请等待完成"
+                return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"
             self._face_enrollment.set_name(name)
             runtime = ChannelCtx.runtime()
             if isinstance(runtime, StatefulChannelRuntime):

@@ -1,68 +1,125 @@
 import asyncio
 import logging
+from typing import Optional
 
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss import Message, Text
-from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
-from ghoshell_moss.core.blueprint.mindflow import Priority, Signal
+from ghoshell_moss.core.blueprint.states_channel import StatefulChannelRuntime
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 
 from moss_in_reachy_mini.face_enrollment.service import FaceEnrollmentService
 from moss_in_reachy_mini.state.abcd import BaseReachyState
 
-_POSES = ["front", "left", "right"]
-_POSE_LABELS = {"front": "正面", "left": "左侧", "right": "右侧"}
+_POSES = [
+    ("front", "正面", "请正面看着我。"),
+    ("left", "左侧", "请把头稍微转向左边。"),
+    ("right", "右侧", "请把头稍微转向右边。"),
+]
 
 
 class FaceEnrollmentState(BaseReachyState):
     NAME = "face_enrollment"
-    DESCRIPTION = "人脸录入状态：自动采集正面/左侧/右侧图像、训练、验证，全程无需 Ghost 介入。通过 start_face_enrollment 命令进入。"
+    DESCRIPTION = "人脸录入状态：自动引导用户完成人脸录入，完成后返回唤醒状态。通过 start_face_enrollment 命令进入。"
 
     def __init__(self, service: FaceEnrollmentService, logger: LoggerItf = None):
         self._service = service
         self.logger = logger or logging.getLogger("FaceEnrollmentState")
-        self._current_name: str = ""
-        self._running: bool = False
-
-    def set_name(self, name: str) -> None:
-        self._current_name = name
+        self._target_name: Optional[str] = None
+        self._registration_task: Optional[asyncio.Task] = None
+        self._cancelled = False
+        self._tts = None
+        self._player = None
 
     @property
     def is_running(self) -> bool:
-        return self._running
+        return self._registration_task is not None and not self._registration_task.done()
+
+    @property
+    def current_name(self) -> str:
+        return self._target_name or ""
+
+    def set_name(self, name: str) -> None:
+        self._target_name = name
 
     async def on_startup(self):
-        # _current_name 由 start_face_enrollment 在 switch_state 之前设置，这里不重置
-        self._running = False
+        self._cancelled = False
+        self._tts, self._player = await self._init_tts()
+        self._registration_task = asyncio.create_task(self._run_with_error_handling())
 
     async def on_close(self):
-        self._current_name = ""
-        self._running = False
+        self._cancelled = True
+        if self._registration_task and not self._registration_task.done():
+            self._registration_task.cancel()
+            try:
+                await self._registration_task
+            except asyncio.CancelledError:
+                pass
+        self._registration_task = None
+        self._target_name = None
+        await self._close_tts()
 
     async def on_idle(self):
-        name = self._current_name
-        if not name:
-            self.logger.warning("FaceEnrollmentState: no name set, returning to waken")
-            await self._switch_to_waken()
-            return
-
-        self._running = True
         try:
-            await self._run_enrollment(name)
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            pass
+
+    # -- TTS lifecycle --------------------------------------------------------
+
+    async def _init_tts(self):
+        try:
+            from ghoshell_moss.contracts.speech import TTS, StreamAudioPlayer
+            from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
+            tts = CommandUtil.get_contract(TTS)
+            player = CommandUtil.get_contract(StreamAudioPlayer)
+            if tts:
+                await tts.start()
+            if player:
+                await player.start()
+            return tts, player
+        except Exception:
+            self.logger.exception("FaceEnrollmentState: failed to init TTS")
+            return None, None
+
+    async def _close_tts(self):
+        if self._tts:
+            try:
+                await self._tts.close()
+            except Exception:
+                pass
+            self._tts = None
+        if self._player:
+            try:
+                await self._player.close()
+            except Exception:
+                pass
+            self._player = None
+
+    # -- enrollment flow ------------------------------------------------------
+
+    async def _run_with_error_handling(self):
+        try:
+            await self._do_enrollment()
         except asyncio.CancelledError:
             raise
         except Exception:
-            self.logger.exception("FaceEnrollmentState: enrollment error")
-            self._send_signal(f"{name} 的人脸录入出现错误，已取消")
-        finally:
-            self._running = False
+            self.logger.exception("face enrollment error for %s", self._target_name)
+            await self._speak("录入过程出现异常，返回唤醒模式。")
             await self._switch_to_waken()
 
-    async def _run_enrollment(self, name: str):
-        for pose in _POSES:
-            label = _POSE_LABELS[pose]
+    async def _do_enrollment(self):
+        name = self._target_name
+        if not name:
+            self.logger.warning("FaceEnrollmentState: target_name is empty")
+            await self._speak("未获取到用户名称，返回唤醒模式。")
+            await self._switch_to_waken()
+            return
 
-            await asyncio.sleep(2.5)  # 留给用户调整姿势
+        await self._speak(f"好的，开始为{name}录入人脸。")
+        await asyncio.sleep(2)
+
+        for pose, label, prompt in _POSES:
+            await self._speak(prompt)
+            await asyncio.sleep(3)
 
             success = False
             for _ in range(5):
@@ -73,35 +130,56 @@ class FaceEnrollmentState(BaseReachyState):
                 await asyncio.sleep(1.0)
 
             if not success:
-                self._send_signal(f"{name} 的人脸{label}采集失败，请重新尝试录入")
+                await self._speak(f"{label}采集失败，请重新尝试。")
+                await self._switch_to_waken()
                 return
 
-        train_ok = self._service.train(name)
-        if not train_ok:
-            self._send_signal(f"{name} 的人脸模型训练失败，请重新尝试录入")
+        await self._speak("照片拍好了，正在学习你的样子。")
+        if not self._service.train(name):
+            await self._speak("学习失败，请重新尝试。")
+            await self._switch_to_waken()
             return
+
+        await self._speak("学习完成，让我看看能不能认出你。请面向我。")
+        await asyncio.sleep(3)
 
         verified = await self._service.verify(name)
         if verified:
-            self._send_signal(f"{name} 的人脸录入成功，现在我能认出你了！")
+            await self._speak(f"太好了，{name}，我记住你了！")
         else:
-            self._send_signal(f"{name} 的人脸已录入，但验证未通过，可以稍后重新录入")
+            await self._speak(f"{name}的人脸已录入，但验证未通过，可以稍后重新尝试。")
 
-    def _send_signal(self, text: str) -> None:
+        await self._switch_to_waken()
+
+    # -- helpers --------------------------------------------------------------
+
+    async def _speak(self, text: str):
+        if self._cancelled:
+            return
+        if not self._tts or not self._player:
+            self.logger.info("TTS unavailable, skipping speech: %s", text)
+            return
         try:
-            signal = Signal.new(
-                "input",
-                Message.new().with_content(Text(text=text)),
-                priority=Priority.INFO,
-                description="face_enrollment progress",
-            )
-            CommandUtil.send_signal(signal)
+            from ghoshell_moss.contracts.speech import AudioFormat
+            batch = self._tts.new_batch()
+            batch.feed(text)
+            batch.commit()
+            await batch.start()
+            async for item in batch.items():
+                self._player.add(
+                    item["audio"],
+                    audio_type=AudioFormat(item["audio_format"]),
+                    rate=item["sample_rate"],
+                    channels=item["channels"],
+                )
+            await self._player.wait_play_done()
+            await batch.close()
         except Exception:
-            self.logger.exception("FaceEnrollmentState: failed to send signal: %s", text)
+            self.logger.exception("TTS failed: %s", text)
 
     async def _switch_to_waken(self):
+        if self._cancelled:
+            return
         runtime = ChannelCtx.runtime()
-        if runtime is not None:
-            await runtime.execute_command("switch_state", kwargs={"name": "waken"})
-        else:
-            self.logger.warning("FaceEnrollmentState: ChannelCtx.runtime() is None")
+        if isinstance(runtime, StatefulChannelRuntime):
+            await runtime.switch_state("waken")
