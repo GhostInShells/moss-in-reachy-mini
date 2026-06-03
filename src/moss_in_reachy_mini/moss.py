@@ -4,7 +4,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import Provider, IoCContainer
 from ghoshell_moss import PyChannel, Message, Text
 from ghoshell_moss.core.concepts.channel import ChannelCtx
-from ghoshell_moss.core.blueprint.states_channel import StatefulChannelRuntime
+
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.components.head import Head
@@ -95,8 +95,10 @@ class MossInReachyMini:
                 return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"
             self._face_enrollment.set_name(name)
             runtime = ChannelCtx.runtime()
-            if isinstance(runtime, StatefulChannelRuntime):
-                await runtime.switch_state("face_enrollment")
+            if runtime is not None:
+                await runtime.execute_command("switch_state", kwargs={"name": "face_enrollment"})
+            else:
+                self.logger.warning("start_face_enrollment: ChannelCtx.runtime() is None")
             return f"开始为 {name} 录入人脸，请先面对摄像头，录入完成后会自动通知你"
 
         channel.with_state(self._waken)
@@ -120,8 +122,8 @@ class MossInReachyMini:
 
     async def bootstrap(self):
         runtime = ChannelCtx.runtime()
-        if isinstance(runtime, StatefulChannelRuntime):
-            await runtime.switch_state("waken")
+        if runtime is not None:
+            await runtime.execute_command("switch_state", kwargs={"name": "waken"})
 
     async def aclose(self):
         self._mini.__exit__(None, None, None)
