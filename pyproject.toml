@@ -12,7 +12,7 @@ dependencies = [
     "insightface==0.7.3",
     "onnxruntime>=1.23.0",
     "ghoshell-moss==0.1.0b0",
-    "ghoshell-moss[audio,zmq,host]==0.1.0b0",
+    "ghoshell-moss[audio,zmq,host,ghost]==0.1.0b0",
     "pydantic-ai-backend==0.1.14",
     "pydantic-deep==0.2.2",
     "av>=14.0.0",

@@ -115,6 +115,4 @@ class ReachyMiniProvider(Provider[ReachyMini]):
         return True
 
     def factory(self, con: IoCContainer) -> ReachyMini:
-        m = ReachyMini(log_level="WARNING")
-        m.__enter__()
-        return m
+        return ReachyMini(log_level="WARNING")

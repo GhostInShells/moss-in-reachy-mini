@@ -1313,6 +1313,11 @@ audio = [
     { name = "pyaudio" },
     { name = "scipy" },
 ]
+ghost = [
+    { name = "anthropic" },
+    { name = "pydantic-ai", version = "1.104.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
+    { name = "pydantic-ai", version = "1.105.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
+]
 host = [
     { name = "circus" },
     { name = "eclipse-zenoh" },
@@ -2723,7 +2728,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "av" },
-    { name = "ghoshell-moss", extra = ["audio", "host", "zmq"] },
+    { name = "ghoshell-moss", extra = ["audio", "ghost", "host", "zmq"] },
     { name = "insightface" },
     { name = "librosa" },
     { name = "mediapipe" },
@@ -2766,7 +2771,7 @@ requires-dist = [
     { name = "betterproto", marker = "extra == 'douyin-live'", specifier = "==2.0.0b6" },
     { name = "blivedm", marker = "extra == 'bilibili-live'", git = "https://github.com/xfgryujk/blivedm?branch=master" },
     { name = "ghoshell-moss", specifier = "==0.1.0b0" },
-    { name = "ghoshell-moss", extras = ["audio", "zmq", "host"], specifier = "==0.1.0b0" },
+    { name = "ghoshell-moss", extras = ["audio", "zmq", "host", "ghost"], specifier = "==0.1.0b0" },
     { name = "insightface", specifier = "==0.7.3" },
     { name = "librosa", specifier = ">=0.10.2" },
     { name = "mediapipe", specifier = ">=0.10.0" },
