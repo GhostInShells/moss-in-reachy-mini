@@ -1288,26 +1288,23 @@ wheels = [
 [[package]]
 name = "ghoshell-moss"
 version = "0.1.0b0"
-source = { path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "anthropic" },
     { name = "anyio" },
     { name = "ghoshell-common" },
     { name = "ghoshell-container" },
     { name = "janus" },
     { name = "jsonargparse" },
-    { name = "miniaudio" },
     { name = "numpy" },
     { name = "orjson" },
     { name = "pillow" },
-    { name = "prompt-toolkit" },
     { name = "python-dateutil" },
     { name = "python-frontmatter" },
     { name = "python-ulid" },
-    { name = "typer" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/52/0f/cbfabfe9cf68f72e0271cf2a7f89fc11132ea5ad448bf6f70e1cad2205d9/ghoshell_moss-0.1.0b0.tar.gz", hash = "sha256:8e4ab55b0c6ead21f16e7e3d8026b27eae4a89976ff4bbca9df823d45503e9d6", size = 778493, upload-time = "2026-06-02T18:20:37.141Z" }
 wheels = [
-    { filename = "ghoshell_moss-0.1.0b0-py3-none-any.whl", hash = "sha256:b758030f96985dd66054b4f2608c0b12feb38723485e4df2059ebf141104b89d" },
+    { url = "https://files.pythonhosted.org/packages/97/a0/4ddc91f3f440cf6335ade427bda97efc8af3ffd4176ea7cc3b5d4b7fe882/ghoshell_moss-0.1.0b0-py3-none-any.whl", hash = "sha256:c6fad2317ff9252e3939f42b431fe3ab789db9d63dcb4bb1f134a1faa89744d2", size = 853082, upload-time = "2026-06-02T18:20:35.046Z" },
 ]
 
 [package.optional-dependencies]
@@ -1319,51 +1316,19 @@ audio = [
 host = [
     { name = "circus" },
     { name = "eclipse-zenoh" },
-    { name = "pydantic-ai", version = "1.104.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
-    { name = "pydantic-ai", version = "1.105.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine != 's390x'" },
+    { name = "fastmcp" },
+    { name = "miniaudio" },
+    { name = "prompt-toolkit" },
+    { name = "typer" },
     { name = "uv" },
     { name = "uvloop" },
+    { name = "websockets" },
 ]
 zmq = [
     { name = "aiozmq" },
     { name = "psutil" },
     { name = "zmq" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiozmq", marker = "extra == 'zmq'", specifier = ">=1.0.0" },
-    { name = "anthropic", specifier = ">=0.84.0" },
-    { name = "anyio", specifier = ">=4.12.1" },
-    { name = "circus", marker = "extra == 'host'", specifier = ">=0.19.0" },
-    { name = "eclipse-zenoh", marker = "extra == 'host'", specifier = ">=1.8.0" },
-    { name = "fakeredis", marker = "extra == 'redis'", specifier = ">=2.32.1" },
-    { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=3.1.1" },
-    { name = "ghoshell-common", specifier = ">=0.5.0" },
-    { name = "ghoshell-container", specifier = ">=0.3.1" },
-    { name = "janus", specifier = ">=2.0.0" },
-    { name = "jsonargparse", specifier = ">=4.48.0" },
-    { name = "miniaudio", specifier = ">=0.67" },
-    { name = "numpy", specifier = ">=2.0.0" },
-    { name = "orjson", specifier = ">=3.11.8" },
-    { name = "pillow", specifier = ">=12.1.0" },
-    { name = "prompt-toolkit", specifier = ">=3.0.52" },
-    { name = "psutil", marker = "extra == 'zmq'", specifier = ">=7.2.1" },
-    { name = "pulsectl", marker = "extra == 'audio'", specifier = ">=24.12.0" },
-    { name = "pyaudio", marker = "extra == 'audio'", specifier = ">=0.2.14" },
-    { name = "pydantic-ai", marker = "extra == 'host'", specifier = ">=1.90.0" },
-    { name = "python-dateutil", specifier = ">=2.9.0.post0" },
-    { name = "python-frontmatter", specifier = ">=1.1.0" },
-    { name = "python-ulid", specifier = ">=3.1.0" },
-    { name = "redis", marker = "extra == 'redis'", specifier = ">=7.0.1" },
-    { name = "scipy", marker = "extra == 'audio'", specifier = ">=1.15.3" },
-    { name = "typer", specifier = ">=0.24.1" },
-    { name = "uv", marker = "extra == 'host'", specifier = ">=0.11.8" },
-    { name = "uvloop", marker = "extra == 'host'", specifier = ">=0.22.1" },
-    { name = "websockets", marker = "extra == 'wss'", specifier = ">=15.0.1" },
-    { name = "zmq", marker = "extra == 'zmq'", specifier = ">=0.0.0" },
-]
-provides-extras = ["zmq", "mcp", "wss", "redis", "audio", "host"]
 
 [[package]]
 name = "gitdb"
@@ -2800,8 +2765,8 @@ requires-dist = [
     { name = "av", specifier = ">=14.0.0" },
     { name = "betterproto", marker = "extra == 'douyin-live'", specifier = "==2.0.0b6" },
     { name = "blivedm", marker = "extra == 'bilibili-live'", git = "https://github.com/xfgryujk/blivedm?branch=master" },
-    { name = "ghoshell-moss", path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" },
-    { name = "ghoshell-moss", extras = ["audio", "zmq", "host"], path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" },
+    { name = "ghoshell-moss", specifier = "==0.1.0b0" },
+    { name = "ghoshell-moss", extras = ["audio", "zmq", "host"], specifier = "==0.1.0b0" },
     { name = "insightface", specifier = "==0.7.3" },
     { name = "librosa", specifier = ">=0.10.2" },
     { name = "mediapipe", specifier = ">=0.10.0" },

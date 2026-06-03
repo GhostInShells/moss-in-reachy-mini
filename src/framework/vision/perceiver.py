@@ -88,6 +88,20 @@ class Perceiver:
             self._events.clear()
         return events
 
+    def reset_presence_state(self) -> None:
+        """Seed presence detector with current frame and flush stale events.
+
+        Call when entering idle after head/body motion — discards events
+        accumulated during the movement period and marks currently visible
+        faces as already-seen so they don't re-trigger person_appeared.
+        """
+        latest = self._latest
+        if latest is not None:
+            recognized = {p.name for p in latest.positions if p.is_recognized and p.name}
+            self._presence_detector.reset(recognized)
+        with self._events_lock:
+            self._events.clear()
+
     def extract_embedding(self, face_img: NDArray[np.uint8]) -> Optional[NDArray[np.float32]]:
         """从人脸图像提取特征向量。face_img: RGB 格式。"""
         try:
@@ -191,8 +205,8 @@ class Perceiver:
                     print("[Perceiver] event: %s name=%s" % (evt.type, evt.name))
                     self.push_event(evt)
 
-                # -- wave detection (every other frame to save CPU) --
-                if self._version % 2 == 0 and self._wave_detector.is_ready:
+                # -- wave detection (every frame for FFT sample density) --
+                if self._wave_detector.is_ready:
                     try:
                         print("[Perceiver] calling wave_detector.detect(), version=%d" % self._version)
                         if self._wave_detector.detect(frame):

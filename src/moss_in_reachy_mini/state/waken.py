@@ -130,6 +130,7 @@ class WakenState(BaseReachyState):
 
     async def on_idle(self):
         self.logger.info("WakenState.on_idle Enter")
+        self._perceiver.reset_presence_state()
         self._head_tracker.resume_track_lost()
         idle_start = time.time()
         head_task = None

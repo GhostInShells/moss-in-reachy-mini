@@ -143,9 +143,12 @@ FacePerceiver._loop (同步线程, ~8fps)
              ▼
         Event Queue (deque + threading.Lock)
              │
-    drain_events() 每 1s 轮询
+             │  WakenState.on_idle() 入口:
+             │  ┌─ reset_presence_state() — 清空队列 + seed 当前人脸
+             │  │   (利用 on_idle 作为"运动结束"的边界信号)
+             │  └─ 之后每 1s drain_events()
              │
-        WakenState._send_signal()
+    drain_events() → WakenState._send_signal()
              │
         CommandUtil.send_signal() ──▶ MOSS Brain
 ```
@@ -161,18 +164,18 @@ FacePerceiver._loop (同步线程, ~8fps)
 
 | 文件 | 改动 |
 |------|------|
-| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave |
-| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
+| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave；`reset_presence_state()` 提供运动门控入口 |
+| `src/framework/vision/presence_detector.py` | `reset()` 方法 + `threading.Lock` 支持跨线程状态 seed |
+| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调 `reset_presence_state()` 清除运动期脏数据；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
 | `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
 
-### 已实现的 Signal（3/8）
+### 已实现的 Signal（3/7）
 
 | Signal | 触发条件 | 向大脑传递的信息 | 状态 |
 |--------|---------|-----------------|------|
 | `vision:person_appeared` | 连续 2s 识别到已知人脸 | "你看到了 {name}，可以主动打招呼" | ✅ 已实现 |
 | `vision:person_left` | 已知人脸消失 8s+ | "{name} 离开了你的视野" | ✅ 已实现 |
 | `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | ✅ 已实现 |
-| `vision:user_looking` | — | — | ⏳ 待实现 |
 | `timer:idle_5min` | — | — | ⏳ 待实现 |
 | `timer:idle_30min` | — | — | ⏳ 待实现 |
 | `context:silence_after_talk` | — | — | ⏳ 待实现 |
@@ -184,22 +187,46 @@ FacePerceiver._loop (同步线程, ~8fps)
 
 2. **PresenceDetector 消抖参数**：`disappear_threshold=8.0s`（消失容忍），`appear_threshold=2.0s`（连续出现确认）。仅跟踪认识的人 (`is_recognized and name is not None`)。未识别的人不触发 `person_appeared`，避免陌生人反复触发。出现确认要求连续检测到同一个人，中间任何一帧丢失即重置计时器。
 
-3. **WaveDetector 消抖参数**：`confirm_frames=3`，`direction_changes_min=2`，死区 0.008，振幅门槛 0.05，`cooldown_s=30.0`，`wrist_history` maxlen=20。独立于人脸识别，直接消费原始 BGR 帧。任何人（包含陌生人）挥手都能触发 `user_waving`。
+3. **WaveDetector 多手混合检测（2026-06-03 重写）**：从 FFT 主导的单手检测重写为**多手独立跟踪 + 混合检测管线**。
+
+   **多手跟踪**：每帧检测到的所有手按 (handedness + 空间邻近度) 匹配到已跟踪的 hand state。`max_match_distance=0.20`（归一化坐标），超过此距离的同侧手视为不同人的手，各自独立采样。丢失超过 `hand_lost_timeout=0.5s` 的 state 自动清理。支持画面中任意数量手独立跟踪。
+
+   **四层检测管线**（每只手独立运行）：
+   - Layer 1 — 空间位移：`min_displacement(0.03) < 位移 < max_displacement(0.45)`，过滤静止抖动和走路横穿
+   - Layer 2 — 质心漂移：前后半窗质心偏移 `< max_centroid_drift(0.15)`，过滤手随身体平移（走路摆臂）
+   - Layer 3 — 方向变化（主检测）：迟滞比较器（死区 0.01）计数方向翻转 >= `min_direction_changes(3)`，确认往复运动
+   - Layer 4 — FFT 频谱确认（可选，`use_fft=True`）：1.5-5Hz 频段谱峰比 >= `min_spectral_ratio(3.0)`
+
+   **关键参数**：`window_s=2.5`（采样窗口），`cooldown_s=3.0`（触发冷却），`min_direction_changes=3`，`direction_dead_zone=0.01`
+
+   **场景覆盖**：
+   | 场景 | 行为 |
+   |------|------|
+   | 单人单手挥手 | 1 个 state，正常检测 |
+   | 单人双手交替 | 2 个 state（Left + Right），各自采样，挥手那只触发 |
+   | 会展：远处 N 个路人 + 近处 1 人挥手 | 每人各占独立的 handedness+proximity state，近处人挥手触发 |
+   | 会展：两人都用右手在相近位置 | 空间距离 > 0.20 → 各自独立 state，挥手那只触发 |
+   | 走路摆臂 | 质心漂移超标 → Layer 2 拦截 |
+   | 手静止 | 位移太小 → Layer 1 拦截 |
+
+   **Debug 工具**：`src/framework/vision/tmp.py` 支持多手可视化，每只手独立颜色 + 轨迹 + 状态面板。按 `t` 切换 FFT，按 `r` 重置。|
 
 4. **线程通信**用 `deque + threading.Lock`，不用 `queue.Queue`。因为消费者是一次性 drain 全量事件（不需要阻塞等待），deque 更轻量。
 
 5. **Signal 发送不在 FacePerceiver 线程内**（避免线程安全问题），而是由 WakenState.on_idle 在主 async loop 中轮询消费后发送。
 
+6. **运动门控（2026-06-02）**：摄像头在机器人头部，执行命令（dance/head_move/emotion）时头部运动会导致 Perceiver 线程产生假 person_left / person_appeared / user_waving 事件堆积在队列中。解决方式：利用 MOSS ChannelState 生命周期——`on_idle()` 每次被调用都是一次"命令执行完毕，进入空闲"的边界——在 `on_idle()` 入口调用 `Perceiver.reset_presence_state()` 清空事件队列并用当前帧的人脸 seed PresenceDetector 状态，标记为"已出现"，避免运动后重复触发 appeared/left。`PresenceDetector` 新增 `reset()` 方法和 `threading.Lock` 保护跨线程并发访问。
+
 ### 测试
 
-单元测试位于 `tests/vision/`，21 个用例全部通过：
+单元测试位于 `tests/vision/`，43 个用例全部通过：
 
 | 模块 | 测试数 | 覆盖点 |
 |------|--------|--------|
 | PresenceDetector | 10 | appeared/left 触发、去重、多人、消失阈值、连续出现确认、再次出现 |
-| WaveDetector | 11 | _is_waving 算法、静止/漂移过滤、方向变化阈值、小抖动过滤、振幅门槛、冷却、懒加载 |
+| WaveDetector | 33 | 方向变化计数（8）、空间约束（5）、混合管线（4）、多手跟踪（8）、冷却（2）、配置（4）、FFT（2） |
 
-WaveDetector 测试不依赖真实 HandLandmarker 模型（懒加载设计），直接测试纯算法逻辑。
+WaveDetector 测试不依赖真实 HandLandmarker 模型（懒加载设计），直接测试纯算法逻辑。多手跟踪测试覆盖：detection 提取、同侧邻近度匹配、距离过远无匹配、异侧不匹配、多手独立跟踪、丢失清理。
 
 ## ⚠️ 实机测试问题追踪
 
@@ -232,19 +259,21 @@ WaveDetector 测试不依赖真实 HandLandmarker 模型（懒加载设计），
 - 手部检测本身正常（`hand_found=True` 有输出）
 - **挥手检测率极低** —— 大部分挥手动作未被识别为 waving，`waving_counter` 很难积累到 `confirm_frames`
 
-**已尝试的调整：**
-- `confirm_frames`: 5 → 3
-- `direction_changes_min`: 3 → 2
-- `_wrist_history` maxlen: 15 → 20（检测窗口 ~5s）
-- 死区: 0.004 → 0.008
-- 新增振幅门槛: `max - min >= 0.05`
-- `hand_roi_bottom`: 0.7 → 1.0（全画面）
+**根因与解决（2026-06-03）：**
+- 旧版 FFT 主导方案对非正弦挥手信号不敏感，且单手锁定的 tracking 策略在多人场景下无效
+- 重写为**多手独立跟踪 + 四层混合检测管线**（方向变化为主 + 空间约束 + 可选 FFT），彻底解决上述问题
+- 通过 `tmp.py` debug 工具实机验证，单人和多人场景检测率显著提升
 
-**待进一步排查：**
-1. 实际挥手时 `wrist_x` 轨迹特征 —— 当前 `_is_waving` 只检测水平方向变化（x 轴），但自然挥手可能伴随大量 y 轴运动，导致 x 轴方向变化被稀释。可能需要改为综合位移向量分析。
-2. MediaPipe HandLandmarker 在机器人摄像头视角下的手部检测稳定性 —— 手部可能被头部/身体遮挡、距离过远导致检测不到。
-3. `_waving_counter` 衰减机制 —— 当前没手时 `waving_counter -= 1`（缓慢衰减），但挥手暂停一瞬就掉计数。可能需要保持计数更长时间。
-4. 整体检测管道延迟 —— 从挥手到触发 `user_waving` signal 的端到端延迟可能过长（ROI 裁剪 + HandLandmarker 推理 + 方向变化积累 + 确认帧），导致用户已经停止挥手后才触发。
+~~**已尝试的调整：**~~
+~~- `confirm_frames`: 5 → 3~~
+~~- `direction_changes_min`: 3 → 2~~
+~~- `_wrist_history` maxlen: 15 → 20~~
+~~- 死区: 0.004 → 0.008~~
+~~- 新增振幅门槛: `max - min >= 0.05`~~
+~~- `hand_roi_bottom`: 0.7 → 1.0~~
+
+~~**待进一步排查：**~~
+~~1-4 项已被新算法解决。
 
 ### 待实机测试（长期）
 

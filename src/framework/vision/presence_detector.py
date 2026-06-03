@@ -1,3 +1,4 @@
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -24,8 +25,13 @@ class PresenceDetector:
         self._seen: dict[str, float] = {}          # name → last_seen_time
         self._first_seen: dict[str, float] = {}     # name → first_seen_time（出现确认用）
         self._appeared: set[str] = set()            # 已触发 appeared 的人（去重）
+        self._lock = threading.Lock()
 
     def update(self, recognized_names: set[str]) -> list[PresenceEvent]:
+        with self._lock:
+            return self._update_locked(recognized_names)
+
+    def _update_locked(self, recognized_names: set[str]) -> list[PresenceEvent]:
         now = time.monotonic()
         events: list[PresenceEvent] = []
 
@@ -49,3 +55,19 @@ class PresenceDetector:
                     events.append(PresenceEvent("person_left", name, now))
 
         return events
+
+    def reset(self, recognized_names: set[str]) -> None:
+        """Seed state with currently visible faces.
+
+        Called when entering idle after motion — marks these people as
+        "already seen and appeared" so head movement during the previous
+        command phase doesn't produce false person_left / person_appeared.
+        """
+        with self._lock:
+            now = time.monotonic()
+            self._seen.clear()
+            self._first_seen.clear()
+            self._appeared.clear()
+            for name in recognized_names:
+                self._seen[name] = now
+                self._appeared.add(name)
