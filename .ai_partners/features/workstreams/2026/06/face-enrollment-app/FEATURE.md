@@ -6,115 +6,73 @@ description: 基于 MOSS 原生架构重新设计人脸录入流程，使其成�
   EnrollingState 和 Vision.enroll()。
 milestone: null
 priority: P1
-status: in-progress
-status_note: 从 vision-optimization 拆出，开始独立推进。
+status: completed
+status_note: 采用 FaceEnrollmentState 自主 TTS 引导方案，全流程无需 Ghost 介入，已完成并验证通过。
 title: Face Enrollment App
-updated: '2026-06-01'
+updated: '2026-06-03'
 ---
 
-# Face Enrollment App
+# Face Enrollment
 
 ## Revival Guide
 
-> 第一次接手这个 feature 先看这里。
+**一句话**：人脸录入已实现为 FaceEnrollmentState（ChannelState），由 start_face_enrollment 命令触发，系统全自动 TTS 语音引导完成，无需 Ghost 分步操作。
 
-**一句话**：把人脸录入从 ChannelState（EnrollingState）中抽出来，变成独立的 MOSS App，让录入流程由 Ghost 的 prompt 引导而非硬编码的状态机。
+## Final Design (Diverged from Original Plan)
 
-**怎么开始**：
-1. 读 Motivation → 理解为什么 EnrollingState 是错的
-2. 读 Target Design → 理解目标架构
-3. 读 Design Principles → 理解关键约束
-4. 读 What Happens to Existing Code → 知道哪些删哪些留
+原计划是独立 App（Ghost + Mindflow + Channel 树），实际实现走了更轻量的 **ChannelState + 自主 asyncio task** 方案。
 
-**依赖**：vision-optimization（前置，已完成）→ face-enrollment-app（本 feature）
+### 为什么不用独立 App
 
-## Motivation
+1. body/reachy_mini 已有 Perceiver、FaceRecognizer、FaceEnrollmentService，无需另起进程
+2. 人脸录入是模式切换（录入中不能同时做其他事），天然适合 ChannelState
+3. 独立 App 会引入额外的 Matrix 通讯开销和生命周期管理复杂度
 
-人脸录入目前有两条路径，都不是正确的 MOSS 原生做法：
-
-**路径 A — EnrollingState（`state/enrolling.py`）**
-- 把整个录入流程（采集→训练→验证）塞进 `on_startup()` 的后台 `asyncio.Task`
-- `on_idle()` 只是 `await asyncio.Future()` 永久阻塞
-- TTS 文本硬编码，LLM 完全无感知
-- 本质问题：把 ChannelState 当脚本执行器用，绕过了状态机制的核心价值
-
-**路径 B — Vision.enroll()（`components/vision.py:74`）**
-- 单帧录入，无多角度、无验证
-- 作为 LLM 命令挂在 vision 子 channel 上
-- 本质问题：只是一个原子操作，无法承载多步交互流程
-
-### Why Current Approach Is Wrong
-
-ChannelState 的核心语义是切换可用命令集，不是编排多步流程。它的生命周期是 `on_startup → on_running → on_idle(循环) → on_close`。
-
-更根本的问题是：人脸录入不是一个"模式切换"。它不是 waken/boring/asleep 这种"机器人处于什么状态"的概念，而是一个有结构的、多步的、需要和人持续交互的长程任务。这个性质决定了它不适合用 ChannelState 实现。
-
-## Target Design
-
-基于 MOSS 的核心抽象分层：
+### 最终架构
 
 ```
-Ghost（任务大脑）
-  职责：管"我是谁、我要做什么、做到哪了"
-  - memories() 持久化录入进度
-  - 跨轮次生命周期，不随一次 articulate 结束而消失
-  - 超时主动提醒用户（反身性）
-  - 引导策略写在 prompt 里，不硬编码在代码里
-
-Mindflow（调度中枢）
-  职责：管"现在该听还是该说、谁的信号更重要"
-  感知循环(Nucleus) → 思考循环(Ghost) → 执行循环(Channel)
-  Impulse 优先级 + Attention 抢占仲裁多源并发
-
-Channel 树（能力反射）
-  职责：管"我能操作什么"，只暴露原子能力，不包含编排逻辑
-  face_enrollment (StatefulChannel)
-  ├── camera: capture_frame()
-  ├── face_store: save_face() / train() / verify()
-  └── user_guide: show_instruction() / play_voice()
+waken state
+  ├── start_face_enrollment(name) 命令（root channel）
+  │     → set_name → switch_state("face_enrollment")
+  │
+face_enrollment state（BaseReachyState）
+  ├── on_startup: 初始化 TTS + 启动 asyncio task
+  ├── on_idle: 120s 超时保护
+  ├── _do_enrollment task（自主运行，不经过 Ghost）:
+  │     1. TTS: "好的，开始为{name}录入人脸"
+  │     2. TTS: "请正面看着我" → capture_frame(front)
+  │     3. TTS: "请把头稍微转向左边" → capture_frame(left)
+  │     4. TTS: "请把头稍微转向右边" → capture_frame(right)
+  │     5. TTS: "照片拍好了" → train()
+  │     6. TTS: "让我看看能不能认出你" → verify()
+  │     7. TTS + Ghost signal: "太好了，{name}，我记住你了！"
+  │     → switch_state("waken")
+  └── get_context_messages: 告知 Ghost 安静等待，不可调用任何命令
 ```
 
-### Decoupling: Face Enrollment as Independent App
+### 关键决策
 
-人脸录入是独立的 MOSS App，可以跨项目复用：
+1. **零 Ghost 介入**：录入全程由 asyncio task 自主执行，不通过 `CommandUtil.send_signal()` 发中途信号。之前每步发 signal 导致 Ghost 反复响应、重新触发流程、调用其他命令干扰录入。现在只在最终结果发一次 signal。
 
-```
-workspace/apps/sensing/face_enrollment/
-├── APP.md
-├── pyproject.toml
-├── main.py                  # App 入口
-├── channels/                # Channel 树（原子能力）
-├── ghost/                   # Ghost（任务状态 + prompt）
-└── mindflow/                # Mindflow 配置
-```
+2. **TTS 直接播报**：通过 `CommandUtil.get_contract(TTS)` + `StreamAudioPlayer` 直接合成语音，绕过 Ghost。步进引导（"请正面看着我"等）仅用 TTS 不做 signal fallback，防止中途唤醒 Ghost。
 
-解耦要点：
+3. **_announce 兜底**：最终结果同时走 TTS 和 Ghost signal，确保 TTS 或 Ghost 任一路不可用时对方能收到通知。
 
-1. App 通过 Matrix 注册为 Cell，独立进程，通过 zenoh 总线通讯
-2. Channel 只暴露原子能力，不包含录入流程逻辑
-3. Ghost 持有任务状态（进度、重试、超时），可序列化，进程重启可恢复
-4. 引导策略是 prompt 不是代码，不同项目可替换 prompt 改变交互风格
-5. 不依赖 ReachyMini 硬件：摄像头抽象为 `capture_frame() → image`，人脸检测抽象为 `detect(image) → faces`，具体实现在 bootstrap 时注入
+4. **execute_command 而非 isinstance + switch_state**：`ChannelCtx.runtime()` 在 asyncio task 上下文中返回的类型可能不是 `StatefulChannelRuntime`，`isinstance` 检查会静默失败导致状态无法切换。统一用 `runtime.execute_command("switch_state", kwargs={"name": "..."})`。
 
-## What Happens to Existing Code
+### 涉及文件
 
-| 现有代码 | 去向 |
-|---------|------|
-| `EnrollingState` | 删除。ChannelState 不适合做长程任务编排 |
-| `Vision.enroll()` | 删除。替换为 face_enrollment App 的 Channel 命令 |
-| `Vision.unenroll()` / `Vision.rename()` | 保留。简单的 CRUD 操作，适合作为 Channel 命令 |
-| `train_face.py` | 迁移到 face_enrollment App 的 store_channel.train() |
-| `MossInReachyMini.start_enrolling()` | 删除。替换为 Ghost 打开 face_enrollment App |
-| `FaceRecognizer.add()` 等 | 保留。作为底层能力被 face_enrollment App 调用 |
-
-## Design Principles
-
-1. 任务状态不下沉到 Channel。录入进度、重试次数、用户偏好属于 Ghost 的记忆层
-2. 引导策略写成 prompt 而非代码。不同用户需要不同的引导风格
-3. 感知超时要优雅降级。Mindflow Impulse 超时后 Ghost 进入静默等待状态
-4. App 独立性：可独立迭代、独立测试，不依赖 ReachyMini 具体硬件
-5. 双工交互：AI 主动说话，用户用语音和动作自然回应
+| 文件 | 变更 |
+|------|------|
+| `src/moss_in_reachy_mini/state/face_enrollment.py` | 新建，核心实现 |
+| `src/moss_in_reachy_mini/moss.py` | 添加 start_face_enrollment 命令 + FaceEnrollmentState 注册 |
+| `.moss_ws/apps/body/reachy_mini/main.py` | 实例化 FaceEnrollmentState，删除 face_enrollment_chan |
+| `.moss_ws/apps/sensing/face_enrollment/` | 整个目录删除（冗余独立 app） |
+| `src/moss_in_reachy_mini/state/enrolling.py` | 删除（merge 带来的损坏副本，import 了不存在的 FacePerceiver） |
 
 ## Rejected Alternatives
 
-- **保留 EnrollingState 改进** — ChannelState 机制本身不适合长程多步交互任务。正确的做法是 Ghost + Mindflow + App，与 ChannelState 是两个维度的抽象
+- **独立 App（Ghost + Mindflow）**：过度设计。body app 已有全部依赖，另起进程增加不必要的复杂度。
+- **保留 send_signal 中途通知**：每步发 signal 导致 Ghost 反复响应、重新调用 start_face_enrollment，在第三步（右侧采集）必然触发流程重启。
+- **isinstance(runtime, StatefulChannelRuntime)**：部分上下文类型不匹配，静默失败。
+- **保留 EnrollingState**：它用的 FacePerceiver 类型不存在（应为 Perceiver），且依赖 ReachyMini 硬件实例，无法独立运作。
