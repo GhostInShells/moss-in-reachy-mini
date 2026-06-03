@@ -87,9 +87,9 @@ class MossInReachyMini:
 
         @channel.build.command()
         async def start_face_enrollment(name: str) -> str:
-            """开始人脸录入。系统自动采集正面/左/右三个角度图像，完成后自动返回唤醒状态，全程无需额外操作。
-            当用户说要录入人脸、注册人脸或要求认识用户时调用此命令。调用后不要再做任何其他操作，等待录入完成信号。
-            :param name: 用户姓名（必须使用用户明确说出的名字）
+            """【仅此一次】开始人脸录入。系统全自动采集正面/左/右三个角度、训练、验证，语音引导全程。完成后自动返回唤醒状态。
+            仅在用户首次明确说出「录入人脸」「注册人脸」「认识我」等时调用一次。绝对不要重复调用此命令——如果已录入过或用户只是在闲聊，不要调用。
+            :param name: 用户姓名
             """
             if self._face_enrollment.is_running or self._face_enrollment.current_name:
                 return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"

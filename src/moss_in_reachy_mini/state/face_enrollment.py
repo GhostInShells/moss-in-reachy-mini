@@ -195,10 +195,9 @@ class FaceEnrollmentState(BaseReachyState):
             return False
 
     async def _announce(self, text: str):
-        """播报最终结果。优先 TTS，TTS 不可用时发送 Ghost 信号作为兜底。"""
-        spoke = await self._speak(text)
-        if not spoke:
-            self._send_signal(text)
+        """播报最终结果。TTS 语音 + 始终发送 Ghost 信号告知录入已结束。"""
+        await self._speak(text)
+        self._send_signal(text)
 
     def _send_signal(self, text: str):
         try:
