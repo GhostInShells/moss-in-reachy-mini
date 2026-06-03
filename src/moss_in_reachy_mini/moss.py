@@ -88,14 +88,16 @@ class MossInReachyMini:
         @channel.build.command()
         async def start_face_enrollment(name: str) -> str:
             """开始人脸录入。系统自动采集正面/左/右三个角度图像，完成后自动返回唤醒状态，全程无需额外操作。
-            当用户说要录入人脸、注册人脸或要求认识用户时调用此命令。
+            当用户说要录入人脸、注册人脸或要求认识用户时调用此命令。调用后不要再做任何其他操作，等待录入完成信号。
             :param name: 用户姓名（必须使用用户明确说出的名字）
             """
+            if self._face_enrollment.is_running:
+                return f"正在为 {self._face_enrollment._current_name} 录入人脸，请等待完成"
             self._face_enrollment.set_name(name)
             runtime = ChannelCtx.runtime()
             if isinstance(runtime, StatefulChannelRuntime):
                 await runtime.switch_state("face_enrollment")
-            return f"开始为 {name} 录入人脸，请先面对摄像头"
+            return f"开始为 {name} 录入人脸，请先面对摄像头，录入完成后会自动通知你"
 
         channel.with_state(self._waken)
         channel.with_state(self._boring)
