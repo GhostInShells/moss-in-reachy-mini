@@ -6,6 +6,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
+from framework.vision.perceiver import Perceiver
 from moss_in_reachy_mini.state.abcd import BaseReachyState
 
 
@@ -13,13 +14,15 @@ class BoringState(BaseReachyState):
     NAME = "boring"
     DESCRIPTION = "无聊状态：电机保持使能，等待用户交互，长时间无交互将自动进入休眠。"
 
-    def __init__(self, mini: ReachyMini, logger: LoggerItf = None):
+    def __init__(self, mini: ReachyMini, perceiver: Perceiver, logger: LoggerItf = None):
         self._mini = mini
+        self._perceiver = perceiver
         self.logger = logger or logging.getLogger("BoringState")
 
     async def on_startup(self):
         self.logger.info("BoringState.on_startup Enter")
         self._mini.enable_motors()
+        self._perceiver.start()
 
     async def on_close(self):
         pass
@@ -30,6 +33,8 @@ class BoringState(BaseReachyState):
             start = time.time()
             while time.time() - start < 30:
                 await asyncio.sleep(0.1)
+                # drain vision events to prevent queue buildup
+                self._perceiver.drain_events()
             self.logger.info("BoringState idle 30s, switching to asleep")
             runtime = ChannelCtx.runtime()
             if runtime is not None:

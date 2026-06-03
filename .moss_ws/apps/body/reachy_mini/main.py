@@ -87,8 +87,8 @@ async def main(matrix: Matrix) -> None:
 
     # -- states --
     waken = WakenState(mini, head_tracker, face_perceiver, body, head, antennas, music=music, logger=logger)
-    boring = BoringState(mini, logger=logger)
-    asleep = AsleepState(mini, logger=logger)
+    boring = BoringState(mini, face_perceiver, logger=logger)
+    asleep = AsleepState(mini, face_perceiver, logger=logger)
 
     face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
 

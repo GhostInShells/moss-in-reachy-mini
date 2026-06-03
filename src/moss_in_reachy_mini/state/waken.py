@@ -123,6 +123,7 @@ class WakenState(BaseReachyState):
         self._mini.enable_motors()
         self._mini.wake_up()
         self._head.switch_idle_mode("breathing")
+        self._perceiver.start()
         await self._head_tracker.start()
 
     async def on_close(self):

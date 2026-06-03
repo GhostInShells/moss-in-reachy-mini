@@ -3,7 +3,7 @@ title: Proactive Interaction
 status: in-progress
 priority: P1
 created: 2026-05-26
-updated: 2026-06-02
+updated: 2026-06-03
 depends: [moss-upgrade, vision-optimization]
 milestone:
 description: >-
@@ -227,6 +227,40 @@ FacePerceiver._loop (同步线程, ~8fps)
 | WaveDetector | 33 | 方向变化计数（8）、空间约束（5）、混合管线（4）、多手跟踪（8）、冷却（2）、配置（4）、FFT（2） |
 
 WaveDetector 测试不依赖真实 HandLandmarker 模型（懒加载设计），直接测试纯算法逻辑。多手跟踪测试覆盖：detection 提取、同侧邻近度匹配、距离过远无匹配、异侧不匹配、多手独立跟踪、丢失清理。
+
+## Implementation: Perceiver Lifecycle (2026-06-03) ✅
+
+将 Perceiver（InsightFace + PresenceDetector + WaveDetector）的生命周期与状态机绑定，仅在需要感知的状态下运行，减少不必要的系统开销。
+
+### 生命周期
+
+```
+App init → Perceiver.start()
+  └─ bootstrap → switch_state("waken")
+       └─ WakenState.on_startup  → Perceiver.start() [幂等]
+            └─ 300s idle → switch_state("boring")
+                 └─ BoringState.on_startup → Perceiver.start() [幂等]
+                      │   on_idle: 每秒 drain_events() 防队列堆积
+                      └─ 30s idle → switch_state("asleep")
+                           └─ AsleepState.on_startup → Perceiver.stop() ← 释放资源
+```
+
+如果将来增加 Asleep → Waken 的唤醒路径，`WakenState.on_startup()` 会自动重启感知器。
+
+### 修改文件
+
+| 文件 | 改动 |
+|------|------|
+| `src/moss_in_reachy_mini/state/waken.py` | `on_startup()` 添加 `self._perceiver.start()` 确保进入 Waken 时感知器运行中 |
+| `src/moss_in_reachy_mini/state/boring.py` | 注入 `Perceiver` 依赖；`on_startup()` 调用 `start()`；`on_idle()` 中每秒 `drain_events()` 防止事件队列堆积 |
+| `src/moss_in_reachy_mini/state/asleep.py` | 注入 `Perceiver` 依赖；`on_startup()` 调用 `stop()` 释放 InsightFace + MediaPipe 线程及 GPU 资源 |
+| `.moss_ws/apps/body/reachy_mini/main.py` | `BoringState` 和 `AsleepState` 构造时传入 `face_perceiver` |
+
+### 关键决策
+
+- `Perceiver.start()` 本身幂等（检查 `self._thread is not None`），重复调用安全。
+- BoringState 的 `drain_events()` 仅做队列清理，不发 Signal——Boring 是等待状态，主动搭话的 Signal 发送仍在 WakenState 中处理。
+- `Perceiver.stop()` 会关闭 WaveDetector（释放 MediaPipe 资源）、关闭 FrameSource、join 后台线程。模型无需重新加载（下次 `start()` 时 `WaveDetector.ensure_loaded_async()` 会重新初始化）。
 
 ## ⚠️ 实机测试问题追踪
 
