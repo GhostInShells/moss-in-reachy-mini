@@ -13,6 +13,7 @@ from moss_in_reachy_mini.components.sound import Sound
 from moss_in_reachy_mini.components.vision import Vision
 from moss_in_reachy_mini.state.asleep import AsleepState
 from moss_in_reachy_mini.state.boring import BoringState
+from moss_in_reachy_mini.state.face_enrollment import FaceEnrollmentState
 from moss_in_reachy_mini.state.waken import WakenState
 from moss_in_reachy_mini.video.recorder_channel import VideoRecorder
 
@@ -27,6 +28,7 @@ class MossInReachyMini:
         waken: WakenState,
         boring: BoringState,
         asleep: AsleepState,
+        face_enrollment: FaceEnrollmentState,
         sound: Sound,
         vision: Vision,
         music: Music,
@@ -42,6 +44,7 @@ class MossInReachyMini:
         self._waken = waken
         self._boring = boring
         self._asleep = asleep
+        self._face_enrollment = face_enrollment
 
         self._sound = sound
         self._vision = vision
@@ -85,6 +88,7 @@ class MossInReachyMini:
         channel.with_state(self._waken)
         channel.with_state(self._boring)
         channel.with_state(self._asleep)
+        channel.with_state(self._face_enrollment)
 
         channels = [
             self._vision.as_channel(),
