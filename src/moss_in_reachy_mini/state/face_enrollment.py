@@ -14,7 +14,7 @@ _POSE_LABELS = {"front": "正面", "left": "左侧", "right": "右侧"}
 
 class FaceEnrollmentState(BaseReachyState):
     NAME = "face_enrollment"
-    DESCRIPTION = "人脸录入状态：AI 逐步引导用户完成正面/左侧/右侧人脸采集、训练、验证。验证成功后自动切回唤醒状态。"
+    DESCRIPTION = "人脸录入状态：AI 自主决定采集策略，分步引导用户完成人脸录入、训练、验证。验证成功后自动切回唤醒状态。"
 
     def __init__(self, service: FaceEnrollmentService, logger: LoggerItf = None):
         self._service = service
@@ -26,8 +26,8 @@ class FaceEnrollmentState(BaseReachyState):
             "capture_frame": PyCommand(
                 self._on_capture_frame,
                 name="capture_frame",
-                doc="采集当前的人脸图像。必须在对话中明确告诉用户面对的方向后调用。每次只采集一个角度，等结果返回后再引导下一个角度，禁止在同一轮中连续调用多次。"
-                    ":param pose: 采集角度，可选 front（正面）、left（左侧）、right（右侧）",
+                doc="采集当前的人脸图像。调用前必须告诉用户面对的方向。一次只采集一张，等结果返回后再继续。"
+                    ":param pose: 角度标识，如 front、left、right 等，由你自行决定",
                 blocking=True,
             ),
             "train": PyCommand(
@@ -64,19 +64,15 @@ class FaceEnrollmentState(BaseReachyState):
     async def get_context_messages(self):
         name = self._target_name or "用户"
         return [
-            f"正在为 {name} 录入人脸。你需要逐步引导用户完成采集，每次只说一句提示语，执行一个命令：",
-            f"1. 告诉用户「请正面看着我」，然后调用 capture_frame(pose=\"front\")",
-            f"2. 告诉用户「请把头慢慢转向左边」，然后调用 capture_frame(pose=\"left\")",
-            f"3. 告诉用户「请把头慢慢转向右边」，然后调用 capture_frame(pose=\"right\")",
-            f"4. 告诉用户「照片拍好了，正在学习你的样子」，然后调用 train()",
-            f"5. 告诉用户「让我看看能不能认出你」，然后调用 verify()（成功后会自动切回唤醒状态）",
+            f"正在为 {name} 录入人脸。可用命令：",
+            f"- capture_frame(pose)：采集一张人脸照片，pose 为角度描述（如 front、left、right 等，由你自行决定）",
+            f"- train()：训练人脸识别模型",
+            f"- verify()：验证识别是否成功，通过后自动切回唤醒状态",
+            f"- cancel_enrollment()：中止录入，切回唤醒状态",
             "",
-            "必须遵守：",
-            "- 每轮只说一句话 + 一个命令，等待结果返回后再继续下一步",
-            "- 禁止在同一轮响应中发出多个 capture_frame 或混合调用",
-            "- 如果命令返回失败，友好地告诉用户重试",
-            "- 当用户说「取消」「算了」「不录了」时，调用 cancel_enrollment 中止录入",
-            "- 此状态下没有 emotion/dance/look 等命令，只使用上述录入命令",
+            "你需要自己决定采集多少个角度、什么角度、何时训练、何时验证。",
+            "每次只向用户说一句话 + 执行一个命令，等待结果返回后再继续。",
+            "如果命令返回失败，告诉用户并重试。",
         ]
 
     # -- command handlers -------------------------------------------------------
