@@ -5,9 +5,9 @@ description: 用 MOSS ghost runtime + TUI 替换 AgentHub，躯体/直播源拆�
 milestone: null
 priority: P1
 status: in-progress
-status_note: '2026-05-31: TODO 盘点——Vision → vision-optimization feature；打断机制 → 待架构层面支持，与架构工程师对齐中；主动交互 prompt → proactive-interaction feature；RGB 灯带实测完成 + LED_COUNT 改 dotenv 加载（.env.example）；硬件端到端验证完成（SDK 升级后需重新验证）；Douyin 端到端基础验证完成（礼物事件优先级有已知问题暂缓）。2026-05-31: 合并 face-recognition-track 修复记录（人脸识别持久化/平滑滤波/死代码/ImageCache/锁一致性），删除该 feature。2026-05-28: 硬件 RGB 灯带实测 + 硬件端到端验证完成；删除 body/reachy_mini app 依赖独立管理 TODO。2026-05-27: ReachyMiniStreamPlayer 恢复并集成到 TTS 链路——从 8a44432^ 恢复 player.py，迁移 import 到 moss contracts，修复 resample 顺序 bug（int16→resample→float32 而非 int16→float32→resample.astype(int16) 导致静音），写 ReachyMiniStreamPlayerProvider 替换 providers.py 中 PyAudioPlayerProvider，TTS 音频通过 AudioMixer→mini.media.push_audio_sample() 输出到 Reachy Mini 硬件扬声器；沿途修复 mic_hub.py（删 MicHubProvider 死代码）和 recorder_worker.py（FileStorage→Storage，补 Provider import）。2026-05-28: play_music 编排 prompt 重构——CommandTaskResult(observe=True, messages=[...]) → CommandUtil.observe(str)；choreography prompt 去掉冗余 dance/emoji 动作表（LLM 从 MOSS 工具定义获取），去掉 CTML 时代指令；移除 AVAILABLE_MOVES import。2026-05-27: Music 从 main 迁移完成（components/music.py 去 EventBus/IoC/CtmlRepo，命令注册在 WakenState，保留 rich/auto/loop 三种模式，auto/loop 通过 background task 直接调 body.dance()，主动通知暂不做留 TODO）。2026-05-26: WakenState.own_commands() 缓存到 self._own_commands 避免每次调用重建 PyCommand 对象；确认其余状态无此问题。2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
+status_note: '2026-06-01: 硬件端到端验证完成（含 SDK 升级后重新验证）、躯体/直播源 App 化完成。剩余：打断机制 → 待架构层面支持，与架构工程师对齐中。Vision/主动交互/Douyin 礼物优先级/陌生人检测已移出本 feature。'2026-05-31: 合并 face-recognition-track 修复记录（人脸识别持久化/平滑滤波/死代码/ImageCache/锁一致性），删除该 feature。2026-05-28: 硬件 RGB 灯带实测 + 硬件端到端验证完成；删除 body/reachy_mini app 依赖独立管理 TODO。2026-05-27: ReachyMiniStreamPlayer 恢复并集成到 TTS 链路——从 8a44432^ 恢复 player.py，迁移 import 到 moss contracts，修复 resample 顺序 bug（int16→resample→float32 而非 int16→float32→resample.astype(int16) 导致静音），写 ReachyMiniStreamPlayerProvider 替换 providers.py 中 PyAudioPlayerProvider，TTS 音频通过 AudioMixer→mini.media.push_audio_sample() 输出到 Reachy Mini 硬件扬声器；沿途修复 mic_hub.py（删 MicHubProvider 死代码）和 recorder_worker.py（FileStorage→Storage，补 Provider import）。2026-05-28: play_music 编排 prompt 重构——CommandTaskResult(observe=True, messages=[...]) → CommandUtil.observe(str)；choreography prompt 去掉冗余 dance/emoji 动作表（LLM 从 MOSS 工具定义获取），去掉 CTML 时代指令；移除 AVAILABLE_MOVES import。2026-05-27: Music 从 main 迁移完成（components/music.py 去 EventBus/IoC/CtmlRepo，命令注册在 WakenState，保留 rich/auto/loop 三种模式，auto/loop 通过 background task 直接调 body.dance()，主动通知暂不做留 TODO）。2026-05-26: WakenState.own_commands() 缓存到 self._own_commands 避免每次调用重建 PyCommand 对象；确认其余状态无此问题。2026-05-26: VolcWebsearchChannel/AgentTaskChannel 重构为 memory_chan 标准模式（new_channel + 装饰器 + Provider，不再继承 PyChannel）；channels.py 改为直接 import 模块级 channel 对象（零构造函数调用）；providers.py 注册 VolcWebsearchProvider/AgentTaskProvider；命令 docstring 补全。2026-05-26: Sound/Vision 组件 Storage 从 ghoshell_common 迁移到 ghoshell_moss（移除 dir() 调用，替换为 Path.iterdir()；Storage/LoggerItf/Workspace 全部从 ghoshell_moss.contracts 导入，不再依赖 ghoshell_common）；Sound logger 改为外部注入。2026-05-26: bootstrap() 中 execute_command("switch_state") → 直接 runtime.switch_state()（execute_command 走命令解析链路要求 runtime running，bootstrap 在 on_startup 内执行，runtime 尚未标记 running）；移除 TeachingState；Sound/Vision 改为必选参数。2026-05-26: Python 3.10 降级 + 依赖清理，Sound/Vision 子 channel 集成到 body app，状态系统重构（日志/超时模式/直接依赖），ListenerConfig → ConfigType。2026-05-25: 命令返回值阻塞已修复（新版 MOSS wheel 集成）。channels.py 重构为 new_main_channel() + import_channels() 模式。2026-05-24: AgentHook → MOSS ChannelState 完成。'
 title: Moss Upgrade
-updated: '2026-05-31'
+updated: '2026-06-01'
 ---
 
 ## 2026-05-27 新增任务
@@ -91,8 +91,6 @@ mode（运行场景，MOSS.modes.*）
 - [x] **AgentHook → MOSS ChannelState**（`state/abcd.py` → `BaseReachyState(ChannelState)`；各状态实现 `own_commands()` 分组命令；`MossInReachyMini` 集中 idle 分发 + 自动切换；删除 `framework/agent/`、`framework/abcd/`；上行事件走 `set_signal_callback` → `matrix.session.add_input_signal`）
 - [x] ~~`moss_in_reachy_mini/components/music.py`~~（2026-05-27 已迁移，去 EventBus/IoC/CtmlRepo，命令入 WakenState）
 - [x] `state/chess.py, live.py` 已删除
-- [ ] `moss_in_reachy_mini/components/vision.py` → 由 `vision-optimization` feature 承接
-
 **决策变更：** Websearch / Agent task 不拆 app，直接放 manifest channels。原因：纯工具无硬件依赖，不需要独立进程生命周期。拆 app 的收益在硬件外设（躯体、直播源）上更大。
 
 **架构变更（2026-05-26）：** Websearch / Agent task 从 `PyChannel` 子类重构为 `memory_chan` 标准模式——`new_channel()` + 装饰器注册命令/生命周期钩子 + `Provider` 注入依赖 + `CommandUtil.get_contract()` 获取服务实例。channel 对象为模块级变量，`channels.py` 直接 import 无需构造函数调用。`AgentTaskService` 不再内部创建 `VolcWebsearchChannel`，改为通过容器注入 `VolcWebsearchService`。
@@ -114,7 +112,7 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 
 **为什么放 env 不放 mode：** 所有 mode 都需要 memory，只是数据不同。Provider 共享，数据通过 scope 隔离。保留了旧项目中切换 memory 文件夹的能力。
 
-### 3. 躯体/外设拆为 App 🟡
+### 3. 躯体/外设拆为 App 🟢
 
 `MossInReachyMini` 整个类 → `body/reachy-mini` app；RGB 灯带 → `body/rgb` app。通过 `matrix.provide_channel()` 挂上 Matrix。ghost 不 import 硬件代码，只消费 channel。
 
@@ -129,7 +127,7 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] **硬件 RGB 灯带实测**（2026-05-31 已完成验证）
 - [x] **LED_COUNT 改为 dotenv 加载**（`load_dotenv()` + `.env.example`，默认 55）
 
-**Reachy Mini 躯体（body/reachy-mini）🟡：** 代码就位，待硬件验证。
+**Reachy Mini 躯体（body/reachy-mini）🟢：** 代码就位，硬件验证完成。
 - [x] `moss apps init body/reachy_mini` 创建 app
 - [x] **去 IoC/EventBus**：`MossInReachyMini` 直接构造，`register_states()` 延迟注册打破循环依赖（states 需要 moss.switch_state 回调）
 - [x] **状态重构**：WakenState/BoringState/TeachingState/EnrollingState 全部移除 EventBus，替换为直接回调（`switch_state`/`emotion`/`head_reset`/`stop_tracking`/`start_tracking`）
@@ -144,9 +142,7 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] **Scripts 工具集**：assess_live_users / ctml_sound_player_demo / ctml_video_recorder_demo / extract_choreography / play_sound_cli / train_face / video_record / pydantic_deep
 - [x] **人脸识别修复（2026-05-26，commit 7792612）**：MOSS 升级导致的人脸识别模块退化修复——恢复 `known_faces_storage` 注入（重启后人脸库不再丢失）、SmoothFilter 从每帧重建改为 `__init__` 实例属性（修复追踪抖动）、删除 `_recognize_with_img` 中死代码、主检测循环加入 ImageCache 清理（防内存增长）、`target_track_name` 锁读取一致化。后续视觉架构重构由 `vision-optimization` feature 承接。
 - [x] **start_enrolling 修复 + 语音引导（2026-05-27，commits bd2e564, 0a248fe）**：MOSS 升级时遗漏的 `start_enrolling` 命令已恢复；`execute_command("switch_state")` 死锁已修复（改为直接调用 `runtime.switch_state()`）；EnrollingState 接入 VolcengineTTS → ReachyMiniStreamPlayer → AudioMixer 完整语音引导链路。
-- [ ] **暂留**：主动交互 prompt → 独立 feature `proactive-interaction`；陌生人检测通知 → 后续走 Signal 推 ghost
-- [x] **硬件端到端验证**（需 Reachy Mini 实机，已完成。后续 SDK 升级后需重新验证，由 `reachy-mini-sdk-upgrade` feature 承接）
-- [ ] **Vision 打通到新架构** → 由 `vision-optimization` feature 承接
+- [x] **硬件端到端验证**（已完成，含 SDK 升级后重新验证，`reachy-mini-sdk-upgrade` feature 已完结）
 - [x] **TODO: 从 main 分支找回 ReachyMiniStreamPlayer 并集成**（`src/moss_in_reachy_mini/audio/player.py` 在 commit `8a44432` 被删除。从 `8a44432^` 恢复，迁移 `ghoshell_common.contracts.LoggerItf` → `ghoshell_moss.contracts.LoggerItf`，写 `ReachyMiniStreamPlayerProvider` 替换 `providers.py` 中的 `PyAudioPlayerProvider`，TTS 音频通过 `AudioMixer("tts")` → `mini.media.push_audio_sample()` 直接输出到 Reachy Mini 硬件扬声器。修复 resample 顺序 bug：原 int16→float32→resample().astype(int16) 导致 float32 值被截断为 0 静音，改为 int16→resample()→float32。沿途修复 mic_hub.py（删 MicHubProvider 死代码）和 recorder_worker.py（FileStorage→Storage，补 Provider import）。）
 
 **⚠️ 设计讨论：状态体系冲突**
@@ -184,11 +180,11 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 
 `on_idle` 中的 `switch_state` 调用不受影响——`on_idle` 在 runtime fully started 之后触发，`execute_command` 正常工作。
 
-### 4. 直播源拆为 App，统一 Channel 契约 🟡
+### 4. 直播源拆为 App，统一 Channel 契约 🟢
 
 每个直播平台一个 app（`live/douyin`、`live/bilibili`），提供相同契约的 channel（弹幕、礼物、直播间状态）。ghost 不感知底层平台。
 
-**Douyin（live/douyin）🟡：**
+**Douyin（live/douyin）🟢：**
 - [x] `DouyinLive` 去 EventBus：`__init__` 接收 `on_event` async callback，`_run_realtime_processing()` 通过回调推送
 - [x] 删除 `DouyinLiveChannel`、`DouyinLiveProvider`、`as_channel()`（旧 IoC/EventBus 胶水）
 - [x] `DouyinLiveConfig` 迁移到 `ConfigType` + `conf_name()`（替代 `YamlConfig.relative_path`）
@@ -196,7 +192,7 @@ moss-run-ghost <ghost> --mode default --scope test   # 同一 mode，不同记�
 - [x] MOSS app 事件通路：`on_event` 回调 → `matrix.session.add_input_signal(priority=99 for gifts)` → ghost
 - [x] Channel context_messages 提供直播间状态快照
 - [x] `live_id` 为空时优雅降级（channel 正常提供但不连接 WebSocket）
-- [x] **人工端到端验证**：已完成基础验证（WebSocket 连接、弹幕/进入/关注事件、input signal 推 ghost、用户历史持久化）。礼物事件 priority=99 逻辑有已知问题，暂缓修复。
+- [x] **人工端到端验证**：已完成基础验证（WebSocket 连接、弹幕/进入/关注事件、input signal 推 ghost、用户历史持久化）
 
 **切换方式：**
 

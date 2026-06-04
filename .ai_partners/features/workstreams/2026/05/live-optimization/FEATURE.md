@@ -49,13 +49,18 @@ description: 直播 signal 链路优化：补齐 B 站弹幕采集，引入专�
 - Impulse 的 `reaction_instruction` 根据 batch 内容动态选择：纯礼物用 `gift_prompt`，混合用 `idle_task_prompt`
 - buffer_size 按条数而非字节
 
-### 4. Prompt 不随 signal 携带，由 nucleus 注入
+### 4. Prompt 通过 `Signal.prompt` 传递，不嵌入 message body
 
-当前每条聚合 signal 都把 `idle_task_prompt` 拼在事件列表前面，导致每轮发给 ghost 的 Impulse 重复携带相同的指令文本。
+当前每条聚合 signal 都把 `idle_task_prompt` 拼在事件列表前面，导致每轮发给 ghost 的 Impulse 重复携带相同的指令文本，且 prompt 会被存入 ghost 的对话历史 context 中。
 
-`idle_task_prompt` / `gift_prompt` 作为 `reaction_instruction` 挂在 Impulse 上，而不是嵌入 signal 的 message body。每条 signal 的 message 只携带事件的自然语言描述。
+**方案：利用 `Signal.prompt` 字段。** `Signal` 模型已有 `prompt` 字段，在 `Impulse.from_signal()` 中映射为 `reaction_instruction`。ghost 每轮处理时能读到 `reaction_instruction`，但它不会被 `LocalConversation._extract_user_input()` 写入历史 context。
 
-**Why:** Prompt 是对 ghost 行为的静态指令，不应进入对话历史。放在 Impulse 的 `reaction_instruction` 字段，ghost 每次处理时能读到，但不会被追加进 context messages。
+**需要的改动：**
+1. `Session.add_input_signal()` 目前未暴露 `prompt` 参数 — 需要扩展该方法接受 `prompt: str = ''`
+2. `SignalMeta.to_signal()` 同样需要支持 `prompt` 参数
+3. douyin app 的 `on_live_event` 回调和聚合循环改为：event 描述放入 `*values`（message body），`idle_task_prompt` / `gift_prompt` 通过 `prompt=` 参数传递
+
+**Why:** Prompt 是对 ghost 行为的静态指令，不应进入对话历史。`reaction_instruction` 让 ghost 每次处理时能读到，但不会被追加进 context messages。同时 `LiveSignalNucleus` 可结合 signal 的 `prompt` 和自己的 `default_prompt` 做动态选择。
 
 ### 5. app 侧简化
 
@@ -75,6 +80,7 @@ B 站弹幕协议为自定义二进制协议（头部 16 字节 + JSON body）�
 
 ## Implementation Notes
 
+- **2026-06-02** douyin app 已改为通过 `Signal.prompt` 传递 `idle_task_prompt` / gift prompt，不再嵌入 message body。改动方式：构造 `InputSignal().to_signal(...)` 后手动设置 `signal.prompt`，绕过 `Session.add_input_signal()` 尚未暴露 `prompt` 参数的限制。ghost 通过 `Impulse.reaction_instruction` 读取，不会写进历史 context。
 - B 站 app 参考抖音 app 的 signal 发送模式，不强制沿用相同的 event type 或回调签名
 - B 站先实现基础弹幕采集（chat + gift + enter），再迭代补齐其他事件
 - `InputSignalNucleus` 是纯 Python，无外部依赖，`LiveSignalNucleus` 可以继承或组合它

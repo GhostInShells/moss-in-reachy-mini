@@ -1,6 +1,6 @@
 ---
 title: Proactive Interaction
-status: draft
+status: in-progress
 priority: P1
 created: 2026-05-26
 updated: 2026-06-05
@@ -122,13 +122,11 @@ waken
 - WakenState 当前没有 `Session` 依赖。发 signal 需要 `CommandUtil.get_contract(Session)`，而 Session 需要 IoC 容器注册。确认 body app 的 container 是否已经注册 Session。
 - L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调——歪头时追踪可能要短暂挂起。
 - 时间检测（morning_greet）不引入额外依赖，直接在 idle loop 中用 `datetime.now()` 判断。
-- 信号来源的 camera frame 分析（person detection 等）已通过 Perceiver PresenceDetector + WaveDetector 实现，事件经 Event Queue → WakenState.drain_events() → _send_signal() 桥接到 MOSS Signal。旧版 `_has_stranger` 逻辑已被 PresenceDetector 状态机替代。
+- 信号来源的 camera frame 分析（person detection / wave detection）已通过 Perceiver PresenceDetector + WaveDetector 实现，事件经 Event Queue → WakenState.drain_events() → _send_signal() 桥接到 MOSS Signal。旧版 `_has_stranger` 逻辑已被 PresenceDetector 状态机替代。
 
-## Vision Module Analysis (2026-06-04)
+## Implementation: Vision Signals (2026-06-02) ✅
 
-vision-optimization Phase 2 完成后，视觉模块架构已从 FrameHub/CameraWorker 模式重构为 Perceiver 消费者模式。
-
-### 底层感知 Pipeline
+### 架构概览
 
 ```
 Perceiver._loop (同步线程, ~8fps)
@@ -157,27 +155,21 @@ Perceiver._loop (同步线程, ~8fps)
         CommandUtil.send_signal() ──▶ MOSS Brain
 ```
 
-### 文件结构
+### 新增文件
 
 | 文件 | 职责 |
 |------|------|
-| `framework/vision/perceiver.py` | 感知核心：InsightFace + MediaPipe + PresenceDetector + WaveDetector，独立线程 |
-| `framework/vision/presence_detector.py` | 人物出现/消失状态机，消抖去重 |
-| `framework/vision/wave_detector.py` | 多手混合挥手检测，FFT 频谱验证 |
-| `framework/vision/recognizer.py` | known_faces 管理，Lock 保护并发读写 |
-| `framework/vision/models.py` | Perception、Position 数据类 |
-| `framework/vision/frame_source.py` | FrameSource 协议（解耦硬件） |
-| `framework/vision/onnx_config.py` | ONNX SessionOptions 工厂 |
-| `camera/frame_source.py` | ReachyFrameSource 适配器（唯一 import ReachyMini 做帧采集的代码） |
+| `src/framework/vision/presence_detector.py` | 人物出现/消失状态机，线程安全。根据每帧识别结果追踪 seen/appeared，3s 消失阈值 + 2s 连续出现确认，同一人只触发一次 |
+| `src/framework/vision/wave_detector.py` | MediaPipe HandLandmarker 多手混合挥手检测。懒加载 + 自动下载模型。四层检测管线（空间位移 + 质心漂移 + 方向变化 + FFT 频谱确认），3次方向变化 + 3s 冷却 |
 
-### 上层 MOSS Channel 组件
+### 修改文件
 
-| 文件 | 职责 |
+| 文件 | 改动 |
 |------|------|
-| `components/vision.py` | MOSS Channel：`look`/`unenroll`/`rename` + context_messages |
-| `components/head_tracker.py` | 异步头部追踪（~50fps），SmoothFilter 平滑，track_lost 检测 |
-| `components/head.py` | idle mode 管理（hold/breathing/head_tracking），`on_idle()` 调度 |
-| `state/waken.py` | Perceiver 事件消费 + Signal 发射，300s 超时切 boring |
+| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence 和 wave；`reset_presence_state()` 提供运动门控入口 |
+| `src/framework/vision/presence_detector.py` | `reset()` 方法 + `threading.Lock` 支持跨线程状态 seed |
+| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调 `reset_presence_state()` 清除运动期脏数据；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
+| `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
 
 ### 已实现的 Signal（4/4）
 
@@ -190,7 +182,7 @@ Perceiver._loop (同步线程, ~8fps)
 
 > **2026-06-04**：`person_left` 描述从纯告警改为附带行动提示（「左右转动头部尝试重新找到他」），原则是 signal 提供方向但不代替 LLM 决策，保持简洁、纯中文。同样应用于 `person_appeared` 和 `user_waving`。待人类工程师验证。
 
-### 实现关注点
+### 关键决策
 
 1. **MediaPipe Tasks API (0.10.x)** 替代旧 Solutions API。HandLandmarker 懒加载，模型首次运行时从 Google CDN 自动下载到 `~/.cache/moss_in_reachy_mini/`。3 帧确认 + 30s 冷却，方向变化>=2 + 振幅>=0.05（死区 0.008）。振幅门槛过滤打字等小范围动作，死区过滤微小抖动。
 
@@ -348,6 +340,7 @@ _STOP_PATTERNS = [
 | 文件 | 改动 |
 |------|------|
 | `.moss_ws/src/MOSS/manifests/nuclei.py` | 新增 `SafetyStopNucleus(InputSignalNucleus)` + `SafetyStopNucleusMeta`；`name()` 返回 `"input_signal_nucleus"` 覆盖默认核；注册模块级 `safety_stop_nucleus_factory` 供 Matrix 扫描发现 |
+
 
 ## ⚠️ 实机测试问题追踪
 
