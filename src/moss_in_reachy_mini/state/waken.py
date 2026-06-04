@@ -166,7 +166,7 @@ class WakenState(BaseReachyState):
     def _send_signal(self, evt) -> None:
         signal_map = {
             "person_appeared": ("vision:person_appeared", lambda e: f"你看到了 {e.name}，可以主动打招呼"),
-            "person_left": ("vision:person_left", lambda e: f"{e.name or '某人'} 离开了你的视野"),
+            "person_left": ("vision:person_left", lambda e: f"{e.name or '某人'} 离开了你的视野，你可以左右转动头部尝试重新找到他"),
             "user_waving": ("vision:user_waving", lambda e: "有人在向你挥手打招呼"),
         }
         entry = signal_map.get(evt.type)

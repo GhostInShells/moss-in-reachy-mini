@@ -3,7 +3,7 @@ title: Proactive Interaction
 status: in-progress
 priority: P1
 created: 2026-05-26
-updated: 2026-06-03
+updated: 2026-06-04
 depends: [moss-upgrade, vision-optimization]
 milestone:
 description: >-
@@ -174,12 +174,14 @@ FacePerceiver._loop (同步线程, ~8fps)
 | Signal | 触发条件 | 向大脑传递的信息 | 状态 |
 |--------|---------|-----------------|------|
 | `vision:person_appeared` | 连续 2s 识别到已知人脸 | "你看到了 {name}，可以主动打招呼" | ✅ 已实现 |
-| `vision:person_left` | 已知人脸消失 8s+ | "{name} 离开了你的视野" | ✅ 已实现 |
+| `vision:person_left` | 已知人脸消失 8s+ | "{name} 离开了你的视野，你可以左右转动头部尝试重新找到他" | ✅ 已实现 |
 | `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | ✅ 已实现 |
 | `timer:idle_5min` | — | — | ⏳ 待实现 |
 | `timer:idle_30min` | — | — | ⏳ 待实现 |
 | `context:silence_after_talk` | — | — | ⏳ 待实现 |
 | `context:morning_greet` | — | — | ⏳ 待实现 |
+
+> **2026-06-04**：`person_left` 描述从纯告警改为附带行动提示（「左右转动头部尝试重新找到他」），原则是 signal 提供方向但不代替 LLM 决策，保持简洁、纯中文。同样应用于 `person_appeared` 和 `user_waving`。待人类工程师验证。
 
 ### 关键决策
 
