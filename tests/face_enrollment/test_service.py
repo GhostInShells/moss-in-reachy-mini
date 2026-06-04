@@ -41,7 +41,7 @@ class FakeFaceDetector:
         self._extract_call_count += 1
         if self._extract_should_fail:
             return None
-        # 真实 FacePerceiver 对任意有效人脸图像都能提取 embedding
+        # 真实 Perceiver 对任意有效人脸图像都能提取 embedding
         return np.random.randn(512).astype(np.float32)
 
 

@@ -56,10 +56,14 @@ L1/L2 使用预设动作/语音库，不走 LLM。只有 L3+ 才发 signal 触�
 
 | Signal 名称 | 来源 | 触发层级 | 说明 |
 |-------------|------|---------|------|
-| `vision:person_appeared` | CameraWorker | L1→L3 | 画面中出现人 |
-| `vision:person_left` | CameraWorker | L0 | 人离开，回归静默 |
+| `vision:person_appeared` | Perceiver | L1→L3 | 画面中出现人 |
+| `vision:person_left` | Perceiver | L0 | 人离开，回归静默 |
 | `vision:user_looking` | HeadTracker | L1→L2 | 用户在看向机器人 |
-| `vision:user_waving` | CameraWorker | L3 | 用户在挥手 |
+| `vision:user_waving` | Perceiver | L3 | 用户在挥手 |
+| `timer:idle_5min` | WakenState.on_idle | L2 | 5 分钟无交互 |
+| `timer:idle_30min` | WakenState.on_idle | L3 | 30 分钟无交互 |
+| `context:silence_after_talk` | conversation context | L2→L3 | 对话结束后 N 秒沉默 |
+| `context:morning_greet` | 时间检测 | L3 | 当天首次看到人 |
 
 **Why:** 事件有语义，信号优先级的仲裁由 MOSS Mindflow/Nucleus 统一管理，避免各模块各自随机。
 
@@ -117,6 +121,8 @@ waken
 
 - WakenState 当前没有 `Session` 依赖。发 signal 需要 `CommandUtil.get_contract(Session)`，而 Session 需要 IoC 容器注册。确认 body app 的 container 是否已经注册 Session。
 - L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调——歪头时追踪可能要短暂挂起。
+- 时间检测（morning_greet）不引入额外依赖，直接在 idle loop 中用 `datetime.now()` 判断。
+- 信号来源的 camera frame 分析（person detection / wave detection）已通过 Perceiver PresenceDetector + WaveDetector 实现，事件经 Event Queue → WakenState.drain_events() → _send_signal() 桥接到 MOSS Signal。旧版 `_has_stranger` 逻辑已被 PresenceDetector 状态机替代。
 
 ## Implementation: Vision Signals (2026-06-02) ✅
 
@@ -153,16 +159,16 @@ Perceiver._loop (同步线程, ~8fps)
 
 | 文件 | 职责 |
 |------|------|
-| `src/framework/vision/presence_detector.py` | 人物出现/消失状态机，线程安全。根据每帧识别结果追踪 seen/appeared，8s 消失阈值 + 2s 连续出现确认，同一人只触发一次 |
-| `src/framework/vision/wave_detector.py` | MediaPipe HandLandmarker 挥手检测。懒加载 + 自动下载模型。wrist landmark x 坐标方向变化分析，3 帧确认 + 30s 冷却，方向变化>=2 + 振幅>=0.05（死区 0.008） |
+| `src/framework/vision/presence_detector.py` | 人物出现/消失状态机，线程安全。根据每帧识别结果追踪 seen/appeared，3s 消失阈值 + 2s 连续出现确认，同一人只触发一次 |
+| `src/framework/vision/wave_detector.py` | MediaPipe HandLandmarker 多手混合挥手检测。懒加载 + 自动下载模型。四层检测管线（空间位移 + 质心漂移 + 方向变化 + FFT 频谱确认），3次方向变化 + 3s 冷却 |
 
 ### 修改文件
 
 | 文件 | 改动 |
 |------|------|
-| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave；后续由 motion gate 替代 `reset_presence_state()` |
-| `src/framework/vision/presence_detector.py` | 初始版本：disappear/appear 状态机；`reset()` 方法 + `threading.Lock`。后续新增 `update_silent()` 和 `person_not_found` 超时 |
-| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调用 `exit_motion()` 开启事件流；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
+| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence 和 wave；`reset_presence_state()` 提供运动门控入口 |
+| `src/framework/vision/presence_detector.py` | `reset()` 方法 + `threading.Lock` 支持跨线程状态 seed |
+| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调 `reset_presence_state()` 清除运动期脏数据；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
 | `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
 
 ### 已实现的 Signal（4/4）
@@ -334,6 +340,7 @@ _STOP_PATTERNS = [
 | 文件 | 改动 |
 |------|------|
 | `.moss_ws/src/MOSS/manifests/nuclei.py` | 新增 `SafetyStopNucleus(InputSignalNucleus)` + `SafetyStopNucleusMeta`；`name()` 返回 `"input_signal_nucleus"` 覆盖默认核；注册模块级 `safety_stop_nucleus_factory` 供 Matrix 扫描发现 |
+
 
 ## ⚠️ 实机测试问题追踪
 
