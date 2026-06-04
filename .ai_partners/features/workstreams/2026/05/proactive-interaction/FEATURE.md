@@ -3,7 +3,7 @@ title: Proactive Interaction
 status: in-progress
 priority: P1
 created: 2026-05-26
-updated: 2026-06-05
+updated: 2026-06-04
 depends: [moss-upgrade, vision-optimization]
 milestone:
 description: >-
@@ -440,8 +440,47 @@ Perceiver._loop
 5. **Presence 消抖参数**：`disappear_threshold=3.0s` + `appear_threshold=2.0s` + `lost_timeout=15.0s` 是否合适，头部运动导致的短暂丢失是否还会误触发。
 6. **CPU/GPU 负载**：Perceiver 线程增加 PresenceDetector（极轻量）和 WaveDetector（MediaPipe 隔帧推理）后的整体 CPU 占用。
 
+## Infrastructure: Audio Mixer Fixes (2026-06-04)
+
+实机测试发现的音频静音/杂音问题，根因在 `AudioMixer` 的多进程架构和 GStreamer pipeline 配置。
+
+### 问题链
+
+1. **多进程双 mixer 实例**：MOSS host 进程和 app 进程各自加载 mode providers，`AudioMixerProvider` 在每个进程创建独立实例。main cell mixer 连着 GStreamer 硬件但无音源，app cell mixer 有音源但通过 SDK proxy 跨进程推硬件，两条 loop 线程互相干扰。
+
+2. **TOCTOU 竞态**：`start()` 的无锁 `is_alive()` 检查可被并发 `push()` 绕过，创建多条 `_loop` 线程。
+
+3. **SDK `set_max_output_buffers` 设 `leaky-type=2`**：GStreamer appsrc 队列满时丢弃旧 buffer，player 快速推 TTS 音频时未播放的数据被丢弃，导致断断续续杂音。
+
+### 修改文件
+
+| 文件 | 改动 |
+|------|------|
+| `src/moss_in_reachy_mini/audio/player.py` | 解耦 mixer 依赖：`_audio_stream_write` 改为 `self.mini.media.push_audio_sample(data)` 直推硬件，`_audio_stream_start` 调 `start_playing()` 初始化 pipeline；provider 不再 `force_fetch(AudioMixer)` |
+| `src/moss_in_reachy_mini/audio/mixer.py` | `start()` 加 double-check locking 防多线程竞态；`_ensure_output_open()` 移除 `set_max_output_buffers` 调用（SDK 方法硬编码 `leaky-type=2` 导致丢 buffer） |
+
+### 架构
+
+```
+app cell                                    main cell
+────────                                    ────────
+TTS → player.add() → worker                body app: mixer (music/file only)
+         │                                      │
+         ▼                                      ▼
+  self.mini.media.push_audio_sample() ──(SDK proxy)──▶ GStreamer pipeline
+```
+
+Player 在 app cell 通过 SDK proxy 直推硬件，mixer 仅在 main cell 处理音乐播放，两者不冲突。GStreamer appsrc 恢复默认配置（无 leaky-type，队列满时阻塞而非丢弃）。
+
+### 关键决策
+
+- **Player 直推硬件而非走 mixer**：app cell 中 `self.mini` 是 SDK 代理，`push_audio_sample()` 自动跨进程到达 main cell 的 GStreamer。绕开 mixer 避免了跨进程双 loop 竞态。
+- **保留 mixer 用于音乐/音效**：body app (main cell) 中 mixer 仍处理 `ReachyMiniAudioFilePlayer` 的音乐播放，TTS 和音乐不会同时活跃，不冲突。
+- **移除 `leaky-type=2` 而非增加 buffer**：增加 buffer 只是延缓问题，低延迟场景（实时对话）中丢音频不可接受。阻塞模式（默认）让生产者等待消费者，保证完整性。
+
 ## Rejected Alternatives
 
 - **直接移植旧版概率系统** — 与 MOSS Signal 架构不匹配，且设计本身有缺陷
 - **完全由 LLM 决定何时主动说话** — 延迟不可控、token 消耗大、可能在静默时发起不必要的完整对话
 - **全部用非语言表达，不主动说话** — 失去了主动语言交互的价值（问候、关心提醒等）
+- **Audio mixer 的 `leaky-type=2` 仅增大 `max_output_buffers`** — 只是延缓队列满的时间，无法根除丢音频问题。语音交互要求完整性优于低延迟
