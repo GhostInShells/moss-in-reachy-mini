@@ -125,24 +125,26 @@ waken
 ### 架构概览
 
 ```
-FacePerceiver._loop (同步线程, ~8fps)
+Perceiver._loop (同步线程, ~8fps)
   │
   ├─ InsightFace 检测 + FaceRecognizer 识别
   │     │
-  │     └─ PresenceDetector ──▶ person_appeared / person_left
-  │         (仅跟踪认识的人, 8s 消失阈值 + 2s 连续出现确认)
+  │     └─ PresenceDetector ──▶ person_appeared / person_left / person_not_found
+  │         (仅跟踪认识的人, 8s 消失阈值 + 2s 连续出现确认 + 15s 寻找超时)
+  │         │
+  │         └─ motion gate: update_silent() 运动时只更新时间戳不产生事件
   │
   └─ WaveDetector (隔帧 ~4fps, MediaPipe HandLandmarker)
         │
-        └─ user_waving (任何人挥手都检测, 3帧确认 + 30s冷却, 方向变化>=2, 振幅>=0.05)
+        └─ user_waving (挥手检测: 多手跟踪 + 四层管线, 3帧确认 + 3s冷却)
              │
              ▼
         Event Queue (deque + threading.Lock)
              │
-             │  WakenState.on_idle() 入口:
-             │  ┌─ reset_presence_state() — 清空队列 + seed 当前人脸
-             │  │   (利用 on_idle 作为"运动结束"的边界信号)
-             │  └─ 之后每 1s drain_events()
+             │  WakenState lifecycle:
+             │  ┌─ on_idle() 入口  → exit_motion()  [开启事件流]
+             │  └─ CancelledError  → enter_motion() [命令中抑制]
+             │  之后每 1s drain_events()
              │
     drain_events() → WakenState._send_signal()
              │
