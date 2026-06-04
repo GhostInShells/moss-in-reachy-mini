@@ -117,8 +117,6 @@ waken
 
 - WakenState 当前没有 `Session` 依赖。发 signal 需要 `CommandUtil.get_contract(Session)`，而 Session 需要 IoC 容器注册。确认 body app 的 container 是否已经注册 Session。
 - L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调——歪头时追踪可能要短暂挂起。
-- 时间检测（morning_greet）不引入额外依赖，直接在 idle loop 中用 `datetime.now()` 判断。
-- 如果需要处理信号来源的 camera frame 分析（person detection 等），需要先确认 CameraWorker 当前的能力边界。旧版 `_has_stranger` 的逻辑依赖 `face_recognizer.known_faces`，这部分可能在迁移中也有变化。
 
 ## Implementation: Vision Signals (2026-06-02) ✅
 
@@ -162,9 +160,9 @@ Perceiver._loop (同步线程, ~8fps)
 
 | 文件 | 改动 |
 |------|------|
-| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave；`reset_presence_state()` 提供运动门控入口 |
-| `src/framework/vision/presence_detector.py` | `reset()` 方法 + `threading.Lock` 支持跨线程状态 seed |
-| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调 `reset_presence_state()` 清除运动期脏数据；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
+| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave；后续由 motion gate 替代 `reset_presence_state()` |
+| `src/framework/vision/presence_detector.py` | 初始版本：disappear/appear 状态机；`reset()` 方法 + `threading.Lock`。后续新增 `update_silent()` 和 `person_not_found` 超时 |
+| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调用 `exit_motion()` 开启事件流；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
 | `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
 
 ### 已实现的 Signal（4/4）
@@ -212,7 +210,7 @@ Perceiver._loop (同步线程, ~8fps)
 
 5. **Signal 发送不在 FacePerceiver 线程内**（避免线程安全问题），而是由 WakenState.on_idle 在主 async loop 中轮询消费后发送。
 
-6. **运动门控（2026-06-02）**：摄像头在机器人头部，执行命令（dance/head_move/emotion）时头部运动会导致 Perceiver 线程产生假 person_left / person_appeared / user_waving 事件堆积在队列中。解决方式：利用 MOSS ChannelState 生命周期——`on_idle()` 每次被调用都是一次"命令执行完毕，进入空闲"的边界——在 `on_idle()` 入口调用 `Perceiver.reset_presence_state()` 清空事件队列并用当前帧的人脸 seed PresenceDetector 状态，标记为"已出现"，避免运动后重复触发 appeared/left。`PresenceDetector` 新增 `reset()` 方法和 `threading.Lock` 保护跨线程并发访问。
+6. **运动门控（2026-06-04 重构）**：摄像头在机器人头部，执行命令（dance/head_move/emotion）时头部运动会导致 Perceiver 线程产生假 person_left / person_appeared 事件。初版用 `reset_presence_state()` 事后清队列 + 硬重置状态，但存在状态丢失问题。重构为 **motion gate**：命令执行前 `enter_motion()` 让 PresenceDetector 进入 silent 模式（只更新时间戳不产生事件），命令结束后 `exit_motion()` 恢复事件流。状态在运动期间持续追踪，运动结束后基于真实累计自然产生事件，该来的不会少，不该来的不会来。
 
 ### 测试
 
@@ -388,10 +386,10 @@ _STOP_PATTERNS = [
 
 1. **MediaPipe HandLandmarker 模型下载**：首次运行时能否正常从 Google CDN 下载模型文件。网络受限环境需手动放置 `hand_landmarker.task` 到 `~/.cache/moss_in_reachy_mini/`。
 2. **挥手检测灵敏度**：`direction_changes_min=2`、`confirm_frames=3`、振幅门槛 0.05、死区 0.008 是否合适。挥手速度、距离对检测率的影响，以及打字等小动作是否还会误触发。
-3. **Signal 发送链路**：`CommandUtil.send_signal()` 在 WakenState.on_idle 上下文中是否能正常工作，大脑是否能正确接收并响应 `vision:user_waving` / `vision:person_appeared` / `vision:person_left`。
-4. **Presence 消抖参数**：`disappear_threshold=8.0s` + `appear_threshold=2.0s` 是否合适，头部运动导致的短暂丢失是否还会误触发。
-5. **CPU/GPU 负载**：Perceiver 线程增加 PresenceDetector（极轻量）和 WaveDetector（MediaPipe 隔帧推理）后的整体 CPU 占用。
-6. **WaveDetector ROI**：当前全画面检测 (`hand_roi_top=0.0, hand_roi_bottom=1.0`)，全帧送入 HandLandmarker 的 CPU 负载是否可接受。
+3. **Signal 发送链路**：`CommandUtil.send_signal()` 在 WakenState.on_idle 上下文中是否能正常工作，大脑是否能正确接收并响应 `vision:user_waving` / `vision:person_appeared` / `vision:person_left` / `vision:person_not_found`。
+4. **Motion Gate 门控**：`enter_motion()`/`exit_motion()` 是否正确覆盖所有命令执行路径；命令执行期间 silent 模式是否有效抑制假事件；命令结束后事件流是否正常恢复。
+5. **Presence 消抖参数**：`disappear_threshold=3.0s` + `appear_threshold=2.0s` + `lost_timeout=15.0s` 是否合适，头部运动导致的短暂丢失是否还会误触发。
+6. **CPU/GPU 负载**：Perceiver 线程增加 PresenceDetector（极轻量）和 WaveDetector（MediaPipe 隔帧推理）后的整体 CPU 占用。
 
 ## Rejected Alternatives
 
