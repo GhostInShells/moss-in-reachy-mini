@@ -20,6 +20,7 @@ class FaceEnrollmentState(BaseReachyState):
         self._service = service
         self.logger = logger or logging.getLogger("FaceEnrollmentState")
         self._target_name: Optional[str] = None
+        self._busy = False
 
         self._own_commands = {
             "capture_frame": PyCommand(
@@ -78,23 +79,55 @@ class FaceEnrollmentState(BaseReachyState):
             "- 此状态下没有 emotion/dance/look 等命令，只使用上述录入命令",
         ]
 
+    # -- command handlers -------------------------------------------------------
+
     async def _on_capture_frame(self, pose: str) -> str:
+        if self._busy:
+            return "上一个命令还未完成，请等待结果后再继续下一步"
         name = self._target_name
         if not name:
             return "错误：未设置用户名，请重新开始录入"
-        ok = await self._service.capture_frame(name, pose)
-        if ok:
-            return f"{_POSE_LABELS.get(pose, pose)}采集成功"
-        return f"{_POSE_LABELS.get(pose, pose)}采集失败，请让用户调整姿势后重试"
+        self._busy = True
+        try:
+            ok = await self._service.capture_frame(name, pose)
+            if ok:
+                return f"{_POSE_LABELS.get(pose, pose)}采集成功"
+            return f"{_POSE_LABELS.get(pose, pose)}采集失败，请让用户调整姿势后重试"
+        finally:
+            self._busy = False
 
     async def _on_train(self) -> str:
+        if self._busy:
+            return "上一个命令还未完成，请等待结果后再继续下一步"
         name = self._target_name
         if not name:
             return "错误：未设置用户名"
-        ok = self._service.train(name)
-        if ok:
-            return "模型训练成功"
-        return "模型训练失败，可能需要重新采集照片"
+        self._busy = True
+        try:
+            ok = self._service.train(name)
+            if ok:
+                return "模型训练成功"
+            return "模型训练失败，可能需要重新采集照片"
+        finally:
+            self._busy = False
+
+    async def _on_verify(self) -> str:
+        if self._busy:
+            return "上一个命令还未完成，请等待结果后再继续下一步"
+        name = self._target_name
+        if not name:
+            return "错误：未设置用户名"
+        self._busy = True
+        try:
+            ok = await self._service.verify(name)
+            if ok:
+                runtime = ChannelCtx.runtime()
+                if runtime is not None:
+                    await runtime.execute_command("switch_state", kwargs={"name": "waken"})
+                return f"验证成功，{name}的人脸录入完成"
+            return f"验证未通过，未能识别出{name}，建议重新录入"
+        finally:
+            self._busy = False
 
     async def _on_cancel(self) -> str:
         name = self._target_name or "用户"
@@ -103,20 +136,10 @@ class FaceEnrollmentState(BaseReachyState):
             await runtime.execute_command("switch_state", kwargs={"name": "waken"})
         return f"已取消{name}的人脸录入，返回唤醒状态"
 
-    async def _on_verify(self) -> str:
-        name = self._target_name
-        if not name:
-            return "错误：未设置用户名"
-        ok = await self._service.verify(name)
-        if ok:
-            runtime = ChannelCtx.runtime()
-            if runtime is not None:
-                await runtime.execute_command("switch_state", kwargs={"name": "waken"})
-            return f"验证成功，{name}的人脸录入完成"
-        return f"验证未通过，未能识别出{name}，建议重新录入"
+    # -- lifecycle --------------------------------------------------------------
 
     async def on_startup(self):
-        pass
+        self._busy = False
 
     async def on_close(self):
         self._target_name = None
