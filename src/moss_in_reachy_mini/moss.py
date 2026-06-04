@@ -3,6 +3,7 @@ import logging
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import Provider, IoCContainer
 from ghoshell_moss import PyChannel, Message, Text
+from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 
 from reachy_mini import ReachyMini
@@ -87,11 +88,11 @@ class MossInReachyMini:
 
         @channel.build.command()
         async def start_face_enrollment(name: str) -> str:
-            """【仅此一次】开始人脸录入。系统全自动采集正面/左/右三个角度、训练、验证，语音引导全程。完成后自动返回唤醒状态。
-            仅在用户首次明确说出「录入人脸」「注册人脸」「认识我」等时调用一次。绝对不要重复调用此命令——如果已录入过或用户只是在闲聊，不要调用。
+            """开始人脸录入。调用后会自动切换到人脸录入状态，AI 逐步引导用户采集正面/左/右三个角度、训练、验证。
+            仅在用户明确说出「录入人脸」「注册人脸」「认识我」时调用一次。
             :param name: 用户姓名
             """
-            if self._face_enrollment.is_running or self._face_enrollment.current_name:
+            if self._face_enrollment.current_name:
                 return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"
             self._face_enrollment.set_name(name)
             runtime = ChannelCtx.runtime()
@@ -99,7 +100,8 @@ class MossInReachyMini:
                 await runtime.execute_command("switch_state", kwargs={"name": "face_enrollment"})
             else:
                 self.logger.warning("start_face_enrollment: ChannelCtx.runtime() is None")
-            return f"开始为 {name} 录入人脸，请先面对摄像头，录入完成后会自动通知你"
+            from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
+            return CommandUtil.observe(f"人脸录入状态已激活，用户姓名为 {name}，将在新状态中引导录入")
 
         channel.with_state(self._waken)
         channel.with_state(self._boring)
