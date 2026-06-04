@@ -100,7 +100,6 @@ class MossInReachyMini:
                 await runtime.execute_command("switch_state", kwargs={"name": "face_enrollment"})
             else:
                 self.logger.warning("start_face_enrollment: ChannelCtx.runtime() is None")
-            from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
             return CommandUtil.observe(f"人脸录入状态已激活，用户姓名为 {name}，将在新状态中引导录入")
 
         channel.with_state(self._waken)
