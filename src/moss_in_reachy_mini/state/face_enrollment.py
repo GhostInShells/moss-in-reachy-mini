@@ -42,6 +42,12 @@ class FaceEnrollmentState(BaseReachyState):
                      "如果验证未通过，告诉用户需要重新录入。",
                 blocking=True,
             ),
+            "cancel_enrollment": PyCommand(
+                self._on_cancel,
+                name="cancel_enrollment",
+                doc="取消当前人脸录入流程。当用户说「取消」「算了」「不录了」时调用。调用后自动切回唤醒状态。",
+                blocking=True,
+            ),
         }
 
     def set_name(self, name: str) -> None:
@@ -68,6 +74,7 @@ class FaceEnrollmentState(BaseReachyState):
             "- 每轮只说一句话 + 一个命令，等待结果返回后再继续下一步",
             "- 禁止在同一轮响应中发出多个 capture_frame 或混合调用",
             "- 如果命令返回失败，友好地告诉用户重试",
+            "- 当用户说「取消」「算了」「不录了」时，调用 cancel_enrollment 中止录入",
             "- 此状态下没有 emotion/dance/look 等命令，只使用上述录入命令",
         ]
 
@@ -88,6 +95,13 @@ class FaceEnrollmentState(BaseReachyState):
         if ok:
             return "模型训练成功"
         return "模型训练失败，可能需要重新采集照片"
+
+    async def _on_cancel(self) -> str:
+        name = self._target_name or "用户"
+        runtime = ChannelCtx.runtime()
+        if runtime is not None:
+            await runtime.execute_command("switch_state", kwargs={"name": "waken"})
+        return f"已取消{name}的人脸录入，返回唤醒状态"
 
     async def _on_verify(self) -> str:
         name = self._target_name
