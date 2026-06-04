@@ -100,7 +100,7 @@ class AudioMixer:
         *,
         logger: LoggerItf | None = None,
         chunk_ms: int = 20,
-        max_output_buffers: int = 3,
+        max_output_buffers: int = 20,
     ) -> None:
         self._mini = mini
         self._logger = logger or logging.getLogger("AudioMixer")
@@ -394,6 +394,6 @@ class AudioMixerProvider(Provider[AudioMixer]):
     def factory(self, con: IoCContainer) -> AudioMixer:
         logger = con.force_fetch(LoggerItf)
         mini = con.force_fetch(ReachyMini)
-        mixer = AudioMixer(mini, logger=logger, max_output_buffers=3)
+        mixer = AudioMixer(mini, logger=logger)
         mixer.start()
         return mixer
