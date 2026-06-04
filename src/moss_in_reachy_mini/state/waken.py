@@ -140,8 +140,14 @@ class WakenState(BaseReachyState):
             while not head_task.done():
                 await asyncio.wait([head_task], timeout=1.0)
 
-                # -- poll vision events → MOSS signals --
-                for evt in self._perceiver.drain_events():
+                # -- poll vision events → MOSS signals (dedup by type+name) --
+                events = self._perceiver.drain_events()
+                seen: set[tuple[str, str]] = set()
+                for evt in events:
+                    key = (evt.type, evt.name)
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     self._send_signal(evt)
 
                 if time.time() - idle_start > 300:
@@ -165,10 +171,25 @@ class WakenState(BaseReachyState):
         self.logger.info("WakenState.on_idle Exit")
 
     def _send_signal(self, evt) -> None:
+        # 陌生人 left/not_found 是识别抖动噪声，不发 signal
+        if not evt.is_known and evt.type in ("person_left", "person_not_found"):
+            return
+
+        def _desc_appeared(e) -> str:
+            if e.is_known:
+                return f"你看到了 {e.name}，可以主动打招呼"
+            return "有一个不认识的人出现在你面前"
+
+        def _desc_left(e) -> str:
+            return f"{e.name} 离开了你的视野，你可以左右转动头部尝试重新找到他"
+
+        def _desc_not_found(e) -> str:
+            return f"你转动头部找过了，{e.name} 还是没找到，可能已经走远了"
+
         signal_map = {
-            "person_appeared": ("vision:person_appeared", lambda e: f"你看到了 {e.name}，可以主动打招呼"),
-            "person_left": ("vision:person_left", lambda e: f"{e.name or '某人'} 离开了你的视野，你可以左右转动头部尝试重新找到他"),
-            "person_not_found": ("vision:person_not_found", lambda e: f"你转动头部找过了，{e.name or '某人'} 还是没找到，可能已经走远了"),
+            "person_appeared": ("vision:person_appeared", _desc_appeared),
+            "person_left": ("vision:person_left", _desc_left),
+            "person_not_found": ("vision:person_not_found", _desc_not_found),
             "user_waving": ("vision:user_waving", lambda e: "有人在向你挥手打招呼"),
         }
         entry = signal_map.get(evt.type)
