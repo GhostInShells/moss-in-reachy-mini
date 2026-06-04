@@ -5,6 +5,7 @@ from ghoshell_container import Provider, IoCContainer
 from ghoshell_moss import PyChannel, Message, Text
 from ghoshell_moss.core.blueprint.channel_builder import CommandUtil
 from ghoshell_moss.core.concepts.channel import ChannelCtx
+from ghoshell_moss.core.blueprint.states_channel import StatefulChannelRuntime
 
 from reachy_mini import ReachyMini
 
@@ -123,8 +124,8 @@ class MossInReachyMini:
 
     async def bootstrap(self):
         runtime = ChannelCtx.runtime()
-        if runtime is not None:
-            await runtime.execute_command("switch_state", kwargs={"name": "waken"})
+        if isinstance(runtime, StatefulChannelRuntime):
+            await runtime.switch_state("waken")
 
     async def aclose(self):
         self._mini.__exit__(None, None, None)

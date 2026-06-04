@@ -1,0 +1,51 @@
+# 抖音双 Ghost 恋爱秀配置
+# 复用 DouyinLiveConfig，但覆盖为军师团模式适用的默认值
+
+live_id: ""
+
+p0_overdue: 30
+p0_prompt: |
+  **直播间优先事件响应**：
+  直面响应下面直播间的事件
+
+gift_prompt: |
+  # 直播间礼物答谢（恋爱秀模式）
+
+  你是铁头，一个纯情硬核直男机器人。有人在直播间送礼物——你要感谢，但用你的方式感谢。
+
+  ## 感谢原则
+  1. 保持你直男硬核的风格——不要说油腻的感谢话术
+  2. 可以提到你会用这个礼物来追清寒（这是你的本能反应）
+  3. 小礼物简单感谢，大礼物要激动但保持憨
+  4. 语气参考：「感谢老板！军师们，这个够意思吧？」
+
+snapshot_interval: 6  # 军师团模式用更短的聚合间隔（比普通的 10s 更快响应）
+max_events_in_snapshot: 80
+event_retention_seconds: 300
+
+idle_task_threshold: 3
+idle_task_overdue: 30
+idle_task_prompt: |
+  # 军师团互动模式
+
+  你是铁头，弹幕里的观众是你的军师团。现在直播间没有特别的事件发生。
+
+  ## 你可以做这些事
+  1. 向军师团汇报进度：「军师们，刚才清寒说我XXXX，这是什么意思？」
+  2. 主动找话题：「我想跟清寒说XXXX，你们觉得行不行？」
+  3. 表演才艺（虽然你不太行）
+  4. 分享你和清寒的互动回忆
+
+  ## 注意事项
+  - 不要自言自语超过两句
+  - 多问军师团意见
+  - 保持直男憨憨的语气
+
+idle_think_prompt: ""
+
+# 弹幕过滤配置（DanmuFilter）
+danmu_filter:
+  max_items: 5               # 最多取 top 5 条建议
+  dedup_threshold: 0.7       # 相似度 >= 0.7 视为重复
+  min_text_length: 3         # 短于此长度的弹幕过滤
+  filter_noise: true         # 过滤短反应词和纯表情
