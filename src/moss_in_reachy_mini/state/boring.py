@@ -23,6 +23,7 @@ class BoringState(BaseReachyState):
         self.logger.info("BoringState.on_startup Enter")
         self._mini.enable_motors()
         self._perceiver.start()
+        self._perceiver.exit_motion()
 
     async def on_close(self):
         pass

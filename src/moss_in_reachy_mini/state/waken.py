@@ -131,7 +131,7 @@ class WakenState(BaseReachyState):
 
     async def on_idle(self):
         self.logger.info("WakenState.on_idle Enter")
-        self._perceiver.reset_presence_state()
+        self._perceiver.exit_motion()
         self._head_tracker.resume_track_lost()
         idle_start = time.time()
         head_task = None
@@ -157,6 +157,7 @@ class WakenState(BaseReachyState):
                     return
         except asyncio.CancelledError:
             self._head_tracker.suppress_track_lost()
+            self._perceiver.enter_motion()
             raise
         finally:
             if head_task is not None and not head_task.done():
@@ -167,6 +168,7 @@ class WakenState(BaseReachyState):
         signal_map = {
             "person_appeared": ("vision:person_appeared", lambda e: f"你看到了 {e.name}，可以主动打招呼"),
             "person_left": ("vision:person_left", lambda e: f"{e.name or '某人'} 离开了你的视野，你可以左右转动头部尝试重新找到他"),
+            "person_not_found": ("vision:person_not_found", lambda e: f"你转动头部找过了，{e.name or '某人'} 还是没找到，可能已经走远了"),
             "user_waving": ("vision:user_waving", lambda e: "有人在向你挥手打招呼"),
         }
         entry = signal_map.get(evt.type)

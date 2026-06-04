@@ -36,7 +36,7 @@ class Perceiver:
         self._source = source
         self.recognizer = recognizer
 
-        providers = ['CoreMLExecutionProvider', 'CPUExecutionProvider']
+        providers = ['CPUExecutionProvider']
         self._app = FaceAnalysis(name=model_name, providers=providers)
         self._app.prepare(ctx_id=-1, det_thresh=det_thresh, det_size=det_size)
         self.logger.info(f"InsightFace model '{model_name}' loaded")
@@ -55,6 +55,9 @@ class Perceiver:
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
+
+        # -- motion gate --
+        self._motion = False
 
     def start(self) -> None:
         if self._thread is not None:
@@ -88,19 +91,23 @@ class Perceiver:
             self._events.clear()
         return events
 
-    def reset_presence_state(self) -> None:
-        """Seed presence detector with current frame and flush stale events.
+    def enter_motion(self) -> None:
+        """Suppress presence events during robot motion.
 
-        Call when entering idle after head/body motion — discards events
-        accumulated during the movement period and marks currently visible
-        faces as already-seen so they don't re-trigger person_appeared.
+        Call when the head/body is about to move (command starts).
+        PresenceDetector continues tracking timestamps silently —
+        no person_left/person_appeared events until exit_motion().
         """
-        latest = self._latest
-        if latest is not None:
-            recognized = {p.name for p in latest.positions if p.is_recognized and p.name}
-            self._presence_detector.reset(recognized)
-        with self._events_lock:
-            self._events.clear()
+        self._motion = True
+
+    def exit_motion(self) -> None:
+        """Resume normal presence event generation after robot motion.
+
+        Call when entering idle. The PresenceDetector state carries over
+        from the motion period, so events fire based on real accumulated
+        observation rather than a hard reset.
+        """
+        self._motion = False
 
     def extract_embedding(self, face_img: NDArray[np.uint8]) -> Optional[NDArray[np.float32]]:
         """从人脸图像提取特征向量。face_img: RGB 格式。"""
@@ -200,10 +207,13 @@ class Perceiver:
                                      frame_count, len(positions), len(recognized), self._version)
                     print("[Perceiver] frame #%d, faces=%d, recognized=%d" % (
                         frame_count, len(positions), len(recognized)))
-                for evt in self._presence_detector.update(recognized):
-                    self.logger.info("Perceiver event: %s name=%s", evt.type, evt.name)
-                    print("[Perceiver] event: %s name=%s" % (evt.type, evt.name))
-                    self.push_event(evt)
+                if self._motion:
+                    self._presence_detector.update_silent(recognized)
+                else:
+                    for evt in self._presence_detector.update(recognized):
+                        self.logger.info("Perceiver event: %s name=%s", evt.type, evt.name)
+                        print("[Perceiver] event: %s name=%s" % (evt.type, evt.name))
+                        self.push_event(evt)
 
                 # -- wave detection (every frame for FFT sample density) --
                 if self._wave_detector.is_ready:

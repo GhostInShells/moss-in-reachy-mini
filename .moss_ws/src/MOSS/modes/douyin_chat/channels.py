@@ -11,7 +11,3 @@
 # 2. 复用全局 main（mode 作为全局的增量改造）：
 #    from MOSS.manifests.channels import main
 #    # 在 main 上追加改造...
-
-from ghoshell_moss import new_default_shell_main_channel
-
-main = new_default_shell_main_channel()

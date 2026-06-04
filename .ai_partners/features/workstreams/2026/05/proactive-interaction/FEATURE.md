@@ -3,12 +3,12 @@ title: Proactive Interaction
 status: in-progress
 priority: P1
 created: 2026-05-26
-updated: 2026-06-04
+updated: 2026-06-05
 depends: [moss-upgrade, vision-optimization]
 milestone:
 description: >-
   在 MOSS ChannelState 架构下重新设计主动交互系统：分层级递进模型替代旧版随机概率搭话。
-  视觉 Signal 桥接已实现 (person_appeared / person_left / user_waving)，待实机测试。
+  视觉 Signal 桥接已实现 (person_appeared / person_left / user_waving / person_not_found)，Motion Gate 已实现，待实机测试。
 ---
 
 # Proactive Interaction
@@ -60,10 +60,6 @@ L1/L2 使用预设动作/语音库，不走 LLM。只有 L3+ 才发 signal 触�
 | `vision:person_left` | CameraWorker | L0 | 人离开，回归静默 |
 | `vision:user_looking` | HeadTracker | L1→L2 | 用户在看向机器人 |
 | `vision:user_waving` | CameraWorker | L3 | 用户在挥手 |
-| `timer:idle_5min` | WakenState.on_idle | L2 | 5 分钟无交互 |
-| `timer:idle_30min` | WakenState.on_idle | L3 | 30 分钟无交互 |
-| `context:silence_after_talk` | conversation context | L2→L3 | 对话结束后 N 秒沉默 |
-| `context:morning_greet` | 时间检测 | L3 | 当天首次看到人 |
 
 **Why:** 事件有语义，信号优先级的仲裁由 MOSS Mindflow/Nucleus 统一管理，避免各模块各自随机。
 
@@ -169,17 +165,14 @@ FacePerceiver._loop (同步线程, ~8fps)
 | `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调 `reset_presence_state()` 清除运动期脏数据；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
 | `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
 
-### 已实现的 Signal（3/7）
+### 已实现的 Signal（4/4）
 
 | Signal | 触发条件 | 向大脑传递的信息 | 状态 |
 |--------|---------|-----------------|------|
 | `vision:person_appeared` | 连续 2s 识别到已知人脸 | "你看到了 {name}，可以主动打招呼" | ✅ 已实现 |
 | `vision:person_left` | 已知人脸消失 8s+ | "{name} 离开了你的视野，你可以左右转动头部尝试重新找到他" | ✅ 已实现 |
 | `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | ✅ 已实现 |
-| `timer:idle_5min` | — | — | ⏳ 待实现 |
-| `timer:idle_30min` | — | — | ⏳ 待实现 |
-| `context:silence_after_talk` | — | — | ⏳ 待实现 |
-| `context:morning_greet` | — | — | ⏳ 待实现 |
+| `vision:person_not_found` | person_left 后 15s 仍未出现 | "你转动头部找过了，{name} 还是没找到，可能已经走远了" | ✅ 已实现 |
 
 > **2026-06-04**：`person_left` 描述从纯告警改为附带行动提示（「左右转动头部尝试重新找到他」），原则是 signal 提供方向但不代替 LLM 决策，保持简洁、纯中文。同样应用于 `person_appeared` 和 `user_waving`。待人类工程师验证。
 
@@ -263,6 +256,84 @@ App init → Perceiver.start()
 - `Perceiver.start()` 本身幂等（检查 `self._thread is not None`），重复调用安全。
 - BoringState 的 `drain_events()` 仅做队列清理，不发 Signal——Boring 是等待状态，主动搭话的 Signal 发送仍在 WakenState 中处理。
 - `Perceiver.stop()` 会关闭 WaveDetector（释放 MediaPipe 资源）、关闭 FrameSource、join 后台线程。模型无需重新加载（下次 `start()` 时 `WaveDetector.ensure_loaded_async()` 会重新初始化）。
+
+## Implementation: Motion Gate + Search Timeout (2026-06-04) ✅
+
+用 motion gate 替代 `reset_presence_state()` 的硬重置方案，并新增 `person_not_found` 超时信号。
+
+### 架构
+
+```
+Perceiver._loop (~8fps)
+  │
+  ├─ idle (exit_motion):  PresenceDetector.update()  → 正常产生事件
+  └─ motion (enter_motion): PresenceDetector.update_silent() → 只更新时间戳
+
+WakenState lifecycle:
+  on_idle() 入口  → exit_motion()  [开启事件流]
+  CancelledError  → enter_motion() [命令执行中，抑制事件]
+```
+
+与旧方案 `reset_presence_state()` 的关键区别：
+
+| | reset_presence_state | motion gate |
+|---|---|---|
+| 事件 | 事后清队列 | 源头不产生 |
+| 状态 | 硬重置为当前帧 | 运动期间持续追踪 |
+| 运动结束后 | 从零开始，丢失历史 | 状态自然积累，该来的事件会来 |
+
+### person_not_found 超时
+
+`PresenceDetector` 在 `person_left` 触发后开始计时，`lost_timeout=15s` 后仍未重新出现则生成 `person_not_found` 事件。
+
+链路：`person_left` (3s) → LLM 决定 `head_move` 转头找 → (命令中 enter_motion 抑制假事件) → 空闲后 exit_motion → 如果人没回来，15s 超时 → `person_not_found` signal → LLM 知道没找到。
+
+### 修改文件
+
+| 文件 | 改动 |
+|------|------|
+| `src/framework/vision/presence_detector.py` | 新增 `update_silent()` 运动门控方法；新增 `_gone_since`/`_lost_reported`/`person_not_found` 超时追踪；`reset()` 不清除超时状态 |
+| `src/framework/vision/perceiver.py` | 新增 `enter_motion()`/`exit_motion()` + `_motion` 门控；`_loop` 中用门控选择 `update()` vs `update_silent()`；移除 `reset_presence_state()` |
+| `src/moss_in_reachy_mini/state/waken.py` | `on_idle()` 入口 `exit_motion()` 替代 `reset_presence_state()`；`CancelledError` 中 `enter_motion()`；新增 `person_not_found` signal 映射 |
+| `src/moss_in_reachy_mini/state/boring.py` | `on_startup()` 添加 `exit_motion()` 确保门控打开 |
+
+## Implementation: SafetyStopNucleus (2026-06-05) ✅
+
+自定义感知核，在 MOSS Nucleus 层检测用户输入中的"停止"语义，将匹配到的 input signal 优先级提升为 CRITICAL，产生高优打断冲动，让机器人能响应"停下""别动"等紧急指令。
+
+### 覆盖机制
+
+系统默认在 `new_default_mindflow()` 中硬编码注册 `InputSignalNucleus(name="input_signal_nucleus")`。如果 `SafetyStopNucleus` 使用不同的 name，两个核会同时监听 `"input"` 信号，导致同一个 Signal 被两个核各自产生 Impulse，存在二次消费风险。
+
+**解决**：`SafetyStopNucleusMeta.name()` 返回 `"input_signal_nucleus"`，与默认核同名。通过两层覆盖替换默认核：
+
+1. **Manifest 层** — `MergedManifests` 合并全局和 mode manifest 时 `self._nuclei.update(manifest.nuclei())`，mode 的同名 NucleusMeta 覆盖全局的
+2. **Mindflow 层** — `_wire_mindflow` 遍历 manifest nuclei 时 `mindflow.with_nucleus(nucleus, override=True)`，覆盖 `new_default_mindflow()` 中已注册的默认 `InputSignalNucleus`
+
+同时 `SafetyStopNucleus` 继承 `InputSignalNucleus`，仅覆写 `_process_signal()` 添加停止检测后委托 `super()._process_signal()`，自动继承父类的线程安全锁、优先级过滤、impulse 重建等全部逻辑。
+
+### 停止语义匹配
+
+```
+_STOP_PATTERNS = [
+    r"停[下止]?",      # 停/停下/停止
+    r"停.*来",          # 停下来
+    r"站住",
+    r"别动",
+    r"stop|halt|freeze",
+    r"紧急.*停",        # 紧急停/紧急停止
+]
+```
+
+在 signal 的 messages 文本内容和 description 中匹配，命中后：
+- `signal.priority` 从原优先级提升为 `Priority.CRITICAL`
+- `signal.description` 添加 `[SAFETY_STOP]` 前缀，方便下游链路识别
+
+### 修改文件
+
+| 文件 | 改动 |
+|------|------|
+| `.moss_ws/src/MOSS/manifests/nuclei.py` | 新增 `SafetyStopNucleus(InputSignalNucleus)` + `SafetyStopNucleusMeta`；`name()` 返回 `"input_signal_nucleus"` 覆盖默认核；注册模块级 `safety_stop_nucleus_factory` 供 Matrix 扫描发现 |
 
 ## ⚠️ 实机测试问题追踪
 
