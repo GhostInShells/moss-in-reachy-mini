@@ -56,10 +56,14 @@ L1/L2 使用预设动作/语音库，不走 LLM。只有 L3+ 才发 signal 触�
 
 | Signal 名称 | 来源 | 触发层级 | 说明 |
 |-------------|------|---------|------|
-| `vision:person_appeared` | CameraWorker | L1→L3 | 画面中出现人 |
-| `vision:person_left` | CameraWorker | L0 | 人离开，回归静默 |
+| `vision:person_appeared` | Perceiver | L1→L3 | 画面中出现人 |
+| `vision:person_left` | Perceiver | L0 | 人离开，回归静默 |
 | `vision:user_looking` | HeadTracker | L1→L2 | 用户在看向机器人 |
-| `vision:user_waving` | CameraWorker | L3 | 用户在挥手 |
+| `vision:user_waving` | Perceiver | L3 | 用户在挥手 |
+| `timer:idle_5min` | WakenState.on_idle | L2 | 5 分钟无交互 |
+| `timer:idle_30min` | WakenState.on_idle | L3 | 30 分钟无交互 |
+| `context:silence_after_talk` | conversation context | L2→L3 | 对话结束后 N 秒沉默 |
+| `context:morning_greet` | 时间检测 | L3 | 当天首次看到人 |
 
 **Why:** 事件有语义，信号优先级的仲裁由 MOSS Mindflow/Nucleus 统一管理，避免各模块各自随机。
 
@@ -117,12 +121,14 @@ waken
 
 - WakenState 当前没有 `Session` 依赖。发 signal 需要 `CommandUtil.get_contract(Session)`，而 Session 需要 IoC 容器注册。确认 body app 的 container 是否已经注册 Session。
 - L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调——歪头时追踪可能要短暂挂起。
+- 时间检测（morning_greet）不引入额外依赖，直接在 idle loop 中用 `datetime.now()` 判断。
+- 信号来源的 camera frame 分析（person detection 等）已通过 Perceiver PresenceDetector + WaveDetector 实现，事件经 Event Queue → WakenState.drain_events() → _send_signal() 桥接到 MOSS Signal。旧版 `_has_stranger` 逻辑已被 PresenceDetector 状态机替代。
 
-## Vision Module Analysis (2026-05-30)
+## Vision Module Analysis (2026-06-04)
 
-当前视觉模块架构分为两层：
+vision-optimization Phase 2 完成后，视觉模块架构已从 FrameHub/CameraWorker 模式重构为 Perceiver 消费者模式。
 
-### 底层 Camera Pipeline
+### 底层感知 Pipeline
 
 ```
 Perceiver._loop (同步线程, ~8fps)
@@ -151,23 +157,27 @@ Perceiver._loop (同步线程, ~8fps)
         CommandUtil.send_signal() ──▶ MOSS Brain
 ```
 
+### 文件结构
+
 | 文件 | 职责 |
 |------|------|
-| `camera/frame_hub.py` | 单一采集循环，`get_latest_frame()` 给多消费者 |
-| `camera/camera_worker.py` | 人脸检测 + `look_at_image` 追踪偏移，线程安全帧存储 |
-| `camera/face_recognizer.py` | InsightFace 封装，余弦相似度匹配，known_faces JSON 持久化 |
-| `camera/model.py` | `Position`、`KnownFace`、`CameraFrame` 数据类 |
-| `camera/drawer.py` | 人脸框 + 名字标注（PIL 中文渲染） |
-| `camera/magic.py` | ONNX 优化：关内存池/模式优化降低 CPU 内存 |
+| `framework/vision/perceiver.py` | 感知核心：InsightFace + MediaPipe + PresenceDetector + WaveDetector，独立线程 |
+| `framework/vision/presence_detector.py` | 人物出现/消失状态机，消抖去重 |
+| `framework/vision/wave_detector.py` | 多手混合挥手检测，FFT 频谱验证 |
+| `framework/vision/recognizer.py` | known_faces 管理，Lock 保护并发读写 |
+| `framework/vision/models.py` | Perception、Position 数据类 |
+| `framework/vision/frame_source.py` | FrameSource 协议（解耦硬件） |
+| `framework/vision/onnx_config.py` | ONNX SessionOptions 工厂 |
+| `camera/frame_source.py` | ReachyFrameSource 适配器（唯一 import ReachyMini 做帧采集的代码） |
 
 ### 上层 MOSS Channel 组件
 
 | 文件 | 职责 |
 |------|------|
-| `src/framework/vision/perceiver.py` | 集成 PresenceDetector + WaveDetector；添加 thread-safe event queue (`push_event`/`drain_events`)；`_loop` 中每帧调 presence，隔帧调 wave；后续由 motion gate 替代 `reset_presence_state()` |
-| `src/framework/vision/presence_detector.py` | 初始版本：disappear/appear 状态机；`reset()` 方法 + `threading.Lock`。后续新增 `update_silent()` 和 `person_not_found` 超时 |
-| `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调用 `exit_motion()` 开启事件流；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
-| `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
+| `components/vision.py` | MOSS Channel：`look`/`unenroll`/`rename` + context_messages |
+| `components/head_tracker.py` | 异步头部追踪（~50fps），SmoothFilter 平滑，track_lost 检测 |
+| `components/head.py` | idle mode 管理（hold/breathing/head_tracking），`on_idle()` 调度 |
+| `state/waken.py` | Perceiver 事件消费 + Signal 发射，300s 超时切 boring |
 
 ### 已实现的 Signal（4/4）
 
