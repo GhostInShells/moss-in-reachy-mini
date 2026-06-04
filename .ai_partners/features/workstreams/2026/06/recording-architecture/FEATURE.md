@@ -8,7 +8,7 @@ priority: P2
 status: blocked
 status_note: Waiting for real-hardware verification. 23/23 unit tests pass.
 title: Recording Architecture
-updated: '2026-06-02'
+updated: '2026-06-04'
 ---
 
 # Recording Architecture
@@ -74,6 +74,29 @@ TTS ──→ Player ──→ Mixer.push("tts") ──→ Mixer._loop() ──�
 - **KD1: Output audio via Mixer subscription, not Player push.** The mixer is the single choke point where all audio converges. Subscribing there captures the fully mixed output, not just one producer's stream.
 - **KD2: Keep two-pass ffmpeg.** Single-pass requires multi-pipe with real-time silence pumping. Not worth the complexity yet.
 - **KD3: Test via subclass override, not mock injection.** `_output_to_hardware()` is overridden to no-op in `_TestMixer`; no mocking framework needed.
+
+## Known Issues
+
+### KI1: TTS audio bypasses Mixer — not captured in recordings
+
+`ReachyMiniStreamPlayer` (used by the Ghost/main cell for TTS) writes audio **directly to hardware** via `self.mini.media.push_audio_sample(data)` — it never pushes to `AudioMixer`. The mixer's `_loop()` is the sole fan-out point for `OutputSubscription`, which the recorder depends on.
+
+**Impact**: Recorded .mp4 files will be **missing TTS/robot voice audio**. Only sound-file/music playback (via `ReachyMiniAudioFilePlayer`, which correctly pushes to the mixer) would be captured.
+
+**Cross-process concern**: `ReachyMiniStreamPlayer` runs in the main/Ghost cell's process (its Provider is registered there), while `AudioMixer` runs in the app cell (reachy_mini body app). Even if we wanted `ReachyMiniStreamPlayer` to push to the mixer, the two objects live in different processes and a direct Python method call across cells is not possible.
+
+**Affected code**:
+- `src/moss_in_reachy_mini/audio/player.py:64-65` — `_audio_stream_write()` writes direct to hardware
+- `src/moss_in_reachy_mini/audio/player.py:72-80` — Provider registered in main cell IoC
+- `src/moss_in_reachy_mini/audio/mixer.py:344-359` — `_fanout_to_subscribers()` is the only path to recorder
+
+**Possible directions** (not decided):
+- Have `ReachyMiniStreamPlayer` also push to a mixer — but needs cross-process mixer access
+- Have the Ghost cell push TTS audio through a Matrix channel to the app cell, where it enters the mixer
+- Run the stream player in the app cell instead of the main cell
+- Record hardware output at a lower level (ALSA loopback or similar)
+
+**Note**: FEATURE.md previously stated "`_audio_stream_write()` only calls `mixer.push()`" — this is incorrect for `ReachyMiniStreamPlayer`. It is only true for `ReachyMiniAudioFilePlayer` (which is a different class in a different process).
 
 ## Verification — Real Hardware Test
 
