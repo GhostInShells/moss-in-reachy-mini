@@ -7,7 +7,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_moss.core.blueprint.mindflow import InputSignal
+from ghoshell_moss.core.blueprint.mindflow import InputSignal, Priority
 
 from framework.apps.live.douyin_live import (
     DouyinLive,
@@ -92,13 +92,26 @@ async def main(matrix: Matrix) -> None:
 
     # 5. Aggregation loop — collect unprocessed events and send as a single signal
     async def _run_aggregation_loop():
+        idle_count = 0
+        idle_threshold = getattr(config, "idle_task_threshold", 3) or 3
         try:
             while True:
                 await asyncio.sleep(config.snapshot_interval)
                 events = await live.get_unprocessed_events()
+
                 if not events:
+                    idle_count += 1
+                    if idle_count >= idle_threshold and config.idle_think_prompt:
+                        signal = InputSignal().to_signal(
+                            config.idle_think_prompt,
+                            description="douyin_live:idle_explore",
+                            priority=Priority.NOTICE,
+                        )
+                        matrix.session.add_signal(signal)
+                        idle_count = 0
                     continue
 
+                idle_count = 0
                 parts = [f"直播间最新互动（{len(events)} 条）："]
                 for event in events:
                     parts.append(f"  {event.to_natural()}")
