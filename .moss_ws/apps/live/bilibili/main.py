@@ -7,6 +7,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_moss.core.blueprint.mindflow import InputSignal, Priority
 
 from framework.apps.live.bilibili_live import (
     BilibiliLive,
@@ -91,12 +92,25 @@ async def main(matrix: Matrix) -> None:
     )
 
     async def _run_aggregation():
+        idle_count = 0
+        idle_threshold = getattr(config, "idle_task_threshold", 3) or 3
         try:
             while True:
                 await asyncio.sleep(config.snapshot_interval)
                 events = await live.get_unprocessed_events()
+
                 if not events:
+                    idle_count += 1
+                    if idle_count >= idle_threshold and config.idle_think_prompt:
+                        matrix.session.add_input_signal(
+                            config.idle_think_prompt,
+                            description="bilibili_live:idle_explore",
+                            priority=Priority.NOTICE,
+                        )
+                        idle_count = 0
                     continue
+
+                idle_count = 0
                 parts = []
                 if config.idle_task_prompt:
                     parts.append(config.idle_task_prompt)

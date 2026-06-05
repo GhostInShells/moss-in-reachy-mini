@@ -54,6 +54,8 @@ class BilibiliLiveConfig(ConfigType):
     max_events_in_snapshot: int = Field(default=20)
     event_retention_seconds: int = Field(default=300)
     idle_task_prompt: str = Field(default="")
+    idle_think_prompt: str = Field(default="", description="闲时主动探索提示词")
+    idle_task_threshold: int = Field(default=3, description="连续空快照次数阈值")
 
 
 # ─── Web 模式（room_id）事件处理器 ────────────────────────────────────────────
