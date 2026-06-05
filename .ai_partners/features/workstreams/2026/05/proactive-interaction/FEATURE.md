@@ -3,7 +3,7 @@ title: Proactive Interaction
 status: in-progress
 priority: P1
 created: 2026-05-26
-updated: 2026-06-05
+updated: 2026-06-04
 depends: [moss-upgrade, vision-optimization]
 milestone:
 description: >-
@@ -133,14 +133,16 @@ Perceiver._loop (同步线程, ~8fps)
   │
   ├─ InsightFace 检测 + FaceRecognizer 识别
   │     │
+  │     ├─ FaceTracker ──▶ 空间追踪分配稳定 ID（已知→真名, 未知→visitor_N）
+  │     │
   │     └─ PresenceDetector ──▶ person_appeared / person_left / person_not_found
-  │         (仅跟踪认识的人, 8s 消失阈值 + 2s 连续出现确认 + 15s 寻找超时)
+  │         (跟踪所有人, is_known 标记认识/不认识, 3s 消失阈值 + 2s 连续确认 + 15s 寻找超时)
   │         │
   │         └─ motion gate: update_silent() 运动时只更新时间戳不产生事件
   │
-  └─ WaveDetector (隔帧 ~4fps, MediaPipe HandLandmarker)
+  └─ WaveDetector (每帧, MediaPipe HandLandmarker)
         │
-        └─ user_waving (挥手检测: 多手跟踪 + 四层管线, 3帧确认 + 3s冷却)
+        └─ user_waving (挥手检测: 多手跟踪 + 四层管线, 3次方向变化 + 3s冷却)
              │
              ▼
         Event Queue (deque + threading.Lock)
@@ -171,22 +173,22 @@ Perceiver._loop (同步线程, ~8fps)
 | `src/moss_in_reachy_mini/state/waken.py` | `on_idle` 入口调 `reset_presence_state()` 清除运动期脏数据；每 1s 轮询 `drain_events()` → `_send_signal()` → `CommandUtil.send_signal()` |
 | `pyproject.toml` | 添加 `mediapipe>=0.10.0` |
 
-### 已实现的 Signal（4/4）
+### 已实现的 Signal（4/4，支持已知/未知人区分）
 
-| Signal | 触发条件 | 向大脑传递的信息 | 状态 |
-|--------|---------|-----------------|------|
-| `vision:person_appeared` | 连续 2s 识别到已知人脸 | "你看到了 {name}，可以主动打招呼" | ✅ 已实现 |
-| `vision:person_left` | 已知人脸消失 8s+ | "{name} 离开了你的视野，你可以左右转动头部尝试重新找到他" | ✅ 已实现 |
-| `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | ✅ 已实现 |
-| `vision:person_not_found` | person_left 后 15s 仍未出现 | "你转动头部找过了，{name} 还是没找到，可能已经走远了" | ✅ 已实现 |
+| Signal | 触发条件 | 认识的人 | 不认识的人 | 状态 |
+|--------|---------|---------|-----------|------|
+| `vision:person_appeared` | 连续 2s 检测到人脸 | "你看到了 {name}，可以主动打招呼" | "有一个不认识的人出现在你面前" | ✅ |
+| `vision:person_left` | 人脸消失 3s+ | "{name} 离开了你的视野，你可以左右转动头部尝试重新找到他" | "那个不认识的人离开了你的视野" | ✅ |
+| `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | (同左) | ✅ |
+| `vision:person_not_found` | person_left 后 15s 仍未出现 | "你转动头部找过了，{name} 还是没找到，可能已经走远了" | "之前那个不认识的人还是没找到，可能已经走远了" | ✅ |
 
-> **2026-06-04**：`person_left` 描述从纯告警改为附带行动提示（「左右转动头部尝试重新找到他」），原则是 signal 提供方向但不代替 LLM 决策，保持简洁、纯中文。同样应用于 `person_appeared` 和 `user_waving`。待人类工程师验证。
+> **2026-06-05**：新增陌生人感知。Perceiver 中引入 `FaceTracker`（空间临近度跨帧匹配），给未识别的人脸分配 `visitor_N` 临时 ID。`PresenceEvent` 新增 `is_known` 字段，`_send_signal()` 按认识/不认识生成不同描述。陌生人仅被 PresenceDetector 感知（产生 appeared/left 事件），HeadTracker 不会主动追踪陌生人。
 
 ### 关键决策
 
 1. **MediaPipe Tasks API (0.10.x)** 替代旧 Solutions API。HandLandmarker 懒加载，模型首次运行时从 Google CDN 自动下载到 `~/.cache/moss_in_reachy_mini/`。3 帧确认 + 30s 冷却，方向变化>=2 + 振幅>=0.05（死区 0.008）。振幅门槛过滤打字等小范围动作，死区过滤微小抖动。
 
-2. **PresenceDetector 消抖参数**：`disappear_threshold=8.0s`（消失容忍），`appear_threshold=2.0s`（连续出现确认）。仅跟踪认识的人 (`is_recognized and name is not None`)。未识别的人不触发 `person_appeared`，避免陌生人反复触发。出现确认要求连续检测到同一个人，中间任何一帧丢失即重置计时器。
+2. **PresenceDetector 消抖参数**：`disappear_threshold=3.0s`（消失容忍），`appear_threshold=2.0s`（连续出现确认）。**2026-06-05 更新**：现跟踪所有人（认识+不认识），通过 `FaceTracker` 为陌生人分配 `visitor_N` 临时 ID，`PresenceEvent.is_known` 区分。出现确认要求连续检测到同一个人，中间任何一帧丢失即重置计时器。
 
 3. **WaveDetector 多手混合检测（2026-06-03 重写）**：从 FFT 主导的单手检测重写为**多手独立跟踪 + 混合检测管线**。
 
@@ -342,6 +344,46 @@ _STOP_PATTERNS = [
 | `.moss_ws/src/MOSS/manifests/nuclei.py` | 新增 `SafetyStopNucleus(InputSignalNucleus)` + `SafetyStopNucleusMeta`；`name()` 返回 `"input_signal_nucleus"` 覆盖默认核；注册模块级 `safety_stop_nucleus_factory` 供 Matrix 扫描发现 |
 
 
+## Implementation: Known/Unknown Person Tracking (2026-06-05) ✅
+
+区分认识的人和陌生人的视觉感知，所有人（认识+不认识）都进入 PresenceDetector 产生事件，但 HeadTracker 仍只追踪认识的人。
+
+### 数据流
+
+```
+Perceiver._loop
+  │
+  ├─ InsightFace 检测所有人脸
+  ├─ Recognizer.match() → name or None
+  │
+  ├─ FaceTracker.update(detections) → {display_name: is_known}, [display_names], merges
+  │   - 认识的: 名字精确匹配 → 用真名
+  │   - 不认识的: 空间临近度匹配 → visitor_0, visitor_1, ...
+  │   - 跨帧跟踪: max_match_distance=0.15, lost_timeout=1.0s
+  │   - 合并: visitor 被识别 → merge 事件 → replace_id()
+  │
+  └─ PresenceDetector.update(all_ids, known_names)
+       │
+       └─ PresenceEvent(type, name, is_known=True/False)
+            │
+            └─ WakenState._send_signal() → 区分描述
+```
+
+### 修改文件
+
+| 文件 | 改动 |
+|------|------|
+| `src/framework/vision/presence_detector.py` | `PresenceEvent` 加 `is_known: bool`；`update()`/`update_silent()` 加 `known_names` 参数；新增 `_is_known` dict + `_record_known()`/`_is_person_known()` + `replace_id()` |
+| `src/framework/vision/perceiver.py` | 新增 `FaceTracker` 类（空间追踪）；`_loop` 中所有人脸经 FaceTracker → PresenceDetector，不再过滤陌生人；合并事件自动调 `replace_id()` |
+| `src/moss_in_reachy_mini/state/waken.py` | `_send_signal()` 按 `is_known` 生成不同描述 |
+
+### 关键决策
+
+- **陌生人用空间追踪而非 embedding 聚类**：空间匹配简单可靠，不依赖 embedding 质量。丢失 1s 后自动清理。
+- **`is_known` 存储在 PresenceDetector 而非 Perceiver**：Detector 是人物状态的唯一真相源，加一个 bool 维度很自然，且 `replace_id` 合并操作需要在 Detector 层做。
+- **陌生人离开描述不加行动提示**：不认识的人离开不需要"转头找"，描述仅告知状态变化。
+- **HeadTracker 不受影响**：仍只对 `start_tracking_face(name)` 传入的已注册名字生效，陌生人仅被感知不被追踪。
+
 ## ⚠️ 实机测试问题追踪
 
 ### 2026-06-02: 首次实机测试
@@ -398,8 +440,47 @@ _STOP_PATTERNS = [
 5. **Presence 消抖参数**：`disappear_threshold=3.0s` + `appear_threshold=2.0s` + `lost_timeout=15.0s` 是否合适，头部运动导致的短暂丢失是否还会误触发。
 6. **CPU/GPU 负载**：Perceiver 线程增加 PresenceDetector（极轻量）和 WaveDetector（MediaPipe 隔帧推理）后的整体 CPU 占用。
 
+## Infrastructure: Audio Mixer Fixes (2026-06-04)
+
+实机测试发现的音频静音/杂音问题，根因在 `AudioMixer` 的多进程架构和 GStreamer pipeline 配置。
+
+### 问题链
+
+1. **多进程双 mixer 实例**：MOSS host 进程和 app 进程各自加载 mode providers，`AudioMixerProvider` 在每个进程创建独立实例。main cell mixer 连着 GStreamer 硬件但无音源，app cell mixer 有音源但通过 SDK proxy 跨进程推硬件，两条 loop 线程互相干扰。
+
+2. **TOCTOU 竞态**：`start()` 的无锁 `is_alive()` 检查可被并发 `push()` 绕过，创建多条 `_loop` 线程。
+
+3. **SDK `set_max_output_buffers` 设 `leaky-type=2`**：GStreamer appsrc 队列满时丢弃旧 buffer，player 快速推 TTS 音频时未播放的数据被丢弃，导致断断续续杂音。
+
+### 修改文件
+
+| 文件 | 改动 |
+|------|------|
+| `src/moss_in_reachy_mini/audio/player.py` | 解耦 mixer 依赖：`_audio_stream_write` 改为 `self.mini.media.push_audio_sample(data)` 直推硬件，`_audio_stream_start` 调 `start_playing()` 初始化 pipeline；provider 不再 `force_fetch(AudioMixer)` |
+| `src/moss_in_reachy_mini/audio/mixer.py` | `start()` 加 double-check locking 防多线程竞态；`_ensure_output_open()` 移除 `set_max_output_buffers` 调用（SDK 方法硬编码 `leaky-type=2` 导致丢 buffer） |
+
+### 架构
+
+```
+app cell                                    main cell
+────────                                    ────────
+TTS → player.add() → worker                body app: mixer (music/file only)
+         │                                      │
+         ▼                                      ▼
+  self.mini.media.push_audio_sample() ──(SDK proxy)──▶ GStreamer pipeline
+```
+
+Player 在 app cell 通过 SDK proxy 直推硬件，mixer 仅在 main cell 处理音乐播放，两者不冲突。GStreamer appsrc 恢复默认配置（无 leaky-type，队列满时阻塞而非丢弃）。
+
+### 关键决策
+
+- **Player 直推硬件而非走 mixer**：app cell 中 `self.mini` 是 SDK 代理，`push_audio_sample()` 自动跨进程到达 main cell 的 GStreamer。绕开 mixer 避免了跨进程双 loop 竞态。
+- **保留 mixer 用于音乐/音效**：body app (main cell) 中 mixer 仍处理 `ReachyMiniAudioFilePlayer` 的音乐播放，TTS 和音乐不会同时活跃，不冲突。
+- **移除 `leaky-type=2` 而非增加 buffer**：增加 buffer 只是延缓问题，低延迟场景（实时对话）中丢音频不可接受。阻塞模式（默认）让生产者等待消费者，保证完整性。
+
 ## Rejected Alternatives
 
 - **直接移植旧版概率系统** — 与 MOSS Signal 架构不匹配，且设计本身有缺陷
 - **完全由 LLM 决定何时主动说话** — 延迟不可控、token 消耗大、可能在静默时发起不必要的完整对话
 - **全部用非语言表达，不主动说话** — 失去了主动语言交互的价值（问候、关心提醒等）
+- **Audio mixer 的 `leaky-type=2` 仅增大 `max_output_buffers`** — 只是延缓队列满的时间，无法根除丢音频问题。语音交互要求完整性优于低延迟

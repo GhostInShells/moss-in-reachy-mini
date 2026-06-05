@@ -138,10 +138,13 @@ class AudioMixer:
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
-        self._stop.clear()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, name="AudioMixer", daemon=True)
+            self._thread.start()
         self._ensure_output_open()
-        self._thread = threading.Thread(target=self._loop, name="AudioMixer", daemon=True)
-        self._thread.start()
 
     def stop(self, *, join_timeout_s: float = 1.0) -> None:
         self._stop.set()
@@ -170,7 +173,7 @@ class AudioMixer:
 
         if should_flush:
             try:
-                self._mini.media.clear_output_buffer()
+                self._mini.media.audio.clear_player()
             except Exception:
                 pass
 
@@ -192,6 +195,7 @@ class AudioMixer:
         channels: int,
     ) -> None:
         if self._stop.is_set():
+            self._logger.warning("[mixer] push(%s) IGNORED: mixer is stopped", source_id)
             return
 
         self.start()
@@ -214,6 +218,10 @@ class AudioMixer:
             if src is None:
                 src = _Source(name=source_id, buffers=deque())
                 self._sources[source_id] = src
+                self._logger.info(
+                    "[mixer] push(%s) FIRST: rate=%d ch=%d frames=%d",
+                    source_id, rate, channels, arr.shape[0],
+                )
             src.buffers.append(arr)
 
     def subscribe_output(
@@ -247,46 +255,43 @@ class AudioMixer:
     def _ensure_output_open(self) -> None:
         if self._output_started:
             return
-        self._mini.media.start_playing()
-        audio = getattr(self._mini.media, "audio", None)
-        if audio is not None:
-            try:
-                audio.set_max_output_buffers(self._max_output_buffers)
-            except Exception:
-                pass
-        sr = int(self._mini.media.get_output_audio_samplerate())
-        ch = int(self._mini.media.get_output_channels())
-        if sr <= 0:
-            sr = 16000
-        if ch <= 0:
-            ch = 2
-        self._sr = sr
-        self._ch = ch
-        self._output_started = True
+        with self._lock:
+            if self._output_started:
+                return
+            self._mini.media.start_playing()
+            sr = int(self._mini.media.get_output_audio_samplerate())
+            ch = int(self._mini.media.get_output_channels())
+            if sr <= 0:
+                sr = 16000
+            if ch <= 0:
+                ch = 2
+            self._sr = sr
+            self._ch = ch
+            self._output_started = True
 
-    def _take_frames(self, src: _Source, frames: int, *, ch_out: int) -> np.ndarray:
-        if frames <= 0:
-            return np.zeros((0, ch_out), dtype=np.float32)
-
-        out_parts: list[np.ndarray] = []
+    def _pop_frames(self, src: _Source, frames: int) -> list[np.ndarray]:
+        """Pop up to *frames* worth of arrays from src.buffers. Must hold _lock."""
+        out: list[np.ndarray] = []
         remain = frames
         while remain > 0 and src.buffers:
             head = src.buffers[0]
             if head.shape[0] <= remain:
-                out_parts.append(head)
+                out.append(head)
                 remain -= head.shape[0]
                 src.buffers.popleft()
             else:
-                out_parts.append(head[:remain])
+                out.append(head[:remain])
                 src.buffers[0] = head[remain:]
                 remain = 0
+        return out
 
-        if not out_parts:
-            return np.zeros((frames, ch_out), dtype=np.float32)
-
-        chunk = np.concatenate(out_parts, axis=0) if len(out_parts) > 1 else out_parts[0]
+    @staticmethod
+    def _assemble_chunk(parts: list[np.ndarray], frames: int, ch: int) -> np.ndarray:
+        if not parts:
+            return np.zeros((frames, ch), dtype=np.float32)
+        chunk = np.concatenate(parts, axis=0) if len(parts) > 1 else parts[0]
         if chunk.shape[0] < frames:
-            pad = np.zeros((frames - chunk.shape[0], ch_out), dtype=np.float32)
+            pad = np.zeros((frames - chunk.shape[0], ch), dtype=np.float32)
             chunk = np.concatenate([chunk, pad], axis=0)
         return chunk
 
@@ -303,7 +308,7 @@ class AudioMixer:
             return list(self._sources.values())
 
     def _collect_chunks(self, sources: list[_Source], frames: int, ch: int) -> tuple[list[np.ndarray], bool]:
-        chunks: list[np.ndarray] = []
+        raw_parts: list[list[np.ndarray]] = []
         any_data = False
         with self._lock:
             for src in sources:
@@ -312,7 +317,14 @@ class AudioMixer:
                 if not src.buffers:
                     continue
                 any_data = True
-                chunks.append(self._take_frames(src, frames, ch_out=ch))
+                parts = self._pop_frames(src, frames)
+                raw_parts.append(parts)
+                total = sum(p.shape[0] for p in parts)
+                self._logger.debug(
+                    "[mixer] collect %s: popped=%d remain=%d",
+                    src.name, total, sum(b.shape[0] for b in src.buffers),
+                )
+        chunks = [self._assemble_chunk(parts, frames, ch) for parts in raw_parts]
         return chunks, any_data
 
     @staticmethod
@@ -357,7 +369,7 @@ class AudioMixer:
 
     def _loop(self) -> None:
         next_ts = time.monotonic()
-        silent_ticks = 0  # consecutive silent iterations
+        silent_ticks = 0
         while not self._stop.is_set():
             try:
                 self._ensure_output_open()
@@ -370,16 +382,31 @@ class AudioMixer:
                 self._fanout_to_subscribers(mixed)
                 next_ts = self._sleep_till_next(next_ts, frames, sr)
 
-                # Detect sustained buffer underrun for enabled sources.
-                music_src = next((s for s in sources if s.name == "music"), None)
-                if music_src is not None and music_src.enabled and not music_src.buffers:
+                # Only count ticks where NO data was collected.  Buffer-empty-
+                # after-pop is NOT silence — the source just drained its
+                # backlog this tick.
+                if not any_data:
                     silent_ticks += 1
                     if silent_ticks == 1 or silent_ticks % 50 == 0:
+                        enabled_names = [s.name for s in sources if s.enabled]
+                        all_names = [s.name for s in sources]
                         self._logger.warning(
-                            "[mixer] music source ENABLED but buffer EMPTY for %d ticks (~%.1fs)",
-                            silent_ticks, silent_ticks * self._chunk_ms / 1000.0,
+                            "[mixer] enabled=%s (all=%s) ALL EMPTY for %d ticks (~%.1fs)",
+                            enabled_names, all_names, silent_ticks,
+                            silent_ticks * self._chunk_ms / 1000.0,
                         )
                 else:
+                    if silent_ticks >= 50:
+                        self._logger.info(
+                            "[mixer] recovering from %d silent ticks, re-opening output",
+                            silent_ticks,
+                        )
+                        self._output_started = False
+                    elif silent_ticks > 0:
+                        self._logger.info(
+                            "[mixer] RESUME after %d silent ticks, mixed %d chunks=%d frames",
+                            silent_ticks, len(chunks), mixed.shape[0],
+                        )
                     silent_ticks = 0
             except Exception as e:
                 self._logger.warning("AudioMixer loop error: %s", e)
