@@ -39,17 +39,23 @@ description: >-
 
 **Why:** filter 策略属于 app 能力层，不属于场景定义。App 变体提供不同的能力组合，mode 通过 `apps` 白名单决定可用哪些。
 
-### 3. 不 bringup 任何 live app，ghost 按需启动
+### 3. live_switch app 作为直播间切换入口
 
-`live_stream` mode 的 `bringup_apps` 不包含任何 live app。Ghost 启动后先进入互动状态，由用户或 ghost 自身决定打开哪个平台的哪个直播间，通过 CTML `<apps:start fullname="live/douyin" />` 按需启动。
+不 bringup 任何 live app，改为 bringup 一个 `live/switch` app。该 app 提供一个 UI 页面：
+
+- **输入字段**：`live_platform`（下拉选择 douyin / bilibili）、`live_id`（房间号 / live_id）
+- **校验**：两个字段不能为空，提交前做基本校验
+- **默认值**：填入我们自己的直播间号（douyin: 624070987053, bilibili: 22426305）
+- **提交流程**：点击按钮 → 发送 input signal 给 ghost（包含 platform + room_id）→ ghost 调 `<apps:start fullname="live/<platform>" />` 启动对应 app，同时将 room_id 传递给 app
 
 ```
-启动 → ghost 活过来 → 用户"开抖音" → ghost 调 apps:start live/douyin → 直播事件流入
+启动 → live_switch UI 自动拉起 → 用户选平台/填房间号 → 点按钮
+      → signal → ghost → apps:start live/douyin → 直播事件流入
 ```
 
-为减少频繁调试时的操作摩擦，增加 `MOSS_LIVE_DEFAULT` env 配置：设置了则 ghost 启动后自动打开对应平台，不设则手动。
+`live_stream` mode 的 `bringup_apps` 只包含 `[body/reachy_mini, live/switch]`。
 
-**Why:** 避免 mode 绑定平台，让直播间选择成为运行时决策而非启动配置。env 兜底解决开发调试场景的便利性。
+**Why:** 避免 mode 绑定平台。直播间选择通过 UI 完成，不用命令行、不用对着 ghost 喊话。ghost 保持对 app 启动的控制权，room_id 可灵活指定。
 
 ### 4. 提取 live_app_helper 而非合并 app
 
@@ -69,23 +75,37 @@ description: >-
 
 - 新建 `modes/live_stream/`：MODE.md（共享 instruction）、channels.py、providers.py + stub 文件
 - `apps: [live/*, body/*]`
-- `bringup_apps: [body/reachy_mini]` — 不 bringup 任何 live app，ghost 按需启动
-- 增加 `MOSS_LIVE_DEFAULT` env 支持：ghost 启动后自动 `apps:start` 对应平台
+- `bringup_apps: [body/reachy_mini, live/switch]` — 只 bringup 切换面板，不 bringup 具体 live app
 - 删除 `modes/douyin_chat/` 和 `modes/bilibili_chat/`
 
-### Phase 2: 提取 live_app_helper.py
+### Phase 2: 新建 live_switch app
+
+- `moss apps create live/switch` — 新建 app
+- 实现 UI 页面：
+  - `live_platform` 下拉框（douyin / bilibili）
+  - `live_id` 输入框（默认值：douyin `624070987053`，bilibili `22426305`）
+  - 不能为空校验
+  - 提交按钮
+- 按钮点击 → 构造 input signal 发送给 ghost：
+  - signal 内容：`[live_switch] 用户请求打开 {platform} 直播间，live_id={live_id}`
+  - ghost 收到后调 `<apps:start fullname="live/{platform}" />` 启动对应 app
+- 注意：app 的 room_id/live_id 配置需支持动态传入（而非仅从 config YAML 读取），
+  否则 ghost 启动 app 后 room_id 仍是旧配置。方案：app 启动时优先读 signal 传入的 room_id，
+  回退到 config YAML
+
+### Phase 3: 提取 live_app_helper.py
 
 - `src/framework/apps/live/live_app_helper.py`：封装 8 步共用流程
 - `LiveAppConfig` dataclass：channel_name, config_class, live_factory, idle_config, danmu_filter 等
 - 4 个 `main.py` 改造为 ~15 行的配置 + `run_live_app()` 调用
 
-### Phase 3: ghost_a / ghost_b 去重
+### Phase 4: ghost_a / ghost_b 去重
 
 - 修复 `ghost_a/MODE.md`：`live/douyin` → `live/douyin_loveshow`（与 nuclei 对齐）
 - 提取 `ghost_a/providers.py` 和 `ghost_b/providers.py` 的公共定义
 - 提取 `ghost_a/channels.py` 和 `ghost_b/channels.py` 的公共定义
 
-### Phase 4: loveshow config 去重（P2，低优先）
+### Phase 5: loveshow config 去重（P2，低优先）
 
 - `douyin_loveshow.yml` 和 `bilibili_loveshow.yml` 的 `danmu_filter` 配置段完全相同、prompt 高度相似
 - 提取共享段到公共文件或模板
@@ -94,7 +114,7 @@ description: >-
 
 1. `moss modes list` — `live_stream` 出现，`douyin_chat`/`bilibili_chat` 消失
 2. `moss --mode live_stream manifests explain` — app 白名单和 providers 正确
-3. 不设 `MOSS_LIVE_DEFAULT` 启动 → ghost 就绪但无 live 连接；设置后启动 → 自动打开对应平台
+3. 启动后 `live/switch` UI 自动拉起，填入默认房间号 → 点按钮 → ghost 自动启动对应 live app
 4. `moss apps show live/douyin` — 4 个 app 确认可用
 5. `grep -r "douyin_chat\|bilibili_chat" .moss_ws/` — 无残留引用
 6. 改造后每个 main.py ≤ 30 行
