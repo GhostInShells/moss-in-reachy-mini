@@ -1,9 +1,9 @@
 ---
 title: Live Optimization
-status: in-progress
+status: completed
 priority: P1
 created: 2026-05-31
-updated: 2026-06-02
+updated: 2026-06-08
 depends:
 - moss-upgrade
 description: 直播 signal 链路优化：补齐 B 站弹幕采集，引入专用 live signal type 和 LiveSignalNucleus 替代手动聚合循环。
@@ -90,9 +90,9 @@ B 站弹幕协议为自定义二进制协议（头部 16 字节 + JSON body）�
 
 - [x] B 站弹幕采集接入（`bilibili_live.py` + `.moss_ws/apps/live/bilibili/main.py`）
 - [x] 抖音直播 app（`.moss_ws/apps/live/douyin/main.py`）
-- [ ] `LiveSignalNucleus` 实现（替代两个 app 的手动聚合循环）
-- [ ] app 侧删聚合循环，改用 `add_signal("live", ...)`
-- [ ] prompt 移至 nucleus 注入 Impulse `reaction_instruction`
+- [x] `LiveSignalNucleus` 实现（替代两个 app 的手动聚合循环）
+- [x] app 侧删聚合循环，改用 `add_signal("live", ...)`
+- [x] prompt 移至 nucleus 注入 Impulse `reaction_instruction`
 
 ## Validation
 
