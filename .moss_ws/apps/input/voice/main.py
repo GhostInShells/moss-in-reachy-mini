@@ -159,10 +159,9 @@ class VoiceStatusDisplay:
         """识别完成，清除 partial 行后打印最终结果"""
         reason_tag = f" [{reason}]" if reason else ""
         if self._partial_printed:
-            self.console.file.write("\r\033[K")
-            self.console.file.flush()
+            self.console.print("\r\033[K", end="")
+            self._partial_printed = False
         self.console.print(f"  [cyan]✓ {text}{reason_tag}[/cyan]")
-        self._partial_printed = False
 
     def show_sent(self):
         self.console.print(f"  [dim]📤 sent to ghost[/dim]")
@@ -223,12 +222,15 @@ async def main(matrix: Matrix) -> None:
                 # 防止 VAD auto-commit 和手动 commit 重复发送同一句
                 now = _time.monotonic()
                 if not (result.text == _dedup["text"] and now - _dedup["ts"] < 1.5):
-                    matrix.session.add_input_signal(
-                        result.text,
-                        description=f"voice: {result.text[:50]}",
-                    )
-                    _dedup["text"] = result.text
-                    _dedup["ts"] = now
+                    try:
+                        matrix.session.add_input_signal(
+                            result.text,
+                            description=f"voice: {result.text[:50]}",
+                        )
+                        _dedup["text"] = result.text
+                        _dedup["ts"] = now
+                    except Exception as e:
+                        logger.warning(f"Failed to send voice signal: {e}")
                 display.show_sent()
                 display.show_state("idle")
                 display.show_footer()
