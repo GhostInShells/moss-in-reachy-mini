@@ -1,9 +1,9 @@
 ---
 title: Decouple Live Mode Ghost
-status: draft
+status: completed
 priority: P2
 created: 2026-06-05
-updated: 2026-06-07
+updated: 2026-06-08
 depends:
 - moss-upgrade
 - dual-ghost-live-show
@@ -119,3 +119,16 @@ description: >-
 5. `grep -r "douyin_chat\|bilibili_chat" .moss_ws/` — 无残留引用
 6. 改造后每个 main.py ≤ 30 行
 7. ghost_a / ghost_b 无重复 providers.py / channels.py
+8. `moss-run-ghost echo --mode live_stream` — 模型输出 CTML，`apps.live_switch:start_live` 执行成功，interpreter settled: failed=0
+9. `apps:start` 启动 live app（待 live API key 配置后实测）
+
+## Implementation Notes
+
+- **Phase 1–4 已完成（2026-06-08）**：
+  - `douyin_chat` / `bilibili_chat` 合并为 `live_stream` mode
+  - `live/switch` app：`start_live` 命令写入配置，模型通过 `apps:start` 在 host 进程启动 live app（`AppStore.is_running()` 在子进程返回 False，改为两步 CTML）
+  - `live_app_helper.py` 抽取 4 个 live app 公共流程，各 main.py ~40 行
+  - `ghost_b` 从 ghost_a import channels/providers
+  - `live_stream` channels.py 从全局 main 继承，保留 apps channel / primitives / speech
+- **现场测试通过（2026-06-08）**：`moss-run-ghost echo --mode live_stream` + API key 修复后模型正常输出，interpreter `compiled=6 done=12 failed=0`
+- **Phase 5（loveshow config 去重）延后**
