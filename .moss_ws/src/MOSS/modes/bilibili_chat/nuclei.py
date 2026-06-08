@@ -1,2 +1,10 @@
-# 感知核声明 — Mindflow 输入信号源的声明。
-# 在此文件中定义 NucleusMeta 实例，Matrix 启动时自动发现。
+"""感知核声明 — Mindflow 输入信号源的声明。
+
+LiveSignalNucleus 监听 'live' signal，替代 app 层手动聚合循环：
+- 礼物事件立即触发 (suppress=0)
+- 普通事件按 snapshot_interval 攒批
+- reaction_instruction 按批次内容动态选择
+"""
+from framework.apps.live.live_signal_nucleus import LiveSignalNucleusMeta
+
+live_nucleus = LiveSignalNucleusMeta()

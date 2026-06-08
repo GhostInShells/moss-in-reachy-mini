@@ -5,6 +5,7 @@
 """
 import asyncio
 import logging
+import time
 import yaml
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from framework.apps.live.bilibili_live import (
 )
 from framework.apps.live.douyin_live import DouyinLiveEvent, DouyinLiveEventType, DouyinLiveUserHistory
 from framework.apps.live.danmu_filter import DanmuFilter, DanmuFilterConfig, DanmuFilterMode
+from ghoshell_moss.core.blueprint.mindflow import InputSignal
 
 logging.getLogger("blivedm").setLevel(logging.ERROR)
 
@@ -73,7 +75,6 @@ async def main(matrix: Matrix) -> None:
         await matrix.provide_channel(channel)
         return
 
-    # 初始化弹幕过滤器
     danmu_cfg = _load_danmu_config(config_dir)
     danmu_filter = DanmuFilter(DanmuFilterConfig(
         mode=DanmuFilterMode.ADVISOR,
@@ -92,12 +93,13 @@ async def main(matrix: Matrix) -> None:
         description="B站直播间（恋爱秀模式）：弹幕军师团过滤 + 聚合",
     )
 
+    # Realtime event callback — gift/high-priority events sent immediately as live signal
     async def on_live_event(
         event: DouyinLiveEvent,
         user_history: DouyinLiveUserHistory,
         prompt: str,
     ):
-        parts = [prompt, "", event.to_natural()]
+        parts = [event.to_natural()]
         if user_history.history:
             recent = user_history.get_history_events(max_count=config.max_user_history_size)
             if recent:
@@ -109,11 +111,13 @@ async def main(matrix: Matrix) -> None:
 
         is_priority = event.event_type in (DouyinLiveEventType.super_gift, DouyinLiveEventType.medium_gift)
 
-        matrix.session.add_input_signal(
+        signal = InputSignal().to_signal(
             "\n".join(parts),
             description=f"bilibili_loveshow:{event.event_type.value}",
             priority=99 if is_priority else None,
         )
+        signal.prompt = prompt
+        matrix.session.add_signal(signal)
 
     history_storage = matrix.workspace.runtime().sub_storage("bilibili_loveshow")
     live = BilibiliLive(
@@ -129,36 +133,54 @@ async def main(matrix: Matrix) -> None:
         logger=logger,
     )
 
-    async def _run_aggregation():
+    # Flush loop — periodically run DanmuFilter, send result as live signal. Includes idle fallback.
+    async def _flush_advisor():
+        idle_rounds = 0
+        idle_threshold = getattr(config, "idle_task_threshold", 3) or 3
+        idle_overdue = getattr(config, "idle_task_overdue", 30) or 30
+        last_idle_at = 0.0
         try:
             while True:
                 await asyncio.sleep(config.snapshot_interval)
                 events = await live.get_unprocessed_events()
                 if not events:
+                    idle_rounds += 1
+                    if idle_rounds >= idle_threshold and config.idle_task_prompt:
+                        now = time.monotonic()
+                        if last_idle_at == 0.0 or (now - last_idle_at) >= idle_overdue:
+                            signal = InputSignal().to_signal(
+                                config.idle_task_prompt,
+                                description="bilibili_loveshow:idle",
+                            )
+                            matrix.session.add_signal(signal)
+                            last_idle_at = now
+                            idle_rounds = 0
                     continue
 
+                idle_rounds = 0
                 result = danmu_filter.filter(events)
                 if not result.output:
                     continue
 
-                matrix.session.add_input_signal(
+                signal = InputSignal().to_signal(
                     result.output,
                     description="bilibili_loveshow:advisor_batch",
                 )
+                matrix.session.add_signal(signal)
         except asyncio.CancelledError:
             pass
 
-    aggregation_task: asyncio.Task | None = None
+    flush_task: asyncio.Task | None = None
 
     async def _startup():
-        nonlocal aggregation_task
+        nonlocal flush_task
         await live.start()
-        aggregation_task = asyncio.create_task(_run_aggregation())
+        flush_task = asyncio.create_task(_flush_advisor())
 
     async def _close():
-        nonlocal aggregation_task
-        if aggregation_task:
-            aggregation_task.cancel()
+        nonlocal flush_task
+        if flush_task:
+            flush_task.cancel()
         await live.stop()
 
     channel.build.startup(_startup)

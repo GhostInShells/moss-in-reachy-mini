@@ -1,4 +1,4 @@
-"""B站直播 app — 官方直播开放平台 / 直连 WebSocket → input signals → ghost."""
+"""B站直播 app — 官方直播开放平台 / 直连 WebSocket → live signals → LiveSignalNucleus → ghost."""
 import asyncio
 import logging
 from pathlib import Path
@@ -7,7 +7,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_moss.core.blueprint.mindflow import InputSignal, Priority
+from ghoshell_moss.core.blueprint.mindflow import Priority
 
 from framework.apps.live.bilibili_live import (
     BilibiliLive,
@@ -16,8 +16,8 @@ from framework.apps.live.bilibili_live import (
     LiveEventType,
     LiveUserHistory,
 )
+from framework.apps.live.live_signal_nucleus import LiveSignal
 
-# 屏蔽 blivedm 的 unknown cmd 噪音，只保留 ERROR 级别
 logging.getLogger("blivedm").setLevel(logging.ERROR)
 
 
@@ -53,8 +53,9 @@ async def main(matrix: Matrix) -> None:
         description="B站直播间：弹幕、礼物、SC、舰长、进房、关注事件推送，直播间状态快照",
     )
 
+    # Realtime event callback — per-event live signal, prompt via Signal.prompt
     async def on_live_event(event: LiveEvent, user_history: LiveUserHistory, prompt: str):
-        parts = [prompt, "", event.to_natural()]
+        parts = [event.to_natural()]
 
         if user_history.history:
             recent = user_history.get_history_events(max_count=config.max_user_history_size)
@@ -71,11 +72,13 @@ async def main(matrix: Matrix) -> None:
             LiveEventType.medium_gift,
         )
 
-        matrix.session.add_input_signal(
+        signal = LiveSignal().to_signal(
             "\n".join(parts),
             description=f"bilibili_live:{event.event_type.value}",
-            priority=99 if is_priority else None,
+            priority=Priority.CRITICAL if is_priority else None,
         )
+        signal.prompt = prompt
+        matrix.session.add_signal(signal)
 
     history_storage = matrix.workspace.runtime().sub_storage("bilibili_live")
     live = BilibiliLive(
@@ -91,7 +94,9 @@ async def main(matrix: Matrix) -> None:
         logger=logger,
     )
 
-    async def _run_aggregation():
+    # Forward loop — send each unprocessed event as individual live signal.
+    # LiveSignalNucleus handles batching and prompt injection.
+    async def _forward_events():
         idle_count = 0
         idle_threshold = getattr(config, "idle_task_threshold", 3) or 3
         try:
@@ -102,37 +107,38 @@ async def main(matrix: Matrix) -> None:
                 if not events:
                     idle_count += 1
                     if idle_count >= idle_threshold and config.idle_think_prompt:
-                        matrix.session.add_input_signal(
+                        signal = LiveSignal().to_signal(
                             config.idle_think_prompt,
                             description="bilibili_live:idle_explore",
                             priority=Priority.NOTICE,
                         )
+                        matrix.session.add_signal(signal)
                         idle_count = 0
                     continue
 
                 idle_count = 0
-                parts = []
-                if config.idle_task_prompt:
-                    parts.append(config.idle_task_prompt)
-                    parts.append("")
-                parts.append(f"B站直播间最新互动（{len(events)} 条）：")
-                for e in events:
-                    parts.append(f"  {e.to_natural()}")
-                matrix.session.add_input_signal("\n".join(parts), description="bilibili_live:aggregated")
+                for event in events:
+                    signal = LiveSignal().to_signal(
+                        event.to_natural(),
+                        description=f"bilibili_live:{event.event_type.value}",
+                    )
+                    if config.idle_task_prompt:
+                        signal.prompt = config.idle_task_prompt
+                    matrix.session.add_signal(signal)
         except asyncio.CancelledError:
             pass
 
-    aggregation_task: asyncio.Task | None = None
+    forward_task: asyncio.Task | None = None
 
     async def _startup():
-        nonlocal aggregation_task
+        nonlocal forward_task
         await live.start()
-        aggregation_task = asyncio.create_task(_run_aggregation())
+        forward_task = asyncio.create_task(_forward_events())
 
     async def _close():
-        nonlocal aggregation_task
-        if aggregation_task:
-            aggregation_task.cancel()
+        nonlocal forward_task
+        if forward_task:
+            forward_task.cancel()
         await live.stop()
 
     channel.build.startup(_startup)

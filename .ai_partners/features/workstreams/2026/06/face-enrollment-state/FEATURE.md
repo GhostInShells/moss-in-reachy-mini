@@ -2,13 +2,12 @@
 created: 2026-06-01
 depends:
 - vision-optimization
-description: 基于 MOSS 原生架构重新设计人脸录入流程，使其成为可独立复用的 App（Ghost + Mindflow + Channel 树），替换当前的
-  EnrollingState 和 Vision.enroll()。
+description: 基于 MOSS 原生架构重新设计人脸录入流程，最终实现为 FaceEnrollmentState（ChannelState），由 Ghost 驱动 + observe 步进循环，替换旧的 EnrollingState 和 Vision.enroll()。
 milestone: null
 priority: P1
 status: completed
 status_note: Ghost 驱动方案：FaceEnrollmentState 暴露原子命令（capture_frame/train/verify/cancel_enrollment），全部返回 observe 驱动 Ghost 逐步执行，AI 自主决定采集策略。
-title: Face Enrollment App
+title: Face Enrollment State
 updated: '2026-06-04'
 ---
 
