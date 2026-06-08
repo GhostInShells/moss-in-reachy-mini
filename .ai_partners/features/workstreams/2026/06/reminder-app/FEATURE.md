@@ -3,7 +3,7 @@ title: Reminder App
 status: draft
 priority: P2
 created: 2026-06-08
-updated: 2026-06-08
+updated: '2026-06-08'
 depends: []
 milestone:
 description: >-
@@ -102,6 +102,17 @@ description: >-
 | `update` | 修改已有提醒（改时间、改内容） |
 | `snooze` | 延迟 N 分钟 |
 | `pause/resume` | 暂停/恢复某个重复提醒 |
+
+### P2：微信公众号同步推送
+
+提醒到期时，除了通过 ReminderSignal 投递给 Ghost 做语音/桌面提醒外，同时推送一条消息到用户微信。
+
+思路：
+- 新增一个 App（如 `push/wechat`）负责与微信公众号接口通信
+- Reminder App 到期时额外 `output` 一条消息到 Session，微信 App 监听并推送
+- 或者 Reminder App 直接 Call 微信 App 的 Channel 命令
+- 模板消息格式：标题 + 内容 + 触发时间，简洁明了
+- 适用场景：不在电脑前时，手机微信也能收到吃药/会议等重要提醒
 
 ---
 
@@ -239,6 +250,7 @@ daily / weekday / interval:Nm。原因：
 | `update` 修改提醒 | ❌ | cancel + add 可替代 |
 | `snooze` 稍后提醒 | ❌ | P2 |
 | 番茄钟 | ❌ | P2 |
+| 微信公众号同步推送 | ❌ | P2 — 打通公众号，提醒到期时同步推送微信消息 |
 | 自定义 ReminderNucleus | ❌ | 复用默认 |
 | Cron 表达式 | ❌ | Ghost 组合替代 |
 
@@ -250,3 +262,4 @@ daily / weekday / interval:Nm。原因：
 - **Live App**：弹幕/礼物事件也可以触发 Ghost 调用 `add`（如"感谢礼物，5 分钟后提醒我读 SC"）
 - **Mindflow**：ReminderSignal 进入感知循环，按 priority 抢占 Attention
 - **TTS**：Ghost 响应提醒时调用语音播报
+- **微信公众号 (P2)**：提醒到期时同步推送微信模板消息，覆盖不在电脑前的场景
