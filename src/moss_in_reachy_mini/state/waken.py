@@ -202,7 +202,7 @@ class WakenState(BaseReachyState):
             signal = Signal.new(
                 "input",
                 Message.new().with_content(Text(text=description)),
-                priority=Priority.INFO,
+                priority=Priority.NOTICE,
                 description=f"waken vision event: {evt.type}",
             )
             CommandUtil.send_signal(signal)
