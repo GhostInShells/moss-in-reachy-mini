@@ -16,6 +16,7 @@ from collections.abc import AsyncIterable
 
 import dotenv
 import numpy as np
+from ghoshell_moss.core.blueprint import Priority
 
 dotenv.load_dotenv()
 from scipy import signal
@@ -230,6 +231,7 @@ async def main(matrix: Matrix) -> None:
                     sig = audio_signal.to_signal(
                         Message.new().with_content(result.text),
                         description=f"Speech: {result.text}",
+                        priority=Priority.WARNING,
                     )
                     matrix.session.add_signal(sig)
                     logger.info("Emitted AudioSignal")
