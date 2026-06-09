@@ -40,8 +40,3 @@ idle_task_prompt: |
 
 idle_think_prompt: ""
 
-danmu_filter:
-  max_items: 5
-  dedup_threshold: 0.7
-  min_text_length: 3
-  filter_noise: true
