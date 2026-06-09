@@ -183,7 +183,7 @@ async def run_live_app(
 
     # Step 6: Set up event loop (forward or DanmuFilter flush)
     danmu_cfg = app_config.danmu_filter_config
-    if danmu_cfg:
+    if danmu_cfg is not None:
         danmu_filter = DanmuFilter(DanmuFilterConfig(
             mode=DanmuFilterMode.ADVISOR,
             max_items=danmu_cfg.get("max_items", 5),

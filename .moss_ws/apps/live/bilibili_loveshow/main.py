@@ -4,7 +4,6 @@
 输出「军师团意见」格式。
 """
 import logging
-import yaml
 from pathlib import Path
 
 from ghoshell_moss.core.blueprint.matrix import Matrix
@@ -21,14 +20,6 @@ class BilibiliLoveshowConfig(BilibiliLiveConfig):
     @classmethod
     def conf_name(cls) -> str:
         return "bilibili_loveshow"
-
-
-def _load_danmu_config(config_dir: Path) -> dict:
-    config_path = config_dir / "bilibili_loveshow.yml"
-    if config_path.exists():
-        raw = yaml.safe_load(config_path.read_text())
-        return raw.get("danmu_filter", {}) if isinstance(raw, dict) else {}
-    return {}
 
 
 def _validate(config: BilibiliLoveshowConfig) -> tuple[bool, str]:
@@ -55,7 +46,6 @@ def _extra_kwargs(config: BilibiliLoveshowConfig) -> dict:
 async def main(matrix: Matrix) -> None:
     logging.getLogger("blivedm").setLevel(logging.ERROR)
     config_dir = Path(__file__).parent / "config"
-    danmu_cfg = _load_danmu_config(config_dir)
 
     await run_live_app(
         matrix,
@@ -67,7 +57,7 @@ async def main(matrix: Matrix) -> None:
             config_class=BilibiliLoveshowConfig,
             config_dir=config_dir,
             gift_event_types=(DouyinLiveEventType.super_gift, DouyinLiveEventType.medium_gift),
-            danmu_filter_config=danmu_cfg,
+            danmu_filter_config={},
             idle_description="bilibili_loveshow:idle",
             idle_task_threshold=3,
             idle_task_overdue=30,

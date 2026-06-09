@@ -43,9 +43,3 @@ idle_task_prompt: |
 
 idle_think_prompt: ""
 
-# 弹幕过滤配置（DanmuFilter）
-danmu_filter:
-  max_items: 5               # 最多取 top 5 条建议
-  dedup_threshold: 0.7       # 相似度 >= 0.7 视为重复
-  min_text_length: 3         # 短于此长度的弹幕过滤
-  filter_noise: true         # 过滤短反应词和纯表情

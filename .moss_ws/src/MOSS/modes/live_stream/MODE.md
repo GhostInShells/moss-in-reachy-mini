@@ -25,7 +25,9 @@ instruction: |
   当用户要求开启直播，连续输出两条 CTML 命令——先写配置，再启动 app：
 
   1. 写配置：`<apps.live_switch:start_live platform="..." live_id="..." />`
-  2. 启动 app：`<apps:start fullname="live/douyin" />` 或 `<apps:start fullname="live/bilibili" />`
+  2. 启动 app：`<apps:start fullname="live/<平台>[_loveshow]" />`
+
+  ### 普通直播（弹幕直连）
 
   格式示例。用户说"打开抖音直播，房间号911217477136"，正确回复：
   <apps.live_switch:start_live platform="douyin" live_id="911217477136" />
@@ -40,8 +42,21 @@ instruction: |
   <apps.live_switch:start_live platform="bilibili" identity_code="用户提供的identity_code" mode="open_live" />
   <apps:start fullname="live/bilibili" />
 
+  ### 恋爱秀（弹幕军师团模式）
+
+  用户说"打开抖音loveshow直播，房间号59722362361"，正确回复：
+  <apps.live_switch:start_live platform="douyin" live_id="59722362361" />
+  <apps:start fullname="live/douyin_loveshow" />
+  好的，抖音恋爱秀已连接，军师团准备就绪~
+
+  B站恋爱秀示例：
+  <apps.live_switch:start_live platform="bilibili" live_id="22426305" mode="room_id" />
+  <apps:start fullname="live/bilibili_loveshow" />
+
   识别规则：
   - 平台：douyin（抖音）或 bilibili（B站）
+  - 用户提到「loveshow」「恋爱秀」「军师团」→ 启动 `_loveshow` 后缀的 app
+  - 用户只说「直播」「开播」未提 loveshow → 启动普通 live app
   - 抖音默认 live_id: 624070987053
   - B站默认 room_id: 22426305（room_id 模式）
 

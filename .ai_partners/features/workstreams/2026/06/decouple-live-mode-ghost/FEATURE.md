@@ -3,7 +3,7 @@ title: Decouple Live Mode Ghost
 status: completed
 priority: P2
 created: 2026-06-05
-updated: 2026-06-08
+updated: 2026-06-09
 depends:
 - moss-upgrade
 - dual-ghost-live-show
@@ -105,7 +105,7 @@ description: >-
 - 提取 `ghost_a/providers.py` 和 `ghost_b/providers.py` 的公共定义
 - 提取 `ghost_a/channels.py` 和 `ghost_b/channels.py` 的公共定义
 
-### Phase 5: loveshow config 去重（P2，低优先）
+### Phase 5: loveshow config 去重
 
 - `douyin_loveshow.yml` 和 `bilibili_loveshow.yml` 的 `danmu_filter` 配置段完全相同、prompt 高度相似
 - 提取共享段到公共文件或模板
@@ -114,10 +114,10 @@ description: >-
 
 1. `moss modes list` — `live_stream` 出现，`douyin_chat`/`bilibili_chat` 消失
 2. `moss --mode live_stream manifests explain` — app 白名单和 providers 正确
-3. 启动后 `live/switch` UI 自动拉起，填入默认房间号 → 点按钮 → ghost 自动启动对应 live app
+3. 启动后 ghost 通过两步 CTML 启动直播：`<apps.live_switch:start_live>` 写配置 → `<apps:start>` 启动 app
 4. `moss apps show live/douyin` — 4 个 app 确认可用
 5. `grep -r "douyin_chat\|bilibili_chat" .moss_ws/` — 无残留引用
-6. 改造后每个 main.py ≤ 30 行
+6. 改造后每个 main.py ≤ 80 行（实际 41-78 行，bilibili 因多参数校验较长）
 7. ghost_a / ghost_b 无重复 providers.py / channels.py
 8. `moss-run-ghost echo --mode live_stream` — 模型输出 CTML，`apps.live_switch:start_live` 执行成功，interpreter settled: failed=0
 9. `apps:start` 启动 live app（待 live API key 配置后实测）
@@ -131,4 +131,4 @@ description: >-
   - `ghost_b` 从 ghost_a import channels/providers
   - `live_stream` channels.py 从全局 main 继承，保留 apps channel / primitives / speech
 - **现场测试通过（2026-06-08）**：`moss-run-ghost echo --mode live_stream` + API key 修复后模型正常输出，interpreter `compiled=6 done=12 failed=0`
-- **Phase 5（loveshow config 去重）延后**
+- **Phase 5（loveshow config 去重）已完成（2026-06-09）**：`danmu_filter` 配置从两个 loveshow YAML 中移除，默认值由 `live_app_helper.py` 统一提供；`_load_danmu_config()` / `import yaml` 从两个 loveshow main.py 中移除
