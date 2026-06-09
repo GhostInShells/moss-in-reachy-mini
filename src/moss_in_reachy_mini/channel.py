@@ -1,0 +1,160 @@
+"""Reachy Mini channel — provided by the host cell rather than a separate app.
+
+Uses ``PrimeChannel.on_bootstrap`` to delay all IoC-dependent initialisation
+until the channel is materialised at runtime.  This lets ``modes/*/channels.py``
+import the module-level ``reachy_mini_chan`` object without needing a
+container reference at import time.
+"""
+
+import io
+import json
+from pathlib import Path
+
+from ghoshell_common.contracts import LoggerItf
+from ghoshell_container import IoCContainer
+from ghoshell_moss import PyChannel
+from ghoshell_moss.contracts.workspace import Workspace
+from PIL import Image
+from reachy_mini import ReachyMini
+
+from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
+from moss_in_reachy_mini.audio.mixer import AudioMixer
+from moss_in_reachy_mini.components.antennas import Antennas
+from moss_in_reachy_mini.components.body import Body
+from moss_in_reachy_mini.components.head import Head
+from moss_in_reachy_mini.components.head_tracker import HeadTracker
+from moss_in_reachy_mini.components.music import Music
+from moss_in_reachy_mini.components.sound import Sound
+from moss_in_reachy_mini.components.vision import Vision
+from moss_in_reachy_mini.face_enrollment import FaceEnrollmentService
+from moss_in_reachy_mini.moss import MossInReachyMini
+from moss_in_reachy_mini.state.asleep import AsleepState
+from moss_in_reachy_mini.state.boring import BoringState
+from moss_in_reachy_mini.state.face_enrollment import FaceEnrollmentState
+from moss_in_reachy_mini.state.waken import WakenState
+from moss_in_reachy_mini.video.recorder_channel import VideoRecorder
+
+
+def _load_emotions(ws: Workspace) -> dict:
+    storage = ws.configs().sub_storage("reachy_mini_emotions")
+    emotions = {}
+    root = Path(storage.abspath())
+    if root.is_dir():
+        for path in root.iterdir():
+            name = path.name
+            if name.endswith(".json"):
+                emotion = name.rstrip(".json")
+                params = json.loads(storage.get(name))
+                emotions[emotion] = params
+    return emotions
+
+
+def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
+    """Initialise all ReachyMini components and wire them into *channel*."""
+    ws = container.force_fetch(Workspace)
+    log = container.force_fetch(LoggerItf)
+    mini = container.force_fetch(ReachyMini)
+
+    # -- vision pipeline (optional) --
+    face_perceiver = None
+    head_tracker = None
+    face_recognizer = None
+    try:
+        from framework.vision.perceiver import Perceiver
+        from framework.vision.recognizer import FaceRecognizer
+        from framework.vision.frame_source import FrameSource
+
+        face_recognizer = FaceRecognizer(
+            known_faces_storage=ws.configs().sub_storage("face_recognizer"),
+        )
+        frame_source = container.force_fetch(FrameSource)
+        face_perceiver = Perceiver(source=frame_source, recognizer=face_recognizer, logger=log)
+        face_perceiver.start()
+        head_tracker = HeadTracker(mini, face_perceiver, logger=log)
+    except Exception as e:
+        log.warning("ReachyMini vision pipeline unavailable: %s", e)
+
+    # -- emotions --
+    emotions = _load_emotions(ws)
+
+    # -- components --
+    body = Body(mini, emotions)
+    head = Head(mini, head_tracker, face_perceiver, logger=log)
+    antennas = Antennas(mini)
+
+    # -- audio pipeline --
+    mixer = container.force_fetch(AudioMixer)
+    player = ReachyMiniAudioFilePlayer(mini, mixer=mixer, logger=log)
+
+    # -- sound --
+    sound_storage = ws.assets().sub_storage("audio")
+    sound = Sound(mini, player, mixer, sound_storage)
+
+    # -- music --
+    music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
+    music = Music(sound, mini, music_cache_dir, body=body, head=head, antennas=antennas, logger=log)
+
+    # -- states --
+    waken = WakenState(mini, head_tracker, face_perceiver, body, head, antennas, music=music, logger=log)
+    boring = BoringState(mini, face_perceiver, logger=log)
+    asleep = AsleepState(mini, face_perceiver, logger=log)
+
+    # -- face enrollment --
+    face_enrollment_state = None
+    if face_perceiver is not None and face_recognizer is not None:
+        face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
+        face_enrollment_service = FaceEnrollmentService(
+            perceiver=face_perceiver,
+            face_recognizer=face_recognizer,
+            storage=face_storage,
+            logger=log,
+        )
+        container.bind(FaceEnrollmentService, face_enrollment_service)
+        face_enrollment_state = FaceEnrollmentState(face_enrollment_service, logger=log)
+
+    # -- vision --
+    vision = None
+    try:
+        appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
+        vision_storage = ws.runtime().sub_storage("vision")
+        vision = Vision(face_perceiver, vision_storage, appearance_img, logger=log)
+    except Exception as e:
+        log.warning("ReachyMini vision component unavailable: %s", e)
+
+    # -- video recorder (optional) --
+    video_recorder = None
+    try:
+        from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorker
+
+        recorder_worker = container.force_fetch(VideoRecorderWorker)
+        video_recorder = VideoRecorder(recorder_worker)
+    except Exception as e:
+        log.warning("ReachyMini video recorder unavailable: %s", e)
+
+    # -- assemble --
+    moss = MossInReachyMini(
+        mini,
+        head,
+        waken,
+        boring,
+        asleep,
+        face_enrollment=face_enrollment_state,
+        sound=sound,
+        vision=vision,
+        music=music,
+        video_recorder=video_recorder,
+        face_perceiver=face_perceiver,
+        logger=log,
+    )
+    moss.as_channel(channel)
+    log.info("ReachyMini channel bootstrapped in host cell")
+
+
+# Module-level channel object — safe to import from mode channels.py
+# because all IoC-dependent work is deferred to the on_bootstrap callback.
+reachy_mini_chan = PyChannel(
+    name="reachy_mini",
+    description="reachy mini root channel",
+    blocking=True,
+)
+reachy_mini_chan.on_bootstrap(_bootstrap_reachy_mini)

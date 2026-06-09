@@ -6,15 +6,20 @@ from ghoshell_moss.contracts.speech import AudioFormat
 from ghoshell_moss.core.speech.base_player import BaseAudioStreamPlayer
 from reachy_mini import ReachyMini
 
+from moss_in_reachy_mini.audio.mixer import AudioMixer
+
+
 class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
     def __init__(
         self,
         mini: ReachyMini,
+        mixer: AudioMixer,
         *,
         logger: LoggerItf | None = None,
         safety_delay: float = 0.5,
     ):
         self.mini = mini
+        self.mixer = mixer
         super().__init__(
             sample_rate=self.mini.media.get_output_audio_samplerate(),
             channels=self.mini.media.get_output_channels(),
@@ -62,7 +67,12 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
         return
 
     def _audio_stream_write(self, data: np.ndarray):
-        self.mini.media.push_audio_sample(data)
+        self.mixer.push(
+            "tts",
+            data,
+            rate=self.sample_rate,
+            channels=int(data.shape[1]) if data.ndim == 2 else 1,
+        )
 
 
 from ghoshell_container import IoCContainer, Provider
@@ -77,4 +87,5 @@ class ReachyMiniStreamPlayerProvider(Provider[StreamAudioPlayer]):
     def factory(self, con: IoCContainer) -> StreamAudioPlayer:
         logger = con.force_fetch(LoggerItf)
         mini = con.force_fetch(ReachyMini)
-        return ReachyMiniStreamPlayer(mini, logger=logger)
+        mixer = con.force_fetch(AudioMixer)
+        return ReachyMiniStreamPlayer(mini, mixer, logger=logger)

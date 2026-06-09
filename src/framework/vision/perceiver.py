@@ -158,7 +158,7 @@ class Perceiver:
 
         # -- detectors --
         self._presence_detector = PresenceDetector(disappear_threshold=3.0)
-        self._wave_detector = WaveDetector()
+        self._wave_detector = WaveDetector(logger=self.logger)
         self._face_tracker = FaceTracker()
 
         # -- event queue (thread-safe) --
@@ -262,7 +262,6 @@ class Perceiver:
 
     def _loop(self) -> None:
         self.logger.info("Perceiver loop started, fps=%.1f", self._fps)
-        print("[Perceiver] loop started, fps=%.1f" % self._fps)
         interval = 1.0 / self._fps
         frame_count = 0
         while not self._stop_event.is_set():
@@ -273,7 +272,6 @@ class Perceiver:
                 if frame_count == 1:
                     shape_str = str(frame.shape) if frame is not None else "None"
                     self.logger.info("Perceiver first frame: %s", shape_str)
-                    print("[Perceiver] first frame: %s" % shape_str)
                 if frame is None:
                     time.sleep(0.01)
                     continue
@@ -339,26 +337,22 @@ class Perceiver:
                 if frame_count % 50 == 0:
                     self.logger.info("Perceiver frame #%d, faces=%d, known=%d, unknown=%d, version=%d",
                                      frame_count, len(all_ids), len(known_names), unknown_count, self._version)
-                    print("[Perceiver] frame #%d, faces=%d, known=%d, unknown=%d" % (
-                        frame_count, len(all_ids), len(known_names), unknown_count))
                 if self._motion:
                     self._presence_detector.update_silent(all_ids, known_names)
                 else:
                     for evt in self._presence_detector.update(all_ids, known_names):
                         self.logger.info("Perceiver event: %s name=%s is_known=%s", evt.type, evt.name, evt.is_known)
-                        print("[Perceiver] event: %s name=%s is_known=%s" % (evt.type, evt.name, evt.is_known))
                         self.push_event(evt)
 
                 # -- wave detection (every frame for FFT sample density) --
                 if self._wave_detector.is_ready:
                     try:
-                        print("[Perceiver] calling wave_detector.detect(), version=%d" % self._version)
+                        self.logger.debug("Perceiver calling wave_detector.detect(), version=%d", self._version)
                         if self._wave_detector.detect(frame):
                             self.logger.info("Perceiver event: user_waving")
-                            print("[Perceiver] event: user_waving")
                             self.push_event(PresenceEvent("user_waving", "", time.monotonic()))
                     except Exception:
-                        print("[Perceiver] wave_detector.detect() crashed!")
+                        self.logger.warning("wave_detector.detect() crashed!")
                         self.logger.exception("WaveDetector crash in loop")
 
             except Exception:

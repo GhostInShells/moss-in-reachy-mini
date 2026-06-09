@@ -198,7 +198,6 @@ class WakenState(BaseReachyState):
         signal_name, desc_fn = entry
         description = desc_fn(evt)
         self.logger.info("WakenState sending signal: %s — %s", signal_name, description)
-        print("[WakenState] sending signal: %s — %s" % (signal_name, description))
         try:
             signal = Signal.new(
                 "input",

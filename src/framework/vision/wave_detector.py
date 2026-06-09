@@ -9,8 +9,6 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
-logger = logging.getLogger(__name__)
-
 _MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
     "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
@@ -18,7 +16,7 @@ _MODEL_URL = (
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "moss_in_reachy_mini"
 
 
-def _download_model(cache_dir: Path) -> Path:
+def _download_model(cache_dir: Path, _logger: logging.Logger) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / "hand_landmarker.task"
     if dest.exists():
@@ -26,9 +24,9 @@ def _download_model(cache_dir: Path) -> Path:
             with zipfile.ZipFile(dest, "r"):
                 return dest
         except zipfile.BadZipFile:
-            logger.warning("Existing model file is corrupted, re-downloading")
+            _logger.warning("Existing model file is corrupted, re-downloading")
             dest.unlink()
-    logger.info("Downloading hand_landmarker model to %s ...", dest)
+    _logger.info("Downloading hand_landmarker model to %s ...", dest)
     urllib.request.urlretrieve(_MODEL_URL, dest)
     try:
         with zipfile.ZipFile(dest, "r"):
@@ -36,7 +34,7 @@ def _download_model(cache_dir: Path) -> Path:
     except zipfile.BadZipFile:
         dest.unlink()
         raise RuntimeError(f"Downloaded model file is not a valid zip. Please check network and retry.")
-    logger.info("Model downloaded to %s (%d bytes)", dest, dest.stat().st_size)
+    _logger.info("Model downloaded to %s (%d bytes)", dest, dest.stat().st_size)
     return dest
 
 
@@ -95,7 +93,11 @@ class WaveDetector:
         hand_lost_timeout: float = 0.5,
         max_match_distance: float = 0.20,
         salience_ratio: float = 2.0,
+        # -- logging --
+        logger: logging.Logger | None = None,
     ):
+        self._logger = logger or logging.getLogger(__name__)
+
         # legacy
         self._cooldown_s = cooldown_s
         # ROI
@@ -143,12 +145,11 @@ class WaveDetector:
             return
         from mediapipe.tasks.python.vision import HandLandmarker
 
-        print("[WaveDetector] downloading model...")
-        model_path = _download_model(self._model_cache_dir)
-        print("[WaveDetector] model ready: %s" % model_path)
+        self._logger.info("WaveDetector downloading model...")
+        model_path = _download_model(self._model_cache_dir, self._logger)
+        self._logger.info("WaveDetector model ready: %s", model_path)
         self._hand_landmarker = HandLandmarker.create_from_model_path(str(model_path))
-        print("[WaveDetector] HandLandmarker loaded OK")
-        logger.info("HandLandmarker loaded")
+        self._logger.info("WaveDetector HandLandmarker loaded OK")
 
     @property
     def is_ready(self) -> bool:
@@ -188,8 +189,8 @@ class WaveDetector:
 
         num_hands = len(result.hand_landmarks) if result.hand_landmarks else 0
         if self._detect_count % 30 == 0:
-            print("[WaveDetector] detect #%d, hands=%d, tracked=%d" % (
-                self._detect_count, num_hands, len(self._hands)))
+            self._logger.debug("WaveDetector detect #%d, hands=%d, tracked=%d",
+                               self._detect_count, num_hands, len(self._hands))
 
         if num_hands == 0:
             # Mark all hands as lost
@@ -227,18 +228,17 @@ class WaveDetector:
         for st in self._hands:
             if len(st.samples) >= 8:
                 if self._is_waving(st.samples):
-                    if self._detect_count % 20 == 0 or True:
-                        print("[WaveDetector] WAVING by %s hand! disp=%.4f drift=%.4f dir=%d"
-                              % (st.handedness, self._last_displacement,
-                                 self._last_drift, self._last_direction_changes))
+                    self._logger.debug("WaveDetector WAVING by %s hand! disp=%.4f drift=%.4f dir=%d",
+                                       st.handedness, self._last_displacement,
+                                       self._last_drift, self._last_direction_changes)
                     self._cooldown_until = now + self._cooldown_s
                     self._hands.clear()
                     return True
 
         if self._detect_count % 20 == 0:
             total_samples = sum(len(st.samples) for st in self._hands)
-            print("[WaveDetector] hands=%d tracked=%d total_samples=%d" % (
-                num_hands, len(self._hands), total_samples))
+            self._logger.debug("WaveDetector hands=%d tracked=%d total_samples=%d",
+                               num_hands, len(self._hands), total_samples)
 
         return False
 

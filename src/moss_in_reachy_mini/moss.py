@@ -30,14 +30,14 @@ class MossInReachyMini:
         waken: WakenState,
         boring: BoringState,
         asleep: AsleepState,
-        face_enrollment: FaceEnrollmentState,
-        sound: Sound,
-        vision: Vision,
-        music: Music,
+        face_enrollment: FaceEnrollmentState | None = None,
+        sound: Sound | None = None,
+        vision: Vision | None = None,
+        music: Music | None = None,
         video_recorder: VideoRecorder | None = None,
         rgb=None,
         logger: LoggerItf = None,
-
+        face_perceiver=None,
     ):
         self._mini = mini
         self._head = head
@@ -53,6 +53,7 @@ class MossInReachyMini:
         self._music = music
         self._video_recorder = video_recorder
         self._rgb = rgb
+        self._face_perceiver = face_perceiver
 
     # -- context messages -----------------------------------------------------
 
@@ -74,49 +75,53 @@ class MossInReachyMini:
 
     # -- channel assembly -----------------------------------------------------
 
-    def as_channel(self) -> PyChannel:
+    def as_channel(self, channel: PyChannel | None = None) -> PyChannel:
         self.logger.info("MossInReachyMini.as_channel()")
 
-        channel = PyChannel(
-            name="reachy_mini",
-            description="reachy mini root channel",
-            blocking=True,
-        )
+        if channel is None:
+            channel = PyChannel(
+                name="reachy_mini",
+                description="reachy mini root channel",
+                blocking=True,
+            )
 
         channel.build.context_messages(self.context_messages)
         channel.build.startup(self.bootstrap)
         channel.build.close(self.aclose)
 
-        @channel.build.command()
-        async def start_face_enrollment(name: str) -> str:
-            """开始人脸录入。调用后自动切换到人脸录入状态，由AI自主决定采集策略（角度数、角度名、何时训练验证）。
-            仅在用户明确说出「录入人脸」「注册人脸」「认识我」时调用一次。
-            :param name: 用户姓名
-            """
-            if self._face_enrollment.current_name:
-                return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"
-            self._face_enrollment.set_name(name)
-            runtime = ChannelCtx.runtime()
-            if isinstance(runtime, StatefulChannelRuntime):
-                await runtime.switch_state("face_enrollment")
-            elif runtime is not None:
-                await runtime.execute_command("switch_state", kwargs={"name": "face_enrollment"})
-            return CommandUtil.observe(
-                f"人脸录入状态已激活，用户姓名为 {name}。"
-                f"你只能使用 capture_frame / train / verify / cancel_enrollment。"
-                f"禁止调用 vision:look。一次只发一个命令。"
-                f"第一步：告诉用户「请正面看着我」，调用 capture_frame(pose=\"front\")。"
-            )
+        if self._face_enrollment is not None:
+            @channel.build.command()
+            async def start_face_enrollment(name: str) -> str:
+                """开始人脸录入。调用后自动切换到人脸录入状态，由AI自主决定采集策略（角度数、角度名、何时训练验证）。
+                仅在用户明确说出「录入人脸」「注册人脸」「认识我」时调用一次。
+                :param name: 用户姓名
+                """
+                if self._face_enrollment.current_name:
+                    return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"
+                self._face_enrollment.set_name(name)
+                runtime = ChannelCtx.runtime()
+                if isinstance(runtime, StatefulChannelRuntime):
+                    await runtime.switch_state("face_enrollment")
+                elif runtime is not None:
+                    await runtime.execute_command("switch_state", kwargs={"name": "face_enrollment"})
+                return CommandUtil.observe(
+                    f"人脸录入状态已激活，用户姓名为 {name}。"
+                    f"你只能使用 capture_frame / train / verify / cancel_enrollment。"
+                    f"禁止调用 vision:look。一次只发一个命令。"
+                    f"第一步：告诉用户「请正面看着我」，调用 capture_frame(pose=\"front\") 。"
+                )
 
         channel.with_state(self._waken)
         channel.with_state(self._boring)
         channel.with_state(self._asleep)
-        channel.with_state(self._face_enrollment)
+        if self._face_enrollment is not None:
+            channel.with_state(self._face_enrollment)
 
-        channels = [
-            self._vision.as_channel(),
-            self._sound.as_channel(),
-        ]
+        channels = []
+        if self._vision is not None:
+            channels.append(self._vision.as_channel())
+        if self._sound is not None:
+            channels.append(self._sound.as_channel())
         if self._video_recorder is not None:
             channels.append(self._video_recorder.as_channel())
         if self._rgb is not None:
@@ -133,6 +138,11 @@ class MossInReachyMini:
             await runtime.switch_state("waken")
 
     async def aclose(self):
+        if self._face_perceiver is not None:
+            try:
+                self._face_perceiver.stop()
+            except Exception:
+                pass
         self._mini.__exit__(None, None, None)
 
 
