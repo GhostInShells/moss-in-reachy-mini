@@ -1299,20 +1299,17 @@ dependencies = [
     { name = "numpy" },
     { name = "orjson" },
     { name = "pillow" },
+    { name = "prompt-toolkit" },
     { name = "python-dateutil" },
     { name = "python-frontmatter" },
     { name = "python-ulid" },
+    { name = "typer" },
 ]
 wheels = [
-    { filename = "ghoshell_moss-0.1.0b0-py3-none-any.whl", hash = "sha256:fc414d58ee1e015c9cc502f7822075112c46592dc963b3d7c2a6f380ff35ad71" },
+    { filename = "ghoshell_moss-0.1.0b0-py3-none-any.whl", hash = "sha256:5687b14bfb89e99f957f1b1071d2fd69c512dbf405e2e61d6db05658313ccfb8" },
 ]
 
 [package.optional-dependencies]
-audio = [
-    { name = "pulsectl" },
-    { name = "pyaudio" },
-    { name = "scipy" },
-]
 ghost = [
     { name = "anthropic" },
     { name = "pydantic-ai", version = "1.104.0", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 's390x'" },
@@ -1323,8 +1320,8 @@ host = [
     { name = "eclipse-zenoh" },
     { name = "fastmcp" },
     { name = "miniaudio" },
-    { name = "prompt-toolkit" },
-    { name = "typer" },
+    { name = "pulsectl" },
+    { name = "regex" },
     { name = "uv" },
     { name = "uvloop" },
     { name = "websockets" },
@@ -1352,23 +1349,22 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "orjson", specifier = ">=3.11.8" },
     { name = "pillow", specifier = ">=12.1.0" },
-    { name = "prompt-toolkit", marker = "extra == 'host'", specifier = ">=3.0.52" },
+    { name = "prompt-toolkit", specifier = ">=3.0.52" },
     { name = "psutil", marker = "extra == 'zmq'", specifier = ">=7.2.1" },
-    { name = "pulsectl", marker = "extra == 'audio'", specifier = ">=24.12.0" },
-    { name = "pyaudio", marker = "extra == 'audio'", specifier = ">=0.2.14" },
+    { name = "pulsectl", marker = "extra == 'host'", specifier = ">=24.12.0" },
     { name = "pydantic-ai", marker = "extra == 'ghost'", specifier = ">=1.90.0" },
     { name = "python-dateutil", specifier = ">=2.9.0.post0" },
     { name = "python-frontmatter", specifier = ">=1.1.0" },
     { name = "python-ulid", specifier = ">=3.1.0" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=7.0.1" },
-    { name = "scipy", marker = "extra == 'audio'", specifier = ">=1.15.3" },
-    { name = "typer", marker = "extra == 'host'", specifier = ">=0.24.1" },
+    { name = "regex", marker = "extra == 'host'", specifier = ">=2024.0.0" },
+    { name = "typer", specifier = ">=0.24.1" },
     { name = "uv", marker = "extra == 'host'", specifier = ">=0.11.8" },
     { name = "uvloop", marker = "extra == 'host'", specifier = ">=0.22.1" },
     { name = "websockets", marker = "extra == 'host'", specifier = ">=15.0.1" },
     { name = "zmq", marker = "extra == 'zmq'", specifier = ">=0.0.0" },
 ]
-provides-extras = ["zmq", "redis", "audio", "ghost", "host"]
+provides-extras = ["zmq", "redis", "ghost", "host"]
 
 [[package]]
 name = "gitdb"
@@ -2763,7 +2759,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "av" },
-    { name = "ghoshell-moss", extra = ["audio", "ghost", "host", "zmq"] },
+    { name = "ghoshell-moss", extra = ["ghost", "host", "zmq"] },
     { name = "insightface" },
     { name = "librosa" },
     { name = "mediapipe" },
@@ -2806,7 +2802,7 @@ requires-dist = [
     { name = "betterproto", marker = "extra == 'douyin-live'", specifier = "==2.0.0b6" },
     { name = "blivedm", marker = "extra == 'bilibili-live'", git = "https://github.com/xfgryujk/blivedm?branch=master" },
     { name = "ghoshell-moss", path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" },
-    { name = "ghoshell-moss", extras = ["audio", "zmq", "host", "ghost"], path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" },
+    { name = "ghoshell-moss", extras = ["zmq", "host", "ghost"], path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" },
     { name = "insightface", specifier = "==0.7.3" },
     { name = "librosa", specifier = ">=0.10.2" },
     { name = "mediapipe", specifier = ">=0.10.0" },
@@ -3736,18 +3732,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/e9/e6/78ebbb10a8c8e4b61a59249394a4a594c1a7af95593dc933a349c8d00964/pyasn1_modules-0.4.2.tar.gz", hash = "sha256:677091de870a80aae844b1ca6134f54652fa2c8c5a52aa396440ac3106e941e6", size = 307892, upload-time = "2025-03-28T02:41:22.17Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/47/8d/d529b5d697919ba8c11ad626e835d4039be708a35b0d22de83a269a6682c/pyasn1_modules-0.4.2-py3-none-any.whl", hash = "sha256:29253a9207ce32b64c3ac6600edc75368f98473906e8fd1043bd6b5b1de2c14a", size = 181259, upload-time = "2025-03-28T02:41:19.028Z" },
-]
-
-[[package]]
-name = "pyaudio"
-version = "0.2.14"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/26/1d/8878c7752febb0f6716a7e1a52cb92ac98871c5aa522cba181878091607c/PyAudio-0.2.14.tar.gz", hash = "sha256:78dfff3879b4994d1f4fc6485646a57755c6ee3c19647a491f790a0895bd2f87", size = 47066, upload-time = "2023-11-07T07:11:48.806Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/45/8d2b76e8f6db783f9326c1305f3f816d4a12c8eda5edc6a2e1d03c097c3b/PyAudio-0.2.14-cp312-cp312-win32.whl", hash = "sha256:5fce4bcdd2e0e8c063d835dbe2860dac46437506af509353c7f8114d4bacbd5b", size = 144750, upload-time = "2023-11-07T07:11:40.142Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/6a/d25812e5f79f06285767ec607b39149d02aa3b31d50c2269768f48768930/PyAudio-0.2.14-cp312-cp312-win_amd64.whl", hash = "sha256:12f2f1ba04e06ff95d80700a78967897a489c05e093e3bffa05a84ed9c0a7fa3", size = 164126, upload-time = "2023-11-07T07:11:41.539Z" },
-    { url = "https://files.pythonhosted.org/packages/3a/77/66cd37111a87c1589b63524f3d3c848011d21ca97828422c7fde7665ff0d/PyAudio-0.2.14-cp313-cp313-win32.whl", hash = "sha256:95328285b4dab57ea8c52a4a996cb52be6d629353315be5bfda403d15932a497", size = 150982, upload-time = "2024-11-20T19:12:12.404Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/8b/7f9a061c1cc2b230f9ac02a6003fcd14c85ce1828013aecbaf45aa988d20/PyAudio-0.2.14-cp313-cp313-win_amd64.whl", hash = "sha256:692d8c1446f52ed2662120bcd9ddcb5aa2b71f38bda31e58b19fb4672fffba69", size = 173655, upload-time = "2024-11-20T19:12:13.616Z" },
 ]
 
 [[package]]

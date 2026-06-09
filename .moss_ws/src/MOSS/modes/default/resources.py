@@ -1,1 +1,2 @@
 # 资源存储声明 — 声明可寻址的资源数据集。
+from MOSS.manifests.resources import *

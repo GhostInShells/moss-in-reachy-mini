@@ -10,7 +10,6 @@ import numpy as np
 import scipy.signal as signal
 from ghoshell_moss.contracts import LoggerItf
 from framework.listener.async_concepts import AsyncAudioInput
-from framework.listener.configs import ListenerConfig
 
 logger = logging.getLogger(__name__)
 

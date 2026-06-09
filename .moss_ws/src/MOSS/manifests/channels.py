@@ -13,6 +13,8 @@
 
 from ghoshell_moss import new_shell_main_channel
 from ghoshell_moss.channels.app_store_channel import AppStoreChannel
+from ghoshell_moss.channels.fractal_hub import matrix_fractal_hub_channel_factory
+from ghoshell_moss.channels.mcp_hub import MCPHubChannel
 from ghoshell_moss.core.ctml.shell.ctml_main import inject_system_primitives
 from ghoshell_moss.core.speech import SpeechChannelModule
 
@@ -20,16 +22,23 @@ from framework.apps.agent_task import agent_task_chan
 from framework.apps.memory.storage_memory import memory_chan
 from framework.apps.volc_websearch import websearch_chan
 
-main = new_shell_main_channel(description="Default MOSS main channel with app store")
+main = new_shell_main_channel()
 
 # -- 系统原语 --------------------------------------------------
-inject_system_primitives(main)
-
-# -- App Store ---------------------------------------------------
-main.import_channels(AppStoreChannel(name='apps'))
+inject_system_primitives(main, extended=True)
 
 # -- Speech --------------------------------------------------
 main.with_module(SpeechChannelModule())
+
+# -- fractal hub ---------------------------------------------
+main.import_channels(matrix_fractal_hub_channel_factory())
+
+# -- app store ---------------------------------------------
+main.import_channels(AppStoreChannel())
+
+# -- MCP Hub -------------------------------------------------
+main.import_channels(MCPHubChannel(name='mcp', scopes=['ghost', 'mode']))
+
 # -- Channels ----------------------------------------------------
 main.import_channels(memory_chan)
 main.import_channels(websearch_chan)
