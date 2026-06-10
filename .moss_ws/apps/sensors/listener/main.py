@@ -16,6 +16,7 @@ from collections.abc import AsyncIterable
 
 import dotenv
 import numpy as np
+from ghoshell_moss.core.blueprint import Priority
 
 dotenv.load_dotenv()
 from scipy import signal
@@ -127,7 +128,7 @@ def _is_tts_playing(runtime_window) -> bool:
     环境变量 ``LISTENER_DISABLE_TTS_GATE=1`` 可关闭此门控，
     用于需要 ASR 与 TTS 同时工作的调试或特殊场景。
     """
-    if os.environ.get("LISTENER_DISABLE_TTS_GATE") == "1":
+    if os.environ.get("LISTENER_DISABLE_TTS_GATE", "1") == "1":
         return False
     for topic in reversed(runtime_window.values()):
         if topic.device_name == "speaker":
@@ -230,6 +231,7 @@ async def main(matrix: Matrix) -> None:
                     sig = audio_signal.to_signal(
                         Message.new().with_content(result.text),
                         description=f"Speech: {result.text}",
+                        priority=Priority.WARNING,
                     )
                     matrix.session.add_signal(sig)
                     logger.info("Emitted AudioSignal")
