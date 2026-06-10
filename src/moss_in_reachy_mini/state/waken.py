@@ -150,8 +150,8 @@ class WakenState(BaseReachyState):
                     seen.add(key)
                     self._send_signal(evt)
 
-                if time.time() - idle_start > 300:
-                    self.logger.info("WakenState idle 300s, switching to boring")
+                if time.time() - idle_start > 3600:
+                    self.logger.info("WakenState idle 3600s, switching to boring")
                     head_task.cancel()
                     try:
                         await head_task
@@ -200,9 +200,10 @@ class WakenState(BaseReachyState):
         self.logger.info("WakenState sending signal: %s — %s", signal_name, description)
         try:
             signal = Signal.new(
-                "input",
+                "vision",
                 Message.new().with_content(Text(text=description)),
                 priority=Priority.INFO,
+                strength=50,
                 description=f"waken vision event: {evt.type}",
             )
             CommandUtil.send_signal(signal)

@@ -11,6 +11,7 @@
 
 import re
 
+from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.core.blueprint.mindflow import (
     NucleusMeta,
     Nucleus,
@@ -21,6 +22,8 @@ from ghoshell_moss.core.blueprint.mindflow import (
 )
 from ghoshell_moss.core.mindflow.input_signal_nucleus import InputSignalNucleus
 from ghoshell_container import IoCContainer
+
+from moss_in_reachy_mini.mindflow.vision_nucleus import VisionSignalNucleus
 
 
 # ── 自定义 Nucleus: 检测"停止"语义的感知核 ──────────────────────────
@@ -114,6 +117,35 @@ class ExampleNucleusMeta(NucleusMeta):
         raise NotImplementedError("Example stub — not intended for runtime use")
 
 
+class VisionSignalNucleusMeta(NucleusMeta):
+    """
+    视觉感知核工厂 — 生产替换式低优先级的 VisionSignalNucleus。
+    监听 vision 信号，不做聚合，新 signal 直接覆盖旧 impulse。
+    """
+
+    def name(self) -> str:
+        return "vision_nucleus"
+
+    def description(self) -> str:
+        return "Visual perception nucleus — replace-on-arrival, low priority"
+
+    def signals(self) -> list[type[SignalMeta]]:
+        return [InputSignal]
+
+    def factory(self, container: IoCContainer) -> Nucleus:
+        return VisionSignalNucleus(
+            name="vision_nucleus",
+            description="visual perception nucleus — replace-on-arrival, low priority",
+            target_signal="vision",
+            suppress_seconds=1.0,
+            min_priority=Priority.INFO,
+            default_priority=Priority.INFO,
+            default_strength=50,
+            logger=container.force_fetch(LoggerItf),
+        )
+
+
 # 模块级工厂实例 — Matrix 扫描时通过 isinstance(obj, NucleusMeta) 发现
 safety_stop_nucleus_factory = SafetyStopNucleusMeta()
 example_nucleus_factory = ExampleNucleusMeta()
+vision_nucleus_factory = VisionSignalNucleusMeta()

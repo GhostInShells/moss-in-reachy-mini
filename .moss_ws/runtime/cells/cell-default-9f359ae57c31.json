@@ -1,0 +1,9 @@
+{
+  "address": "app/sensors/audio_capture",
+  "pid": 94614,
+  "parent_pid": 94586,
+  "session_id": "01KTRFPJ4DMZ70TDZ0KK0NBEVN",
+  "session_scope": "default",
+  "mode_name": "show",
+  "ghost_name": "echo"
+}
