@@ -2,7 +2,7 @@
 apps:
 - live/*
 - body/*
-bringup_apps: ['body/reachy_mini', 'live/switch']
+bringup_apps: ['live/switch']
 ctml_version: ''
 description: 单平台直播互动模式
 name: live_stream

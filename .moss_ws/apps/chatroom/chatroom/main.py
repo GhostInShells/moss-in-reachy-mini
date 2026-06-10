@@ -1,7 +1,7 @@
 """Chatroom app — Zenoh P2P broadcast between two MOSS instances."""
 import asyncio
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import orjson
@@ -46,7 +46,7 @@ async def main(matrix: Matrix) -> None:
         msg = {
             "sender": sender_name,
             "text": text,
-            "ts": datetime.utcnow().isoformat(),
+            "ts": datetime.now(timezone.utc).isoformat(),
         }
         z_session.put(topic, orjson.dumps(msg))
         history.append(msg)

@@ -4,7 +4,7 @@ depends:
 - moss-upgrade
 description: 双 Reachy 机器人恋爱直播秀。两台电脑各运行独立 MOSS 实例 + 一台 Reachy Mini， 双 Ghost 通过通用 chatroom
   app（Zenoh P2P 广播）对等通信。Ghost A 接直播间弹幕军师团， Ghost B 本地独立判定好感度。
-updated: '2026-06-02'
+updated: '2026-06-10'
 priority: P1
 status: in-progress
 title: Dual Ghost Live Show
@@ -130,10 +130,10 @@ B 的 LLM prompt 中嵌入好感度判定规则：
   - **跨机配置**：两端 `chatroom_config.yml` 配置相同的 `room_id` 即可互通；Zenoh 配置需改为 LAN 地址（非 127.0.0.1）
 - **Ghost A** (`src/MOSS/ghosts/ghost_a.py`) — 已实现：
   - 基于 `LynnMeta`（接入 ConversationStore 持久化对话历史）
-  - Soul 文件：`souls/ghost_a.md`（小追：恋爱小白、直男、赛博显眼包、依赖弹幕军师团）
+  - Soul 文件：`souls/ghost_a.md`（铁头：恋爱小白、直男、赛博显眼包、依赖弹幕军师团）
 - **Ghost B** (`src/MOSS/ghosts/ghost_b.py`) — 已实现：
   - 基于 `LynnMeta`
-  - Soul 文件：`souls/ghost_b.md`（小评：高冷逻辑派、独立好感度判定、对土味情话免疫）
+  - Soul 文件：`souls/ghost_b.md`（清寒：高冷逻辑派、独立好感度判定、对土味情话免疫）
   - 好感度规则完整写入 soul，初始值 50%，分五段影响回应风格
 - **Mode ghost_a** (`modes/ghost_a/`) — 已创建：
   - bringup: `body/reachy_mini`, `live/douyin`, `chatroom/chatroom`
@@ -142,11 +142,14 @@ B 的 LLM prompt 中嵌入好感度判定规则：
   - bringup: `chatroom/chatroom`（无硬件时去掉 body/reachy_mini，有硬件时加回）
   - 允许 app: `chatroom/*`, `body/*`
 - **单机验证（2026-06-01）** — 已通过：
-  - Ghost B 成功调用 `apps.chatroom_chatroom.send()`，COMMAND-RESULT 返回 `已发送: 小追，我在听。开始吧。`
+  - Ghost B 成功调用 `apps.chatroom_chatroom.send()`，COMMAND-RESULT 返回 `已发送: 铁头，我在听。开始吧。`
   - chatroom app 订阅 `chatroom/love_show/messages` 正常，Zenoh pub/sub 链路完整
   - **启动命令**：`MOSS_MODE_NAME=ghost_b uv run moss-run-ghost ghost_b --mode ghost_b`（需要 MOSS_MODE_NAME 提前设置，否则 cell_address 计算为 `host/default` 而非 `host/ghost_b`，导致 channel_proxy 失败）
   - Ghost B soul 人设验证：高冷语气符合设定，好感度逻辑待上线后观察
   - ~~已知小问题：Ghost B 偶发使用 `<voice>` 包裹语法~~ → 已修复：Ghost A/B soul 均已添加输出格式约束，直接使用 `<say voice="...">` 格式
+  - ~~Ghost B soul 命令路径为短名 `chatroom.send`，与 Ghost A 的全限定路径 `apps.chatroom_chatroom:send` 不一致~~ → 已修复（2026-06-09）：统一为全限定 CTML 路径 `apps.chatroom_chatroom:send`，与 Ghost A 一致
+  - ~~Ghost A MODE.md bringup 使用 `live/douyin`（无 DanmuFilter，逐条原始弹幕）~~ → 已修复（2026-06-10）：改为 `live/douyin_loveshow`（内置 DanmuFilter ADVISOR 模式，去重聚合 + 军师团格式输出）。douyin_loveshow 使用 InputSignal，由全局 SafetyStopNucleus 处理，无需 LiveSignalNucleus
+- Ghost A/B soul 躯体控制指令待定：两个 soul 目前缺少对身体表达（Reachy Mini 头部转动、天线等）的性格描述。由于使用 Lynn（ConversationStore 持久化），命令由 CTML 运行时自动发现，soul 层只需描述身体语言的性格风格（如「紧张时天线会抖」「高冷不代表僵硬」），不列具体命令。具体方案待讨论
 - TTS 与动作同步：待实现，需在 LLM 输出中标注时序或通过回调控制
 - 直播流程脚本：待注入为 Ghost A 的 system prompt（mode 级配置，不硬编码到 soul）
 - 后续迭代：军师团投票制、第三台机器人联动、小黄车带货
