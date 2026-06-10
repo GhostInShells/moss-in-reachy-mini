@@ -1,9 +1,9 @@
-from ghoshell_moss.ghosts.atom import AtomMeta
+from MOSS.ghosts.lynn import LynnMeta
 
 __all__ = ["ghost"]
 
-ghost = AtomMeta(
+ghost = LynnMeta(
     name="ghost_a",
-    description="小追 — 恋爱小白直男，赛博显眼包，依赖弹幕军师团出招，负责追求 Ghost B。",
-    soul_path="ghost_a",
+    description="铁头 — 纯情硬核直男，赛博显眼包，依赖弹幕军师团出招，负责追求 Ghost B。",
+    soul_path="../../souls/ghost_a.md",
 )

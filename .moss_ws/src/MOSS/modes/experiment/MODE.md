@@ -8,5 +8,5 @@ apps:
 bringup_apps: []    # 启动时自动 bringup 的 app 列表
 ctml_version: ''    # 留空使用默认 CTML 版本
 description: ''     # 一行描述
-name: 'default'     # mode 名称（与目录名一致）
+name: 'experiment'  # mode 名称（与目录名一致）
 ---
