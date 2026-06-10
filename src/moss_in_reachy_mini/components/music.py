@@ -28,7 +28,7 @@ from ghoshell_moss import Message, Text, Observe
 from ghoshell_moss.core import CommandUtil
 from ghoshell_moss.core.concepts.channel import ChannelRuntime, ChannelCtx
 
-logger = logging.getLogger(__name__)
+from moss_in_reachy_mini.components.sound import Sound
 
 _MAX_SINGLE_SONG_DURATION = 600
 _BILIBILI_HEADERS = {
@@ -128,7 +128,7 @@ def _pick(pool: list[str], avoid: str | None = None) -> str:
 # Audio analysis
 # ======================================================================
 
-def _analyze_audio(path: str, *, logger: logging.Logger | None = None) -> dict:
+def _analyze_audio(path: str, *, logger: logging.Logger) -> dict:
     result: dict = {"duration_s": 0.0, "bpm": 0, "beat_times": []}
     try:
         container = av.open(path)
@@ -157,8 +157,7 @@ def _analyze_audio(path: str, *, logger: logging.Logger | None = None) -> dict:
         result["bpm"] = int(round(float(np.atleast_1d(tempo)[0])))
         result["beat_times"] = beat_times.tolist()
     except Exception:
-        _log = logger or logging.getLogger(__name__)
-        _log.exception("Failed to analyze audio: %s", path)
+        logger.exception("Failed to analyze audio: %s", path)
     return result
 
 
@@ -253,13 +252,9 @@ class Music:
 
     def __init__(
         self,
-        sound,
+        sound: Sound,
         mini,
         cache_dir: str | Path,
-        body=None,
-        head=None,
-        antennas=None,
-        rgb=None,
         logger=None,
     ):
         self._sound = sound
@@ -267,12 +262,6 @@ class Music:
         self.logger = logger or logging.getLogger("Music")
 
         self._cache = SongCache(Path(cache_dir), logger=self.logger)
-
-        # Hardware refs for availability checks in auto mode.
-        self._body = body
-        self._head = head
-        self._antennas = antennas
-        self._rgb = rgb
 
         self._session: requests.Session | None = None
 
@@ -337,7 +326,9 @@ class Music:
 
         for key in ("local_path", "bpm", "beat_times"):
             if not song.get(key):
-                return f"歌曲 '{song.get('title', query)}' 缓存数据不完整，请重新下载。"
+                return CommandUtil.observe(
+                    f"歌曲 '{song.get('title', query)}' 缓存数据不完整，请重新下载。"
+                )
 
         self._current_song = song
         await self._sound.play_sound(song["local_path"])
@@ -595,7 +586,7 @@ class Music:
             f"=== emotion 动作库（全部可用，每种都是真实物理动作）===\n"
             f"\n"
             f"=== RGB 灯光（随段落切换，每段 duration ≤ {round(beat_dur * 16, 1)}s）===\n"
-            f"<apps.body_rgb bpm={bpm} mode=... duration=.../>\n"
+            f"<apps.body_rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
             f"  前奏/间奏: running, chase_clear, bounce\n"
             f"  主歌: alter, gradient, heartbeat, cylon\n"
             f"  副歌/高潮: all, disco, strobe, meteor, sparkle\n"

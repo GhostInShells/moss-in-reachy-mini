@@ -92,7 +92,7 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
 
     # -- music --
     music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
-    music = Music(sound, mini, music_cache_dir, body=body, head=head, antennas=antennas, logger=log)
+    music = Music(sound, mini, music_cache_dir, logger=log)
 
     # -- states --
     waken = WakenState(mini, head_tracker, face_perceiver, body, head, antennas, music=music, logger=log)
