@@ -244,10 +244,11 @@ async def run_live_app(
                         idle_count += 1
                         if idle_count >= idle_threshold and config.idle_think_prompt:
                             signal = signal_cls().to_signal(
-                                config.idle_think_prompt,
+                                "（弹幕暂时安静）",
                                 description=app_config.idle_description or f"{app_config.signal_prefix}idle_explore",
                                 priority=Priority.NOTICE,
                             )
+                            signal.prompt = config.idle_think_prompt
                             matrix.session.add_signal(signal)
                             idle_count = 0
                         continue
@@ -281,6 +282,7 @@ async def run_live_app(
     channel.build.startup(_startup)
     channel.build.close(_close)
     channel.build.context_messages(live.context_messages)
+    # channel.build.idle()
 
     # Step 8: Provide channel
     await matrix.provide_channel(channel)
