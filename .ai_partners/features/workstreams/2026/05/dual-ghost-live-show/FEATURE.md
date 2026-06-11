@@ -93,15 +93,14 @@ Zenoh 默认使用 UDP multicast 做 peer discovery，两台电脑在同一局�
 
 ### 4. B 端好感度系统
 
-B 的 LLM prompt 中嵌入好感度判定规则：
-- 初始值 50%（或由角色设定调整），根据 A 的言行加减分
-- 判定维度：真诚度、幽默感、逻辑性、是否在重复弹幕套路
-- 好感度状态存储在 B 的 memory channel 中（session_scope 隔离）
-- 好感度变化影响 B 的回应风格和行为倾向
+Ghost B 通过独立的 `favorability` channel 管理对铁头的好感度：
 
-好感度达到阈值触发剧情节点（关系升级、贴贴等），由直播流程脚本的 system prompt 规则控制，不硬编码。
+- **初始值**：50%，进程内存保存，重启后重置
+- **判定维度**（写入 Soul）：真诚度、逻辑性、是否重复弹幕套路、是否承认局限
+- **状态管理**：`favorability` channel 提供 `get()` 和 `adjust(delta, reason)` 命令
+- **风格驱动**：`favorability:context_messages` 根据当前区间（<50% / 50-70% / 70-85% / >85%）向 LLM 注入不同的回应风格指令，无需 Soul 硬编码
 
-**Why:** 好感度是直播的核心悬念。B 独立判定保证公正性（观众能看到 B 不是被 A 操控的），加减分逻辑的不可预测性制造「翻车」娱乐效果。
+**Why:** 好感度是直播的核心悬念。B 独立判定保证公正性，channel 化设计让好感度变化可审计（CTML 命令历史可追溯每次 adjust），分段 prompt 注入让 LLM 执行更稳定。
 
 ### 5. 双机独立部署
 
@@ -134,7 +133,8 @@ B 的 LLM prompt 中嵌入好感度判定规则：
 - **Ghost B** (`src/MOSS/ghosts/ghost_b.py`) — 已实现：
   - 基于 `LynnMeta`
   - Soul 文件：`souls/ghost_b.md`（清寒：高冷逻辑派、独立好感度判定、对土味情话免疫）
-  - 好感度规则完整写入 soul，初始值 50%，分五段影响回应风格
+  - 好感度加减分判定规则写入 soul（真诚度、逻辑性、套路识别等维度）
+  - 好感度状态管理和分段回应风格由 `favorability` channel 负责（内存状态，context_messages 按区间注入风格指令）
 - **Mode ghost_a** (`modes/ghost_a/`) — 已创建：
   - bringup: `body/reachy_mini`, `live/douyin`, `chatroom/chatroom`
   - 允许 app: `live/douyin`, `chatroom/*`, `body/*`
@@ -153,6 +153,294 @@ B 的 LLM prompt 中嵌入好感度判定规则：
 - TTS 与动作同步：待实现，需在 LLM 输出中标注时序或通过回调控制
 - 直播流程脚本：待注入为 Ghost A 的 system prompt（mode 级配置，不硬编码到 soul）
 - 后续迭代：军师团投票制、第三台机器人联动、小黄车带货
+
+## Ghost A Complete Signal Chain
+
+Ghost A（铁头）的完整生命周期链路设计——从启动到输出的全路径。
+
+### 架构图（字符画）
+
+```
++------------------+     +------------------+     +------------------+
+|   启动阶段       |     |    输入层        |     |  Mindflow 仲裁层 |
+|                  |     |                  |     |                  |
+| Mode: ghost_a    |     | 抖音 WebSocket   |     | InputSignalNucleus|
+|  ├── bringup:    |     |      ↓           |     |   ↑          ↑   |
+|  │   douyin_     |     | douyin_loveshow  |     | NOTICE    WARNING|
+|  │   loveshow    |     |      ↓           |     |   ↓          ↓   |
+|  ├── bringup:    |     | DanmuFilter      |     | 批次处理   优先处理|
+|  │   chatroom    |     | 军师团聚合        |     | 弹幕军师团  B消息  |
+|  │               |     |      ↓           |     |   ↓          ↓   |
+|  └── host cell   |     | InputSignal      |     +------------------+
+|      channel:    |     | priority=NOTICE  |              ↓
+|      reachy_mini |     | (1)              |     +------------------+
+|                  |     |                  |     | Ghost A LLM 决策 |
++------------------+     | Ghost B 消息      |     |                  |
+                         |      ↓           |     | Soul 上下文注入   |
+                         | Zenoh P2P 广播    |     | 铁头人设          |
+                         |      ↓           |     | + 弹幕军师团      |
+                         | chatroom App     |     | + B 回复历史      |
+                         | 订阅接收          |     | + 躯体状态        |
+                         |      ↓           |     |      ↓           |
+                         | InputSignal      |     |  生成回复内容      |
+                         | priority=WARNING |     +--------+---------+
+                         | (2)              |              |
+                         +------------------+      +-------+--------+
+                                                +---+----+   +----+---+   +----+---+
+                                                | 输出层 |   | 输出层 |   | 输出层 |
+                                                | Chatroom|   |  TTS   |   | 躯体   |
+                                                |         |   |        |   |        |
+                                                | send()  |   | say()  |   | 动作    |
+                                                |    ↓    |   |   ↓    |   |   ↓    |
+                                                | Zenoh   |   | 扬声器  |   | Reachy |
+                                                | →Ghost B|   | 观众听到|   | Mini   |
+                                                +---------+   +--------+   +--------+
+```
+
+### 链路细节
+
+#### 1. 启动
+
+Mode `ghost_a` 的 `MODE.md` 声明：
+
+```yaml
+bringup_apps: ['live/douyin_loveshow', 'chatroom/chatroom']
+apps:
+  - live/*
+  - chatroom/*
+  - body/*
+```
+
+启动时自动拉起两个独立 App：
+- `live/douyin_loveshow`：弹幕军师团输入源
+- `chatroom/chatroom`：与 Ghost B 的 P2P 通讯
+
+**Reachy Mini 躯体**不再是独立 App，而是通过 `modes/ghost_a/channels.py` 注入 host cell 的 `reachy_mini_chan`：
+
+```python
+from moss_in_reachy_mini.channel import reachy_mini_chan
+main.import_channels(reachy_mini_chan)
+```
+
+`reachy_mini_chan` 使用 `on_bootstrap` 延迟初始化，所有 IoC 依赖在 channel 实例化时才从容器获取。躯体控制命令（`head_move`、`emotion`、`antennas_move` 等）作为 host cell channel 的子命令直接暴露给 Ghost LLM。
+
+#### 2. 输入信号双源
+
+| 信号源 | 产生位置 | Signal 类型 | Priority | 路由说明 |
+|--------|---------|------------|----------|---------|
+| 弹幕军师团 | `douyin_loveshow/main.py:on_live_event` | `InputSignal` | `NOTICE(1)` | DanmuFilter 聚合后批次注入 |
+| Ghost B 消息 | `chatroom/main.py:on_remote_message` | `InputSignal` | `WARNING(2)` | 收到 Zenoh 消息后立即注入 |
+
+**关键改造**：Chatroom App 收到远端消息时，显式指定 `priority=Priority.WARNING`：
+
+```python
+# .moss_ws/apps/chatroom/chatroom/main.py
+from ghoshell_moss.core.blueprint.mindflow import Priority
+
+matrix.session.add_input_signal(
+    signal_text,
+    description="chatroom:remote_message",
+    priority=Priority.WARNING,  # 高于弹幕的 NOTICE(1)
+)
+```
+
+仲裁效果：当 Ghost A 正在处理弹幕军师团时，Ghost B 的消息到达会立即抢占注意力，A 优先回应清寒。
+
+#### 3. Mindflow 仲裁机制
+
+使用 `PriorityProtectionAttention`：
+
+1. B 消息 `WARNING(2)` > 弹幕 `NOTICE(1)` → **直接抢占**
+2. 同级信号在保护期内（2.5s）→ 被压制，保护期外按强度比较
+3. 大额礼物可配置 `CRITICAL(4)` 或 `FATAL(5)`，进一步确保高优
+
+#### 4. Ghost A 决策上下文
+
+LLM prompt 自动注入：
+- **Soul**：铁头人设（恋爱小白、直男、赛博显眼包、依赖军师团）
+- **弹幕军师团**：DanmuFilter 聚合后的 top 5 建议
+- **Chatroom 历史**：最近 N 条与 B 的对话
+- **躯体状态**：Reachy Mini 当前状态（waken/boring/asleep）
+
+#### 5. 输出三联
+
+Ghost A 的每条回复同时触发三个输出：
+
+| 输出通道 | CTML 命令 | 受众 | 说明 |
+|---------|----------|------|------|
+| Chatroom | `apps.chatroom_chatroom:send(text)` | Ghost B | Zenoh P2P 广播 |
+| TTS | `speech:say(text)` | 观众 | 语音播报 |
+| 躯体 | `reachy_mini:<动作>` | 观众 | 头部转动、天线、表情等（host cell channel 命令） |
+
+**关键改造**：Chatroom 的 `send` command 增加 TTS 联动：
+
+```python
+# .moss_ws/apps/chatroom/chatroom/main.py
+from ghoshell_moss.contracts.speech import Speech
+
+@channel.build.command(doc="向聊天室广播一条消息，同时本机语音播报")
+async def send(text: str) -> str:
+    msg = {"sender": sender_name, "text": text, "ts": ...}
+    z_session.put(topic, orjson.dumps(msg))
+    history.append(msg)
+
+    # TTS 播报
+    try:
+        speech = matrix.container.force_fetch(Speech)
+        await speech.say(text)
+    except Exception:
+        logger.debug("TTS say skipped: %s", text)
+
+    return f"已发送: {text}"
+```
+
+### Signal 优先级总览
+
+```
+FATAL(5)     → 系统级紧急（预留）
+CRITICAL(4)  → 大额礼物（可配置）
+WARNING(2)   → Ghost B 消息
+NOTICE(1)    → 弹幕军师团
+INFO(0)      → 一般状态通知
+DEBUG(-1)    → 调试信息（不产生 Attention）
+```
+
+### 验证清单
+
+| # | 验证项 | 通过标准 |
+|---|--------|---------|
+| 1 | 启动自动 bringup | `moss --mode ghost_a apps list` 显示 douyin_loveshow + chatroom 为 RUNNING；reachy_mini 作为 host cell channel 已挂载 |
+| 2 | 弹幕生成 InputSignal | Ghost A TUI 出现 `[douyin_loveshow]` 开头的 input signal，priority=NOTICE |
+| 3 | B 消息生成高优 InputSignal | Ghost A TUI 出现 `[chatroom]` 开头的 input signal，priority=WARNING |
+| 4 | 优先级抢占 | A 处理弹幕时 B 消息到达，A 立即切换为处理 B 消息 |
+| 5 | send 后 B 收到 | B 端 TUI 出现 `[chatroom] [铁头]: xxx` 的 input signal |
+| 6 | send 后本机说话 | 扬声器输出语音，内容 = 发送的 text |
+| 7 | 躯体联动 | Reachy Mini 执行 A 的决策动作（头部转动、表情等） |
+
+---
+
+## Ghost B 好感度 Channel 设计
+
+### 架构（字符画）
+
+```
++--------------------------------------------------+
+|  chatroom App 收到铁头消息                          |
+|  add_input_signal(description="chatroom:remote")   |
++--------------------------------------------------+
+                        |
+                        v
++--------------------------------------------------+
+|  Ghost B Mindflow                                   |
+|  1. context_messages 自动注入好感度状态              |
+|  2. LLM 决策回复内容                                 |
+|  3. 调用 favorability:adjust(delta, reason)        |
+|  4. 调用 chatroom:send(text) 回复铁头               |
++--------------------------------------------------+
+                        |
+        +---------------+---------------+
+        |                               |
+        v                               v
++------------------+          +------------------+
+|  favorability    |          |  chatroom        |
+|  channel         |          |  channel         |
+|                  |          |                  |
+|  内存状态:        |          |  send(text)      |
+|  value = 55%     |          |  → Zenoh → A     |
+|  reason = ...    |          |                  |
+|                  |          |                  |
+|  get()           |          |                  |
+|  adjust(±1/5/10) |          |                  |
+|  context_msgs()  |          |                  |
++------------------+          +------------------+
+```
+
+### 核心原则
+
+- **内存状态**：`_FavorabilityState` 是模块级单例，进程内存保存，重启后重置为 50%。不持久化到文件。
+- **LLM 主动调用**：Ghost B 在每次回复后主动调用 `favorability:adjust(delta, reason)` 更新好感度，代码层不解析 LLM 输出。
+- **自动注入**：`favorability:context_messages` 自动向 Ghost B 的 LLM 上下文注入当前好感度状态和区间提示，无需 soul 硬编码。
+
+### 命令设计
+
+| 命令 | 参数 | 说明 |
+|------|------|------|
+| `favorability:get` | 无 | 返回当前好感度值和上次判定理由 |
+| `favorability:adjust` | `delta`, `reason` | 调整好感度，`delta` 必须为固定梯度之一 |
+
+**`adjust` 的 delta 限制**：
+
+为保证好感度变化的**可审计性**和**节奏可控性**，`delta` 只能取以下固定梯度：
+
+```
++10  → 重大突破（极少见，如真诚承认局限 + 具体行动）
+ +5  → 明显加分（真诚表达、展现真实性格、逻辑清晰）
+ +1  → 微增（注意到努力、细节打动）
+  0  → 保持不变（中性互动、机器人类比情话等）
+ -1  → 微减（轻微敷衍、小逻辑漏洞）
+ -5  → 明显减分（复读土味套路、逻辑明显断裂）
+-10  → 严重翻车（公然作弊、侮辱性表达）
+```
+
+Soul 中明确约束 Ghost B：**只能选择上述梯度之一**，不能自定义数值。这样好感度变化有清晰的审计轨迹（通过 CTML 命令历史即可追溯每次变化）。
+
+### context_messages 分段 Prompt
+
+`favorability:context_messages` 根据当前好感度区间，返回不同的系统提示，直接驱动 Ghost B 的回应风格。Ghost B 无需在 Soul 里硬编码区间规则，由 channel 动态注入：
+
+**< 50%（冷淡段）**
+```
+[系统状态] 你对铁头当前好感度: 42%。上次判定: 他在用弹幕套路，没有自己的判断。
+你的回应风格：简短、克制，不主动延伸话题。可以礼貌结束对话，不需要给希望。
+```
+
+**50% – 70%（观察段）**
+```
+[系统状态] 你对铁头当前好感度: 58%。上次判定: 他的表达具体，但还不够真诚。
+你的回应风格：偶尔多说一句，但不表态。保持观察，不主动推进。
+```
+
+**70% – 85%（松动段）**
+```
+[系统状态] 你对铁头当前好感度: 76%。上次判定: 他承认了局限，这种诚实很少见。
+你的回应风格：语气略有松动，可以开玩笑，但不主动。允许偶尔一个反问。
+```
+
+**> 85%（接受段）**
+```
+[系统状态] 你对铁头当前好感度: 91%。上次判定: 他的逻辑和真诚都到位了。
+你的回应风格：接受互动，话变多，但不主动告白。可以自然接话，不再刻意保持距离。
+```
+
+**为什么要分段注入而不是让 LLM 自己算？**
+
+Soul 里已经写了好感度规则，但 LLM 对数值不敏感（"55% 和 60% 有什么区别？"）。把区间转化为**具体的风格指令**直接注入 prompt，LLM 的执行更稳定，重启后也保持一致。
+
+### 调用时序
+
+Ghost B 处理每条铁头消息的完整时序：
+
+```
+1. Mindflow 唤起 → context_messages 自动注入当前好感度区间 prompt
+2. LLM 生成回复内容
+3. LLM 调用 favorability:adjust(delta, reason) 更新好感度
+   → 返回 "好感度已调整: 50% → 55% (变化: +5)。判定: 表达真诚且具体"
+4. LLM 调用 chatroom:send(text) 把回复发给铁头
+5. LLM 调用 speech:say(text) 语音播报（如有 TTS）
+```
+
+### 验证清单
+
+| # | 验证项 | 通过标准 |
+|---|--------|---------|
+| 1 | 启动后初始值 | `favorability:get` 返回 "50%" |
+| 2 | adjust 限制梯度 | `favorability:adjust(delta=3, reason="test")` 被拒绝或报错 |
+| 3 | adjust 成功 | `favorability:adjust(delta=5, reason="真诚")` 返回正确更新值 |
+| 4 | context_messages 分段 | 好感度 42% 时注入冷淡段 prompt，76% 时注入松动段 prompt |
+| 5 | 跨消息保持 | 第一次 adjust 后，第二次 get 返回更新后的值 |
+| 6 | 重启重置 | 进程重启后 `favorability:get` 恢复 50% |
+
+---
 
 ## Interaction Rhythm Design（待实现）
 
@@ -196,22 +484,9 @@ A 对观众的读白 / 弹幕反应：只 `<say>` 播出，不发给 B
 
 小礼物仍在下一个弹幕收集窗口处理。阈值在 `douyin_live_config.yml` 里配置（当前 `medium_gift` 及以上为 priority=99）。
 
-### 优化项 2：好感度影响对话节拍密度
+### 优化项 2：B 沉默超时感知
 
-B 的 chatroom 消息里附带好感度标记（如 `[affection:high]`），A 解析后动态调整弹幕收集窗口时长和超时阈值：
-
-| 好感度段 | 弹幕窗口 | B 超时阈值 |
-|---------|---------|-----------|
-| <50% | 8s（A 更谨慎，多收集意见）| 45s |
-| 50–70% | 5s | 35s |
-| 70–85% | 3s（A 更积极）| 25s |
-| >85% | 2s | 20s |
-
-好感度提升，对话节奏加快，制造关系升温的视觉感。
-
-### 优化项 3：B 沉默超时感知
-
-B 没有回复时，`ConversationRhythmNucleus` 超时后触发 A 开口，A 的 soul 根据当前好感度决定反应——好感度高时主动追问，低时等待观众建议。
+B 没有回复时，`ConversationRhythmNucleus` 超时后触发 A 开口。A 的反应由 soul 根据对话氛围和弹幕状态自主决定，无需依赖 B 的内部好感度（A 看不到 B 的好感度值）。
 
 ### 弹幕过滤设计
 
