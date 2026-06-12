@@ -164,89 +164,90 @@ async def main(matrix: Matrix) -> None:
     # -- main recognition loop --
     try:
         while True:
-            logger.info("Waiting for speech...")
+            try:
+                logger.info("Waiting for speech...")
 
-            # Pre-call gate: don't start ASR while TTS is playing.
-            # Drain residual audio while waiting so TTS echoes don't pile up.
-            # Limit drain to avoid clearing user's new speech.
-            while _is_tts_playing(runtime_window):
-                logger.debug("TTS is playing, holding ASR...")
-                drained = await _drain_consumer(consumer, timeout=0.05, max_chunks=3)
-                if drained:
-                    logger.debug("Drained %d residual chunk(s) while TTS active", drained)
-                await asyncio.sleep(0.05)
+                # Pre-call gate: don't start ASR while TTS is playing.
+                # Drain residual audio while waiting so TTS echoes don't pile up.
+                # Limit drain to avoid clearing user's new speech.
+                while _is_tts_playing(runtime_window):
+                    logger.debug("TTS is playing, holding ASR...")
+                    drained = await _drain_consumer(consumer, timeout=0.05, max_chunks=3)
+                    if drained:
+                        logger.debug("Drained %d residual chunk(s) while TTS active", drained)
+                    await asyncio.sleep(1.0)  # 时间容忍度
 
-            # Fresh abort flag for this utterance.
-            abort_event = asyncio.Event()
+                # Fresh abort flag for this utterance.
+                abort_event = asyncio.Event()
 
-            # Each recognize call handles one utterance.
-            # The ASR backend (end_window_size) splits on silence.
-            audio_gen = _audio_generator(
-                consumer,
-                capture_config.sample_rate,
-                _ASR_SAMPLE_RATE,
-                runtime_window,
-                abort_event,
-                logger,
-            )
-            async for result in asr.recognize(audio_gen):
-                if result.text:
-                    logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
+                # Each recognize call handles one utterance.
+                # The ASR backend (end_window_size) splits on silence.
+                audio_gen = _audio_generator(
+                    consumer,
+                    capture_config.sample_rate,
+                    _ASR_SAMPLE_RATE,
+                    runtime_window,
+                    abort_event,
+                    logger,
+                )
+                async for result in asr.recognize(audio_gen):
+                    if result.text:
+                        logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
 
-                if result.is_final and result.text:
-                    # If TTS started mid-feed, the generator aborted early.
-                    # The ASR may still return a partial result — drop it.
-                    if abort_event.is_set():
-                        logger.info(
-                            "Gated ASR result — TTS interfered during feed, dropping: %s",
-                            result.text,
+                    if result.is_final and result.text:
+                        # If TTS started mid-feed, the generator aborted early.
+                        # The ASR may still return a partial result — drop it.
+                        if abort_event.is_set():
+                            logger.info(
+                                "Gated ASR result — TTS interfered during feed, dropping: %s",
+                                result.text,
+                            )
+                            break
+
+                        # Post-call gate: TTS may have started *after* generator finished
+                        # but before result arrived (narrow race).
+                        if _is_tts_playing(runtime_window):
+                            logger.info(
+                                "Gated ASR result — TTS started during recognition, dropping: %s",
+                                result.text,
+                            )
+                            break
+
+                        # 1. Publish SpeechTopic
+                        speech_topic = SpeechTopic(
+                            text=result.text,
+                            speaker_id="human",
+                            speaker_name="User",
+                            role="human",
+                            timestamp=time.monotonic(),
                         )
+                        transport.pub_topic(speech_topic)
+                        logger.info("Published SpeechTopic: %s", result.text)
+
+                        # 2. Emit AudioSignal to mindflow
+                        audio_signal = AudioSignal(
+                            action=AudioAction.SPEECH_FINAL,
+                            speech_topic=speech_topic,
+                        )
+                        sig = audio_signal.to_signal(
+                            Message.new().with_content(result.text),
+                            description=f"Speech: {result.text}",
+                            priority=Priority.WARNING,
+                        )
+                        matrix.session.add_signal(sig)
+                        logger.info("Emitted AudioSignal")
                         break
 
-                    # Post-call gate: TTS may have started *after* generator finished
-                    # but before result arrived (narrow race).
-                    if _is_tts_playing(runtime_window):
-                        logger.info(
-                            "Gated ASR result — TTS started during recognition, dropping: %s",
-                            result.text,
-                        )
-                        break
+                # NOTE: We intentionally do NOT drain post-utterance here.
+                # Any leftover chunks are either:
+                #   - ambient noise (ASR VAD will ignore)
+                #   - user's next utterance started early (must NOT discard)
+                # Pre-call gate above handles TTS residue when TTS is actually playing.
 
-                    # 1. Publish SpeechTopic
-                    speech_topic = SpeechTopic(
-                        text=result.text,
-                        speaker_id="human",
-                        speaker_name="User",
-                        role="human",
-                        timestamp=time.monotonic(),
-                    )
-                    transport.pub_topic(speech_topic)
-                    logger.info("Published SpeechTopic: %s", result.text)
-
-                    # 2. Emit AudioSignal to mindflow
-                    audio_signal = AudioSignal(
-                        action=AudioAction.SPEECH_FINAL,
-                        speech_topic=speech_topic,
-                    )
-                    sig = audio_signal.to_signal(
-                        Message.new().with_content(result.text),
-                        description=f"Speech: {result.text}",
-                        priority=Priority.WARNING,
-                    )
-                    matrix.session.add_signal(sig)
-                    logger.info("Emitted AudioSignal")
-                    break
-
-            # NOTE: We intentionally do NOT drain post-utterance here.
-            # Any leftover chunks are either:
-            #   - ambient noise (ASR VAD will ignore)
-            #   - user's next utterance started early (must NOT discard)
-            # Pre-call gate above handles TTS residue when TTS is actually playing.
-
+            except Exception:
+                logger.exception("Listener app error")
     except asyncio.CancelledError:
         logger.info("Listener app cancelled")
-    except Exception:
-        logger.exception("Listener app error")
     finally:
         await consumer.close()
         await asr.close()
