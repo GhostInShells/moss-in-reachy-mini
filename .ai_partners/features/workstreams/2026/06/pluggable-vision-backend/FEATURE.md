@@ -1,6 +1,6 @@
 ---
 title: Pluggable Vision Backend
-status: in-progress
+status: draft
 priority: P0
 created: 2026-06-12
 updated: 2026-06-12
