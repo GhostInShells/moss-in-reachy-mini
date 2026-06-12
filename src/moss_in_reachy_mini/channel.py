@@ -14,6 +14,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import IoCContainer
 from ghoshell_moss import PyChannel
 from ghoshell_moss.contracts.workspace import Workspace
+from ghoshell_moss.core.blueprint.matrix import Matrix
 from PIL import Image
 from reachy_mini import ReachyMini
 
@@ -54,6 +55,7 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     ws = container.force_fetch(Workspace)
     log = container.force_fetch(LoggerItf)
     mini = container.force_fetch(ReachyMini)
+    mode_name = container.force_fetch(Matrix).mode_name
 
     # -- vision pipeline (optional) --
     face_perceiver = None
@@ -121,15 +123,16 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     except Exception as e:
         log.warning("ReachyMini vision component unavailable: %s", e)
 
-    # -- video recorder (optional) --
+    # -- video recorder (optional, disabled in live_stream to avoid ffmpeg/douyin conflict) --
     video_recorder = None
-    try:
-        from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorker
+    if mode_name != "live_stream":
+        try:
+            from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorker
 
-        recorder_worker = container.force_fetch(VideoRecorderWorker)
-        video_recorder = VideoRecorder(recorder_worker)
-    except Exception as e:
-        log.warning("ReachyMini video recorder unavailable: %s", e)
+            recorder_worker = container.force_fetch(VideoRecorderWorker)
+            video_recorder = VideoRecorder(recorder_worker)
+        except Exception as e:
+            log.warning("ReachyMini video recorder unavailable: %s", e)
 
     # -- assemble --
     moss = MossInReachyMini(
