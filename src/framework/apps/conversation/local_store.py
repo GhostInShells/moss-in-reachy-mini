@@ -1,19 +1,42 @@
 import asyncio
+from abc import ABC, abstractmethod
 from typing import Optional
 
 import yaml
 from ghoshell_common.helpers import uuid
 from ghoshell_moss.contracts import ConfigType, YamlConfigStore, Workspace, Storage
-from ghoshell_moss.core.blueprint.conversation import (
-    Conversation,
-    ConversationMeta,
-    Moment,
-)
+from ghoshell_moss.core.blueprint.memento import Moment
 from ghoshell_moss.core.blueprint.session import Session
 from ghoshell_moss.message import Message
 from pydantic import BaseModel, Field
 
 from framework.inject import Inject, inject_from
+
+
+# ── 兼容定义：moss upgrade 后 ghoshell_moss.core.blueprint.conversation 已删除 ──
+
+class ConversationMeta(BaseModel):
+    """对话元数据（替代旧版 ghoshell_moss.core.blueprint.conversation.ConversationMeta）。"""
+    id: str = Field(default_factory=uuid, description="对话 ID")
+    namespace: str = Field(default="", description="所属 scope")
+
+
+class Conversation(ABC):
+    """对话 ABC（替代旧版 ghoshell_moss.core.blueprint.conversation.Conversation）。"""
+
+    @abstractmethod
+    def meta(self) -> ConversationMeta:
+        pass
+
+    @abstractmethod
+    def append(self, moment: Moment) -> None:
+        pass
+
+    def history(self, reverse_order: bool = True) -> list[Moment]:
+        raise NotImplementedError
+
+    def save(self, compact: bool | None = None) -> asyncio.Future[ConversationMeta]:
+        raise NotImplementedError
 
 _INDEX_FILENAME = ".convo_index.yml"
 _JSONL_FILENAME = "conversations.jsonl"
@@ -86,7 +109,7 @@ class LocalConversation(Conversation):
         return "\n".join(parts)
 
     def append(self, moment: Moment) -> None:
-        logos = moment.previous_logos()
+        logos = moment.previous_executed_logos()
         record = _TurnRecord(
             user_input=self._extract_user_input(moment),
             moment_json=moment.to_json(exclude_perspectives=True),
