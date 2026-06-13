@@ -48,20 +48,21 @@ def draw_landmarks(frame, hand_landmarks, color=(0, 255, 0)):
 
 
 class DebugWaveDetector:
-    """Hybrid wave detection matching WaveDetector algorithm."""
+    """Hybrid wave detection matching WaveDetector algorithm (synced)."""
 
     def __init__(
         self,
-        window_s: float = 2.5,
-        min_displacement: float = 0.03,
+        window_s: float = 2.0,
+        min_displacement: float = 0.02,
         max_displacement: float = 0.45,
         max_centroid_drift: float = 0.15,
         min_direction_changes: int = 3,
-        direction_dead_zone: float = 0.01,
+        direction_dead_zone: float = 0.02,
         use_fft: bool = True,
         min_freq: float = 1.5,
         max_freq: float = 5.0,
-        min_spectral_ratio: float = 3.0,
+        min_spectral_ratio: float = 2.0,
+        min_spectral_concentration: float = 0.35,
         cooldown_s: float = 3.0,
     ):
         self._window_s = window_s
@@ -74,6 +75,7 @@ class DebugWaveDetector:
         self._min_freq = min_freq
         self._max_freq = max_freq
         self._min_spectral_ratio = min_spectral_ratio
+        self._min_spectral_concentration = min_spectral_concentration
         self._cooldown_s = cooldown_s
 
         self._samples: list[tuple[float, float, float]] = []  # (t, x, y)
@@ -86,7 +88,9 @@ class DebugWaveDetector:
         self._last_fft_amp: float = 0.0
         self._last_fft_peak: float = 0.0
         self._last_fft_ratio: float = 0.0
+        self._last_fft_concentration: float = 0.0
         self._fft_passed: bool = False
+        self._last_reject_reason: str = ""
 
     @property
     def sample_count(self) -> int:
@@ -105,28 +109,33 @@ class DebugWaveDetector:
         cutoff = t - self._window_s
         self._samples = [(st, sx, sy) for st, sx, sy in self._samples if st >= cutoff]
 
-        if len(self._samples) < 10:
+        if len(self._samples) < 8:
             return False
 
         return self._analyze(t)
 
     def _analyze(self, t: float) -> bool:
+        """Pipeline: displacement → drift → FFT (primary) → direction changes (confirm)."""
         xs = np.array([s[1] for s in self._samples])
         ys = np.array([s[2] for s in self._samples])
+        n = len(self._samples)
+        dur = self._samples[-1][0] - self._samples[0][0]
 
+        # ---- 1. Spatial displacement ----
         x_range = float(np.max(xs) - np.min(xs))
         y_range = float(np.max(ys) - np.min(ys))
         displacement = max(x_range, y_range)
         self._last_displacement = displacement
 
         if displacement < self._min_displacement:
-            self._last_reject_reason = "displacement too small"
+            self._last_reject_reason = f"displacement too small ({displacement:.4f}<{self._min_displacement})"
             return False
         if displacement > self._max_displacement:
-            self._last_reject_reason = "displacement too large (walking?)"
+            self._last_reject_reason = f"displacement too large ({displacement:.4f}>{self._max_displacement})"
             return False
 
-        mid = len(self._samples) // 2
+        # ---- 2. Centroid drift ----
+        mid = n // 2
         cx1 = float(np.mean(xs[:mid]))
         cy1 = float(np.mean(ys[:mid]))
         cx2 = float(np.mean(xs[mid:]))
@@ -135,29 +144,53 @@ class DebugWaveDetector:
         self._last_drift = drift
 
         if drift > self._max_centroid_drift:
-            self._last_reject_reason = "centroid drift (walking?)"
+            self._last_reject_reason = f"centroid drift ({drift:.4f}>{self._max_centroid_drift})"
             return False
 
-        primary = xs if x_range >= y_range else ys
-        direction_changes = self._count_direction_changes(primary, self._direction_dead_zone)
-        self._last_direction_changes = direction_changes
-
-        if direction_changes < self._min_direction_changes:
-            self._last_reject_reason = f"not enough direction changes ({direction_changes}<{self._min_direction_changes})"
-            return False
-
+        # ---- 3. FFT periodicity (primary) ----
         if self._use_fft:
-            fft_ok = self._fft_check()
+            fft_ok, amp, peak_freq, ratio, concentration = self._fft_check()
+            self._last_fft_amp = amp
+            self._last_fft_peak = peak_freq
+            self._last_fft_ratio = ratio
+            self._last_fft_concentration = concentration
             self._fft_passed = fft_ok
             if not fft_ok:
-                self._last_reject_reason = "FFT spectral ratio too low"
+                self._last_reject_reason = (
+                    f"FFT fail: amp={amp:.4f} peak={peak_freq:.1f}Hz "
+                    f"ratio={ratio:.2f}(need>={self._min_spectral_ratio}) "
+                    f"conc={concentration:.2f}(need>={self._min_spectral_concentration}) "
+                    f"n={n} dur={dur:.1f}s disp={displacement:.4f}"
+                )
                 return False
         else:
             self._fft_passed = True
 
+        # ---- 4. Direction changes (loose confirmation) ----
+        primary = xs if x_range >= y_range else ys
+        primary = self._median_filter(primary)
+        direction_changes = self._count_direction_changes(primary, self._direction_dead_zone)
+        self._last_direction_changes = direction_changes
+
+        if direction_changes < self._min_direction_changes:
+            self._last_reject_reason = (
+                f"dir_changes={direction_changes}<{self._min_direction_changes} "
+                f"(dz={self._direction_dead_zone}) disp={displacement:.4f}"
+            )
+            return False
+
         self._cooldown_until = t + self._cooldown_s
         self._samples.clear()
         return True
+
+    @staticmethod
+    def _median_filter(signal: np.ndarray, kernel: int = 3) -> np.ndarray:
+        if len(signal) < kernel:
+            return signal.copy()
+        half = kernel // 2
+        padded = np.pad(signal, half, mode='edge')
+        windows = np.lib.stride_tricks.sliding_window_view(padded, kernel)
+        return np.median(windows, axis=1)
 
     @staticmethod
     def _count_direction_changes(signal: np.ndarray, dead_zone: float) -> int:
@@ -195,7 +228,8 @@ class DebugWaveDetector:
 
         return changes
 
-    def _fft_check(self) -> bool:
+    def _fft_check(self) -> tuple:
+        """Returns (is_periodic, amp, peak_freq, ratio, concentration)."""
         ts = np.array([s[0] for s in self._samples])
         xs = np.array([s[1] for s in self._samples])
         ys = np.array([s[2] for s in self._samples])
@@ -208,7 +242,7 @@ class DebugWaveDetector:
         else:
             signal = ys
 
-        self._last_fft_amp = float(np.max(np.abs(signal)))
+        amp = float(np.max(np.abs(signal)))
 
         n_orig = len(signal)
         n_interp = max(n_orig, 32)
@@ -221,16 +255,27 @@ class DebugWaveDetector:
 
         band = (freqs >= self._min_freq) & (freqs <= self._max_freq)
         if not np.any(band):
-            self._last_fft_peak = 0.0
-            self._last_fft_ratio = 0.0
-            return False
+            return False, amp, 0.0, 0.0, 0.0
 
         band_peak = float(np.max(fft[band]))
-        self._last_fft_peak = float(freqs[band][np.argmax(fft[band])])
+        peak_idx = int(np.argmax(fft[band]))
+        peak_freq = float(freqs[band][peak_idx])
         mean_power = float(np.mean(fft[1:]))
-        self._last_fft_ratio = band_peak / (mean_power + 1e-10)
+        ratio = band_peak / (mean_power + 1e-10)
 
-        return self._last_fft_ratio >= self._min_spectral_ratio
+        if ratio < self._min_spectral_ratio:
+            return False, amp, peak_freq, ratio, 0.0
+
+        # Spectral concentration
+        narrow = (freqs >= peak_freq * 0.65) & (freqs <= peak_freq * 1.35)
+        narrow_power = float(np.sum(fft[narrow]))
+        band_power = float(np.sum(fft[band]))
+        concentration = narrow_power / (band_power + 1e-10)
+
+        if concentration < self._min_spectral_concentration:
+            return False, amp, peak_freq, ratio, concentration
+
+        return True, amp, peak_freq, ratio, concentration
 
 
 class HandTracker:
@@ -311,7 +356,7 @@ class HandTracker:
             del self._tracked[tid]
 
         # Prune old samples
-        cutoff = now - 2.5  # window_s
+        cutoff = now - 2.0  # window_s
         for st in self._tracked.values():
             st["samples"] = [(t, x, y) for t, x, y in st["samples"] if t >= cutoff]
 
@@ -410,12 +455,9 @@ def main():
         # -- check each tracked hand for waving --
         any_waving = False
         for tid, st in tracked.items():
-            if len(st["samples"]) >= 10:
-                # Feed the detector with this hand's samples
-                # (reuse detector by setting its internal state)
+            if len(st["samples"]) >= 8:
                 detector._samples = list(st["samples"])
-                # Only check if we haven't exceeded rate
-                if detector.feed(now, st["last_x"], st["last_y"]):
+                if now >= detector._cooldown_until and detector._analyze(now):
                     any_waving = True
                     break
 
@@ -474,6 +516,19 @@ def main():
             ("cooldown", f"{max(0, detector._cooldown_until - now):.1f}s", (255, 255, 255)),
             ("FFT", str(detector._use_fft), (255, 255, 255)),
             ("triggers", str(wave_trigger_count), (0, 255, 0)),
+            ("samples", str(detector.sample_count), (255, 255, 255)),
+            ("reject", detector._last_reject_reason[:60] if detector._last_reject_reason else "-", (0, 165, 255)),
+        ]
+        if detector._last_fft_peak > 0:
+            lines += [
+                ("  FFT peak", f"{detector._last_fft_peak:.1f}Hz", (255, 255, 255)),
+                ("  FFT ratio", f"{detector._last_fft_ratio:.2f}", (255, 255, 255)),
+                ("  FFT conc", f"{detector._last_fft_concentration:.2f}", (255, 255, 255)),
+            ]
+        lines += [
+            ("  disp", f"{detector._last_displacement:.4f}", (255, 255, 255)),
+            ("  drift", f"{detector._last_drift:.4f}", (255, 255, 255)),
+            ("  dir_chg", str(detector._last_direction_changes), (255, 255, 255)),
         ]
         for label, value, color in lines:
             if label:

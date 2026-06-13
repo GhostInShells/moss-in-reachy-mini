@@ -15,6 +15,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.core.blueprint.mindflow import (
     NucleusMeta,
     Nucleus,
+    SignalName,
     SignalMeta,
     InputSignal,
     Signal,

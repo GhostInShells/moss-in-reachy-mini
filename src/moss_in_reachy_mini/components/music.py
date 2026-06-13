@@ -1,21 +1,20 @@
-"""Music search, download, playback with three-mode choreography.
+"""Music search, download, playback with macro-based choreography.
 
 Architecture
 ------------
 download_music(query) — search + download + BPM analysis (background)
-play_music(query)     — cache-only playback + choreography dispatch
-context_messages()    — exposes download queue & ready songs to Ghost
+play_music(query)     — cache-only playback (no choreography dispatch)
+choreograph(query, name) — pre-bind macro name to song, return prompt string
+context_messages()    — exposes download queue, ready songs & available macros to Ghost
 
-Choreography modes (env REACHY_MINI_PERFORMANCE_MODE):
-  auto  — code-driven random dance/emotion/head/antennas/rgb picks (default)
-  rich  — Ghost receives a signal with the full prompt and outputs CTML inline
+Choreography is handled by Ghost via:
+  choreograph → save_macro(name, ctml__, mode="dry") → run_macro(name)
 """
 
 import asyncio
 import json
 import logging
 import os
-import random
 import re
 import time
 from pathlib import Path
@@ -26,7 +25,6 @@ import numpy as np
 import requests
 from ghoshell_moss import Message, Text, Observe
 from ghoshell_moss.core import CommandUtil
-from ghoshell_moss.core.concepts.channel import ChannelRuntime, ChannelCtx
 
 from moss_in_reachy_mini.components.sound import Sound
 
@@ -38,91 +36,6 @@ _BILIBILI_HEADERS = {
     ),
     "Referer": "https://www.bilibili.com",
 }
-
-# ======================================================================
-# Mood vocabulary
-# ======================================================================
-
-VALID_MOODS = {"intro", "verse", "chorus", "bridge", "outro"}
-
-# ======================================================================
-# Dance pools (per mood)
-# ======================================================================
-
-_INTRO_DANCES = ["side_to_side_sway", "head_tilt_roll", "pendulum_swing"]
-_VERSE_DANCES = ["groovy_sway_and_roll", "simple_nod", "uh_huh_tilt", "side_glance_flick"]
-_CHORUS_DANCES = ["headbanger_combo", "chicken_peck", "neck_recoil", "grid_snap", "sharp_side_tilt", "chin_lead"]
-_BRIDGE_DANCES = ["side_glance_flick", "uh_huh_tilt", "simple_nod", "pendulum_swing", "grid_snap"]
-_OUTRO_DANCES = ["side_to_side_sway", "pendulum_swing", "simple_nod", "head_tilt_roll"]
-
-_DANCE_POOLS: dict[str, list[str]] = {
-    "intro": _INTRO_DANCES, "verse": _VERSE_DANCES, "chorus": _CHORUS_DANCES,
-    "bridge": _BRIDGE_DANCES, "outro": _OUTRO_DANCES,
-}
-
-_INTRO_EMOTIONS = ["🧘", "😊", "🤔", "👀", "😶", "🧏"]
-_VERSE_EMOTIONS = ["😊", "😎", "😏", "🎵", "✨", "🎶", "😌", "🤗"]
-_CHORUS_EMOTIONS = ["😲", "🤩", "⚡", "🔥", "🥳", "💀", "😤", "🫨"]
-_BRIDGE_EMOTIONS = ["😐", "😟", "🤔", "🧘", "😌", "🙄", "😏"]
-_OUTRO_EMOTIONS = ["😌", "🧘", "🙏", "✨", "😊", "😴"]
-
-_EMOTION_POOLS: dict[str, list[str]] = {
-    "intro": _INTRO_EMOTIONS, "verse": _VERSE_EMOTIONS, "chorus": _CHORUS_EMOTIONS,
-    "bridge": _BRIDGE_EMOTIONS, "outro": _OUTRO_EMOTIONS,
-}
-
-_DANCE_PROB: dict[str, float] = {
-    "intro": 0.15, "verse": 0.45, "chorus": 0.65, "bridge": 0.35, "outro": 0.15,
-}
-_EMOTION_PROB: dict[str, float] = {
-    "intro": 0.30, "verse": 0.25, "chorus": 0.50, "bridge": 0.35, "outro": 0.45,
-}
-_CHAIN_EMOTION_PROB: dict[str, float] = {
-    "intro": 0.0, "verse": 0.05, "chorus": 0.30, "bridge": 0.10, "outro": 0.05,
-}
-
-_HEAD_RANGES: dict[str, dict[str, tuple[float, float]]] = {
-    "intro":   {"yaw": (-15, 15), "pitch": (-10, 10)},
-    "verse":   {"yaw": (-30, 30), "pitch": (-20, 15)},
-    "chorus":  {"yaw": (-50, 50), "pitch": (-35, 30)},
-    "bridge":  {"yaw": (-35, 35), "pitch": (-25, 20)},
-    "outro":   {"yaw": (-15, 15), "pitch": (-10, 10)},
-}
-_HEAD_PROB: dict[str, float] = {
-    "intro": 0.35, "verse": 0.45, "chorus": 0.55, "bridge": 0.50, "outro": 0.30,
-}
-
-_ANTENNAS_RANGES: dict[str, dict[str, tuple[float, float]]] = {
-    "intro":   {"left": (0, 0.3), "right": (0, 0.3)},
-    "verse":   {"left": (0, 0.6), "right": (0, 0.6)},
-    "chorus":  {"left": (0, 1.0), "right": (0, 1.0)},
-    "bridge":  {"left": (0, 0.7), "right": (0, 0.7)},
-    "outro":   {"left": (0, 0.3), "right": (0, 0.3)},
-}
-_ANTENNAS_PROB: dict[str, float] = {
-    "intro": 0.40, "verse": 0.50, "chorus": 0.60, "bridge": 0.55, "outro": 0.35,
-}
-
-_RGB_MODES: dict[str, list[str]] = {
-    "intro":   ["running", "chase_clear", "bounce", "gradient", "fire"],
-    "verse":   ["gradient", "alter", "cylon", "fire", "rainbow_pulse"],
-    "chorus":  ["all", "disco", "strobe", "meteor", "sparkle", "rainbow_pulse", "running"],
-    "bridge":  ["heartbeat", "rainbow_pulse", "fire", "gradient", "cylon"],
-    "outro":   ["fire", "gradient", "rainbow_pulse", "chase_clear", "running"],
-}
-_RGB_PROB: dict[str, float] = {
-    "intro": 0.40, "verse": 0.55, "chorus": 0.85, "bridge": 0.60, "outro": 0.35,
-}
-
-
-def _pick(pool: list[str], avoid: str | None = None) -> str:
-    if not pool:
-        return ""
-    if len(pool) == 1:
-        return pool[0]
-    candidates = [x for x in pool if x != avoid]
-    return random.choice(candidates) if candidates else random.choice(pool)
-
 
 # ======================================================================
 # Audio analysis
@@ -212,9 +125,29 @@ class SongCache:
 
     def store(self, query: str, entry: dict) -> None:
         bvid = entry["bvid"]
+        existing = self._index.get(bvid)
+        if existing:
+            entry.setdefault("macros", existing.get("macros", []))
+        else:
+            entry.setdefault("macros", [])
         self._index[bvid] = entry
         self._queries[query] = bvid
         self._save()
+
+    def add_macro(self, bvid: str, name: str) -> None:
+        entry = self._index.get(bvid)
+        if entry is None:
+            return
+        macros = entry.setdefault("macros", [])
+        if name not in macros:
+            macros.append(name)
+            self._save()
+
+    def remove_macro(self, bvid: str, name: str) -> None:
+        entry = self._index.get(bvid)
+        if entry and name in entry.get("macros", []):
+            entry["macros"].remove(name)
+            self._save()
 
     def _local_exists(self, entry: dict) -> bool:
         lp = entry.get("local_path")
@@ -247,8 +180,7 @@ class SongCache:
 # ======================================================================
 
 class Music:
-    """Music playback with code-driven auto choreography or Ghost-generated rich
-    choreography, dispatched by REACHY_MINI_PERFORMANCE_MODE env var."""
+    """Music playback with macro-based choreography via Ghost."""
 
     def __init__(
         self,
@@ -279,7 +211,7 @@ class Music:
     # Public commands (registered in WakenState)
     # ==================================================================
 
-    async def download_music(self, query: str) -> str:
+    async def download_music(self, query: str) -> Observe:
         """Search Bilibili, download audio, and analyze BPM in background.
 
         Non-blocking.  When the download completes a signal is sent so
@@ -289,22 +221,22 @@ class Music:
         """
         if self._cache.lookup(query):
             entry = self._cache.lookup(query)
-            return f"'{entry['title']} - {entry['artist']}' 已在缓存中，可以直接播放。"
+            return CommandUtil.observe(
+                f"'{entry['title']} - {entry['artist']}' 已在缓存中，可以直接播放。"
+            )
 
         if query in self._downloads:
             state = self._downloads[query].get("state", "?")
-            return f"'{query}' 正在下载中（{state}）..."
+            return CommandUtil.observe(f"'{query}' 正在下载中（{state}）...")
 
         self._downloads[query] = {"state": "searching", "error": None}
         CommandUtil.create_task(self._do_download(query))
-        return f"已开始搜索 '{query}'，下载完成后会通知你。"
+        return CommandUtil.observe(f"已开始搜索 '{query}'，下载完成后会通知你。")
 
-    async def play_music(self, query: str) -> Observe | str:
+    async def play_music(self, query: str):
         """Play a previously downloaded song from cache.
 
-        Dispatches choreography based on REACHY_MINI_PERFORMANCE_MODE:
-        - auto (default): code-driven random dance picks synced to beat
-        - rich: Ghost receives a signal to generate CTML choreography inline
+        Choreography is handled separately via choreograph() → save_macro() → run_macro().
 
         :param query: same string used with download_music
         """
@@ -333,21 +265,48 @@ class Music:
         self._current_song = song
         await self._sound.play_sound(song["local_path"])
 
-        mode = os.getenv("REACHY_MINI_PERFORMANCE_MODE", "rich")
-        if mode == "rich":
-            prompt = self._gen_rich_choreography_prompt(song)
-            return CommandUtil.observe(prompt)
-        else:
-            bpm = song.get("bpm", 120)
-            duration_s = song.get("duration_s", 0)
-            runtime = ChannelCtx.runtime()
-            self._choreo_task = asyncio.create_task(
-                self._auto_choreography(bpm, duration_s, runtime)
+        macros = song.get("macros", [])
+        if not macros:
+            return CommandUtil.observe(
+                f"正在播放: {song['title']} - {song['artist']}。"
+                f"这首歌还没有编排舞蹈。请询问用户是否需要编排。"
             )
-            return (
-                f"正在播放: {song['title']} - {song['artist']}"
-                f"（BPM={bpm}，{duration_s}秒）"
+        macro_list = ", ".join(macros)
+        return CommandUtil.observe(
+            f"正在播放: {song['title']} - {song['artist']}。"
+            f"可用macro编舞名有: {macro_list}。"
+            f"只输出 <run_macro name=\"...\"/> 不要输出其他动作"
+        )
+
+    async def choreograph(self, query: str, name: str):
+        """Generate a choreography prompt for a cached song and pre-bind the macro name.
+
+        Immediately binds name → bvid via SongCache.add_macro(), then returns an
+        Observe with the choreography prompt. Ghost should respond with
+        save_macro(name="{name}", ctml__=..., mode="run").
+
+        :param query: same query used with download_music / play_music
+        :param name: macro name (must be reused in save_macro)
+        """
+        song = self._cache.lookup(query)
+        if song is None:
+            ready = self._cache.get_all_ready()
+            hint = ""
+            if ready:
+                titles = ", ".join(
+                    f"'{r['title']} - {r['artist']}'" for r in ready[:5]
+                )
+                hint = f" 缓存中已有的歌曲: {titles}"
+            return CommandUtil.observe(
+                f"'{query}' 不在缓存中。请先使用 download_music 下载。" + hint
             )
+
+        self._cache.add_macro(song["bvid"], name)
+        prompt = self._gen_rich_choreography_prompt(song)
+        prompt += (
+            f"\n\n请使用 <save_macro name=\"{name}\" mode=\"run\"> ... </save_macro> 包裹编舞内容。"
+        )
+        return CommandUtil.observe(prompt)
 
     async def search_music(self, query: str, count: int = 5) -> str:
         """Search Bilibili and return results without downloading.
@@ -368,21 +327,11 @@ class Music:
         return "\n".join(lines)
 
     async def pause_music(self) -> str:
-        if self._choreo_task and not self._choreo_task.done():
-            self._choreo_task.cancel()
-            self._choreo_task = None
         await self._sound.pause_sound()
         return "音乐已暂停。"
 
     async def resume_music(self) -> str:
         await self._sound.resume_sound()
-        if self._current_song:
-            bpm = self._current_song.get("bpm", 120)
-            duration_s = self._current_song.get("duration_s", 0)
-            runtime = ChannelCtx.runtime()
-            self._choreo_task = asyncio.create_task(
-                self._auto_choreography(bpm, duration_s, runtime)
-            )
         return "音乐已恢复播放。"
 
     async def stop_music(self) -> str:
@@ -401,6 +350,9 @@ class Music:
                 f"正在播放: {self._current_song['title']} - {self._current_song['artist']}"
                 f"（BPM={self._current_song['bpm']}）"
             )
+            macros = self._current_song.get("macros", [])
+            if macros:
+                parts.append(f"可用舞蹈: {', '.join(macros)}")
 
         for query, task in self._downloads.items():
             state = task.get("state", "?")
@@ -427,100 +379,6 @@ class Music:
 
         msg = Message.new(name="__music__").with_content(Text(text="\n".join(parts)))
         return [msg]
-
-    # ==================================================================
-    # Auto choreography (code-driven, no LLM)
-    # ==================================================================
-
-    async def _auto_choreography(
-        self, bpm: int, duration_s: float, runtime: ChannelRuntime
-    ) -> None:
-        """Code-driven choreography loop: per-bar random picks from mood pools.
-
-        All commands flow through runtime.execute_command() — the same
-        serialised command queue used by the old Performer system.
-        """
-        beat_dur = 60.0 / bpm if bpm > 0 else 0.5
-        bar_dur = beat_dur * 4
-        total_beats = int(duration_s / beat_dur) if beat_dur > 0 else 0
-
-        last_dance: str | None = None
-        last_emotion: str | None = None
-
-        bar_index = 0
-        try:
-            while self._current_song is not None:
-                current_beat = int(bar_index * 4)
-                if current_beat >= total_beats:
-                    break
-
-                mood = _resolve_mood(current_beat)
-
-                # -- Body: dance or emotion --
-                if random.random() < _DANCE_PROB.get(mood, 0.3):
-                    dance = _pick(_DANCE_POOLS.get(mood, _VERSE_DANCES), last_dance)
-                    last_dance = dance
-                    try:
-                        await runtime.execute_command("dance", kwargs={"name": dance})
-                    except Exception:
-                        self.logger.exception("Auto choreo: dance(%s) failed", dance)
-
-                elif random.random() < _EMOTION_PROB.get(mood, 0.3):
-                    emoji = _pick(_EMOTION_POOLS.get(mood, _VERSE_EMOTIONS), last_emotion)
-                    last_emotion = emoji
-                    count = 2 if random.random() < _CHAIN_EMOTION_PROB.get(mood, 0.1) else 1
-                    for _ in range(count):
-                        try:
-                            await runtime.execute_command("emotion", kwargs={"emoji": emoji})
-                        except Exception:
-                            self.logger.exception("Auto choreo: emotion(%s) failed", emoji)
-
-                # -- Head --
-                if random.random() < _HEAD_PROB.get(mood, 0.4):
-                    r = _HEAD_RANGES.get(mood, _HEAD_RANGES["verse"])
-                    yaw = round(random.uniform(*r["yaw"]), 1)
-                    pitch = round(random.uniform(*r["pitch"]), 1)
-                    dur = round(beat_dur * 2, 2)
-                    try:
-                        await runtime.execute_command(
-                            "head_move",
-                            kwargs={"yaw": yaw, "pitch": pitch, "duration": dur},
-                        )
-                    except Exception:
-                        self.logger.exception("Auto choreo: head_move failed")
-
-                # -- Antennas --
-                if random.random() < _ANTENNAS_PROB.get(mood, 0.5):
-                    r = _ANTENNAS_RANGES.get(mood, _ANTENNAS_RANGES["verse"])
-                    left = round(random.uniform(*r["left"]), 2)
-                    right = round(random.uniform(*r["right"]), 2)
-                    dur = round(beat_dur * 2, 2)
-                    try:
-                        await runtime.execute_command(
-                            "antennas_move",
-                            kwargs={"left": left, "right": right, "duration": dur},
-                        )
-                    except Exception:
-                        self.logger.exception("Auto choreo: antennas_move failed")
-
-                # -- RGB (first beat of each bar only) --
-                if bar_index % 4 == 0 and random.random() < _RGB_PROB.get(mood, 0.5):
-                    pool = _RGB_MODES.get(mood, _RGB_MODES["verse"])
-                    mode = random.choice(pool)
-                    dur = round(beat_dur * 12, 1)
-                    try:
-                        await runtime.execute_command(
-                            "bpm_flash",
-                            kwargs={"bpm": bpm, "mode": mode, "duration": dur},
-                        )
-                    except Exception:
-                        self.logger.exception("Auto choreo: bpm_flash(%s) failed", mode)
-
-                await asyncio.sleep(bar_dur)
-                bar_index += 1
-
-        except asyncio.CancelledError:
-            pass
 
     # ==================================================================
     # Rich choreography (Ghost generates CTML via signal)
@@ -557,60 +415,80 @@ class Music:
             f"风格：{energy}（BPM={bpm}，{style_hint}）\n"
             f"剩余时长：{duration_s}秒，每拍：{beat_dur}s，每小节（4拍）：{bar_dur}s\n"
             f"\n"
-            f"=== 动作语义 ===\n"
-            f"你有三类物理动作可以自由组合，每类都有明确的身体语言意图：\n"
+            f"=== 可用输出通道（各通道并行执行，互不阻塞）===\n"
             f"\n"
-            f"【dance】持续 2.6~5.8s 的完整律动段，身体做节拍性的循环或连续运动。\n"
-            f"  用在：需要持续律动感的拍段，一个 dance 覆盖 1~2 小节\n"
+            f"这是一场多通道的 CTML 演出。你输出的所有通道命令会并行执行，请在以下每个通道中都编排内容：\n"
             f"\n"
-            f"【emotion】持续约 1.5s 的瞬间姿态定格，像舞台上的一个 pose 或表情瞬间。\n"
-            f"  emotion 是比 dance 更短、更灵活的动作单元，可以单独使用，也可以连续叠加 2~3 个。\n"
-            f"  多个 emotion 连续叠加：快速变换 pose，制造高密度的表情变化\n"
-            f"  emotion 在节拍强点出现：踩准拍点的一瞬间定格，比 dance 更精准地命中节拍\n"
-            f"  用在：段落开头的姿态宣示、强拍节点的爆发、dance 之间的衔接、尾奏的收束\n"
+            f"【Channel 1: reachy_mini 身体动作】—— 主力通道，消耗时间\n"
+            f"  dance：持续 2.6~5.8s 的完整律动段，控制全身（含头部）。\n"
+            f"    具体动作列表见 dance 命令的 docstring，每个 dance 标注了实际秒数。\n"
+            f"  head_move（yaw -60~+60°，pitch -40~+40°）和 antennas_move（left/right 0.0~1.0）：\n"
+            f"    仅在无 dance 的段落使用（前奏、尾奏、sleep 留白处）。\n"
+            f"    原因：dance 接管全身包括头部，head_move/antennas_move 紧挨 dance 会被立即覆盖，\n"
+            f"    导致天线乱甩。dance 密集的段落不用 head_move/antennas_move，靠 dance 自身表现力即可。\n"
+            f"    使用时要给足够的 duration 和前后 sleep，让动作完整执行。\n"
             f"\n"
-            f"【head_move + antennas_move】身体局部的细节律动，叠加在 dance/emotion 空隙里。\n"
-            f"  head_move（yaw -60~+60°，pitch -40~+40°）：甩头、点头、侧看，强化节拍感\n"
-            f"  antennas_move（left/right 0.0~1.0）：天线摆动，增加活泼感和情绪层次\n"
-            f"  参数每次都要变，不要重复相同数值\n"
-            f"\n"
-            f"=== 段落策略（仅参考，按你对歌曲的感受调整）===\n"
-            f"  前奏 0s~{intro_end}s：antennas 低压蓄力，sleep 留白，RGB: running/chase_clear\n"
-            f"  主歌 {intro_end}s~{verse_end}s：律动流畅类 dance + 情感/开放类 emotion 自由组合\n"
-            f"  副歌 {verse_end}s~{chorus_end}s：爆发舞动类 emotion 密集出现，高能 dance，RGB: all/disco/strobe\n"
-            f"  bridge {chorus_end}s~{bridge_end}s：个性/意外类 emotion，antennas 大幅摆动，RGB: heartbeat/rainbow_pulse\n"
-            f"  尾奏 {bridge_end}s~{outro_end}s：sleep 留白，收势类 emotion 结束\n"
-            f"\n"
-            f"=== 舞蹈动作库（全部可用）===\n"
-            f"\n"
-            f"=== emotion 动作库（全部可用，每种都是真实物理动作）===\n"
-            f"\n"
-            f"=== RGB 灯光（随段落切换，每段 duration ≤ {round(beat_dur * 16, 1)}s）===\n"
-            f"<apps.body_rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
+            f"【Channel 2: RGB 灯光】—— 并行通道，不消耗时间，随段落切换\n"
+            f"  <apps.body_rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
             f"  前奏/间奏: running, chase_clear, bounce\n"
             f"  主歌: alter, gradient, heartbeat, cylon\n"
             f"  副歌/高潮: all, disco, strobe, meteor, sparkle\n"
             f"  bridge: heartbeat, rainbow_pulse, fire\n"
             f"  慢歌通用: fire, gradient, rainbow_pulse\n"
+            f"  每段 duration ≤ {round(beat_dur * 16, 1)}s\n"
             f"\n"
-            f"=== 存在机械臂channel时（**必须**穿插）===\n"
-            f"<jetarm:motion .../>\n"
-            f"=== 存在机器狗channel时（**必须**穿插）===\n"
-            f"叫声：<xgo:bark .../>\n"
-            f"动作：<xgo:action .../>或者是<xgo:move .../>\n"
+            f"【Channel 3: jetarm 机械臂】—— 并行通道，不消耗时间\n"
+            f"  <jetarm:motion .../>  如果该 channel 存在，必须在每个段落穿插机械臂动作。\n"
             f"\n"
-            f"=== 节拍停顿 ===\n"
-            f"<sleep duration=\"{beat_dur}\"/>（一拍）  <sleep duration=\"{bar_dur}\"/>（一小节）\n"
+            f"【Channel 4: xgo 机器狗】—— 并行通道，不消耗时间\n"
+            f"  叫声：<xgo:bark .../>  动作：<xgo:action .../> 或 <xgo:move .../>\n"
+            f"  如果该 channel 存在，必须在每个段落穿插机器狗动作或叫声。\n"
+            f"\n"
+            f"=== 段落编排（每个段落必须输出四个通道的内容）===\n"
+            f"\n"
+            f"每个段落至少包含：多个 dance + 1 个 RGB + 1 个 jetarm + 1 个 xgo。\n"
+            f"段落之间用明显长的 sleep（1~3s）隔开，制造呼吸感。\n"
+            f"\n"
+            f"  前奏 0s~{intro_end}s：轻缓类 dance 为主，穿插 head_move + antennas_move，sleep 较多，RGB: running/chase_clear\n"
+            f"  主歌 {intro_end}s~{verse_end}s：律动类 dance 密集，dance 之间 sleep 短（0.3~0.5s），RGB: alter/gradient/heartbeat/cylon\n"
+            f"  副歌 {verse_end}s~{chorus_end}s：高能 dance 最密集，sleep 很短（0.3~0.4s），RGB: all/disco/strobe\n"
+            f"  bridge {chorus_end}s~{bridge_end}s：变化类 dance，RGB: heartbeat/rainbow_pulse\n"
+            f"  尾奏 {bridge_end}s~{outro_end}s：收束类 dance + 末尾大段 sleep 补满剩余时间，RGB: fire/gradient\n"
+            f"\n"
+            f"=== sleep 原则（重要！）===\n"
+            f"sleep 的长度必须随段落变化，严禁每个 dance 后都写相同 sleep。\n"
+            f"  段落内部：dance 之间 sleep 0.3~0.8s。\n"
+            f"  段落切换：sleep 明显加长（1~3s），让观众感受到段落转换。\n"
+            f"  前奏/尾奏：可以有大段 sleep 留白。\n"
+            f"注意：0.2s 以下的 sleep 肉眼无法感知，等于没写。最小 sleep 不低于 0.3s。\n"
             f"\n"
             f"=== 编排原则 ===\n"
             f"1. 总时长覆盖 {duration_s}s，逐个写出每个动作，不要用 loop\n"
-            f"2. 根据音乐感受自由决定每个位置用 dance 还是 emotion，不受固定比例约束\n"
-            f"   —— 副歌高潮可以连续多个 emotion 密集爆发，主歌可以 dance 为主偶尔插 emotion\n"
-            f"   —— 让每个动作的出现都有音乐上的理由，而不是按规则填空\n"
+            f"2. 每个段落都要有：dance + RGB + jetarm + xgo，四个通道不可缺\n"
             f"3. dance 尽量用到多种不同动作，不连续重复同一个\n"
-            f"4. emotion 的 emoji 尽量丰富多变，同一 emoji 不要反复出现\n"
-            f"5. 不同段落的动作组合要有明显的情绪对比\n"
+            f"4. 不同段落的 dance 组合要有明显的情绪对比\n"
+            f"5. head_move/antennas_move 只放在无 dance 段落，dance 密集段不用\n"
             f"6. 不要说话，只输出 CTML 动作标签\n"
+            f"\n"
+            f"=== 时间预算（必须严格遵守！）===\n"
+            f"歌曲 {duration_s}s。每个 dance 约 4s（以 docstring 中标注的秒数为准）。\n"
+            f"\n"
+            f"计算公式：{duration_s}s ÷ 4s/dance = {round(duration_s / 4)} 个 dance（最少）。\n"
+            f"加上段落间的 sleep，你一共需要输出至少 {round(duration_s / 4)} 个 dance。\n"
+            f"\n"
+            f"dance 名只有 20 个左右，但你需要 {round(duration_s / 4)} 个 dance——\n"
+            f"所以必然要循环使用，只要不连续重复同一个即可。\n"
+            f"\n"
+            f"每段最少 dance 数：\n"
+            f"  前奏 0s~{intro_end}s（{intro_end}s）：至少 {max(0, round(intro_end / 4))} 个\n"
+            f"  主歌 {intro_end}s~{verse_end}s（{round(verse_end - intro_end, 1)}s）：至少 {max(1, round((verse_end - intro_end) / 4))} 个\n"
+            f"  副歌 {verse_end}s~{chorus_end}s（{round(chorus_end - verse_end, 1)}s）：至少 {max(1, round((chorus_end - verse_end) / 4))} 个\n"
+            f"  bridge {chorus_end}s~{bridge_end}s（{round(bridge_end - chorus_end, 1)}s）：至少 {max(1, round((bridge_end - chorus_end) / 4))} 个\n"
+            f"  尾奏 {bridge_end}s~{outro_end}s（{round(outro_end - bridge_end, 1)}s）：至少 {max(1, round((outro_end - bridge_end) / 4))} 个\n"
+            f"\n"
+            f"输出前自查：数一下你一共写了几个 <reachy_mini:dance .../>，必须 ≥ {round(duration_s / 4)} 个。\n"
+            f"不够就加 dance（可以循环使用 dance 名），超了就删。\n"
+            f"全部 dance 秒数 + 全部 sleep 秒数 必须 ≥ {duration_s}s。"
         )
 
         return prompt
@@ -640,11 +518,17 @@ class Music:
             self._cache.store(query, song)
             task["state"] = "ready"
 
+            macro_hint = ""
+            if not song.get("macros"):
+                macro_hint = (
+                    " 要为这首歌编排舞蹈吗？"
+                    "请使用 choreograph(query='...', name='...') 开始编排。"
+                )
             try:
                 CommandUtil.send_input_signal(
                     f"歌曲已就绪: '{song['title']} - {song['artist']}'"
                     f"（BPM={song['bpm']}，{song['duration_s']}秒）。"
-                    f"使用 play_music(query='{query}') 播放。",
+                    f"使用 play_music(query='{query}') 播放。{macro_hint}",
                     description=f"music_ready:{query}",
                 )
             except Exception:
@@ -813,20 +697,3 @@ class Music:
             self.logger.exception("Failed to download audio to %s", dest)
             return False
 
-
-# ======================================================================
-# Default mood progression (used when Ghost provides no mood_map)
-# ======================================================================
-
-def _resolve_mood(beat: int) -> str:
-    """Simple proportional progression: intro → verse → chorus → bridge → outro."""
-    if beat < 32:
-        return "intro"
-    elif beat < 128:
-        return "verse"
-    elif beat < 192:
-        return "chorus"
-    elif beat < 256:
-        return "bridge"
-    else:
-        return "outro"

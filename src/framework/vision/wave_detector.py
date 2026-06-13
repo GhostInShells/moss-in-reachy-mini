@@ -61,8 +61,8 @@ class WaveDetector:
     Detection pipeline per hand:
     1. Spatial bounding-box: reject too small (jitter) or too large (walking)
     2. Centroid drift: reject if hand translates across frame (walking person)
-    3. Direction changes: count reversals with hysteresis dead-zone
-    4. (Optional) FFT: confirm rhythmicity via spectral peak in 1.5–5 Hz band
+    3. FFT periodicity (primary): spectral peak + concentration in 1.5–5 Hz band
+    4. Direction changes (confirmation): loose count of reversals
     """
 
     def __init__(
@@ -77,18 +77,19 @@ class WaveDetector:
         # -- model --
         model_cache_dir: str | Path | None = None,
         # -- spatial --
-        window_s: float = 2.5,
-        min_displacement: float = 0.03,
+        window_s: float = 2.0,
+        min_displacement: float = 0.02,
         max_displacement: float = 0.45,
         max_centroid_drift: float = 0.15,
-        # -- direction changes --
+        # -- direction changes (loose confirmation) --
         min_direction_changes: int = 3,
-        direction_dead_zone: float = 0.01,
-        # -- FFT (supplementary) --
+        direction_dead_zone: float = 0.02,
+        # -- FFT (primary periodicity check) --
         use_fft: bool = True,
         min_freq: float = 1.5,
         max_freq: float = 5.0,
-        min_spectral_ratio: float = 3.0,
+        min_spectral_ratio: float = 2.0,
+        min_spectral_concentration: float = 0.35,
         # -- hand tracking --
         hand_lost_timeout: float = 0.5,
         max_match_distance: float = 0.20,
@@ -120,6 +121,7 @@ class WaveDetector:
         self._min_freq = min_freq
         self._max_freq = max_freq
         self._min_spectral_ratio = min_spectral_ratio
+        self._min_spectral_concentration = min_spectral_concentration
 
         # hand tracking
         self._hand_lost_timeout = hand_lost_timeout
@@ -139,6 +141,7 @@ class WaveDetector:
         self._last_amp: float = 0.0
         self._last_peak_freq: float = 0.0
         self._last_ratio: float = 0.0
+        self._last_num_hands: int = -1  # track transitions
 
     def _ensure_loaded(self) -> None:
         if self._hand_landmarker is not None:
@@ -188,9 +191,12 @@ class WaveDetector:
         result = self._hand_landmarker.detect(mp_image)
 
         num_hands = len(result.hand_landmarks) if result.hand_landmarks else 0
-        if self._detect_count % 30 == 0:
-            self._logger.debug("WaveDetector detect #%d, hands=%d, tracked=%d",
-                               self._detect_count, num_hands, len(self._hands))
+
+        # Log hand-count transitions at INFO level
+        if num_hands != self._last_num_hands:
+            self._logger.info("WaveDetector hands: %d -> %d (frame #%d, tracked=%d)",
+                             self._last_num_hands, num_hands, self._detect_count, len(self._hands))
+            self._last_num_hands = num_hands
 
         if num_hands == 0:
             # Mark all hands as lost
@@ -228,17 +234,20 @@ class WaveDetector:
         for st in self._hands:
             if len(st.samples) >= 8:
                 if self._is_waving(st.samples):
-                    self._logger.debug("WaveDetector WAVING by %s hand! disp=%.4f drift=%.4f dir=%d",
+                    self._logger.info("WaveDetector WAVING by %s hand! disp=%.4f drift=%.4f dir=%d",
                                        st.handedness, self._last_displacement,
                                        self._last_drift, self._last_direction_changes)
                     self._cooldown_until = now + self._cooldown_s
                     self._hands.clear()
                     return True
 
-        if self._detect_count % 20 == 0:
-            total_samples = sum(len(st.samples) for st in self._hands)
-            self._logger.debug("WaveDetector hands=%d tracked=%d total_samples=%d",
-                               num_hands, len(self._hands), total_samples)
+        # Periodic INFO-level summary
+        if self._detect_count % 60 == 0:
+            sample_info = ", ".join(
+                f"{st.handedness}#{i}={len(st.samples)}" for i, st in enumerate(self._hands)
+            ) if self._hands else "none"
+            self._logger.info("WaveDetector summary frame=%d mp_hands=%d tracked=%d samples=[%s]",
+                             self._detect_count, num_hands, len(self._hands), sample_info)
 
         return False
 
@@ -247,9 +256,14 @@ class WaveDetector:
     # ------------------------------------------------------------------
 
     def _is_waving(self, samples: list[tuple[float, float, float]]) -> bool:
-        """Run the hybrid detection pipeline on a hand's samples."""
+        """Run the hybrid detection pipeline on a hand's samples.
+
+        Order: spatial → drift → FFT (primary periodicity) → direction changes (loose confirm).
+        """
         xs = np.array([s[1] for s in samples])
         ys = np.array([s[2] for s in samples])
+        n = len(samples)
+        dur = samples[-1][0] - samples[0][0]
 
         # ---- 1. Spatial displacement ----
         x_range = float(np.max(xs) - np.min(xs))
@@ -258,12 +272,16 @@ class WaveDetector:
         self._last_displacement = displacement
 
         if displacement < self._min_displacement:
+            self._logger.info("WaveDetector REJECT disp=%.4f < min=%.2f (samples=%d dur=%.1fs)",
+                              displacement, self._min_displacement, n, dur)
             return False
         if displacement > self._max_displacement:
+            self._logger.info("WaveDetector REJECT disp=%.4f > max=%.2f (walking?)",
+                              displacement, self._max_displacement)
             return False
 
         # ---- 2. Centroid drift ----
-        mid = len(samples) // 2
+        mid = n // 2
         cx1 = float(np.mean(xs[:mid]))
         cy1 = float(np.mean(ys[:mid]))
         cx2 = float(np.mean(xs[mid:]))
@@ -272,25 +290,51 @@ class WaveDetector:
         self._last_drift = drift
 
         if drift > self._max_centroid_drift:
+            self._logger.info("WaveDetector REJECT drift=%.4f > max=%.2f",
+                              drift, self._max_centroid_drift)
             return False
 
-        # ---- 3. Direction changes ----
-        primary = xs if x_range >= y_range else ys
-        direction_changes = self._count_direction_changes(primary, self._direction_dead_zone)
-        self._last_direction_changes = direction_changes
-
-        if direction_changes < self._min_direction_changes:
-            return False
-
-        # ---- 4. FFT (supplementary) ----
+        # ---- 3. FFT periodicity (primary) ----
         if self._use_fft:
             is_periodic, amp, peak_freq, ratio = self._fft_check(samples)
             self._last_amp = amp
             self._last_peak_freq = peak_freq
             self._last_ratio = ratio
-            return is_periodic
+            if not is_periodic:
+                self._logger.info(
+                    "WaveDetector REJECT FFT amp=%.4f peak_freq=%.1fHz ratio=%.2f "
+                    "(need ratio>=%.1f conc>=%.2f) samples=%d dur=%.1fs disp=%.4f",
+                    amp, peak_freq, ratio,
+                    self._min_spectral_ratio, self._min_spectral_concentration,
+                    n, dur, displacement)
+                return False
 
+        # ---- 4. Direction changes (loose confirmation) ----
+        primary = xs if x_range >= y_range else ys
+        primary = self._median_filter(primary)
+        direction_changes = self._count_direction_changes(primary, self._direction_dead_zone)
+        self._last_direction_changes = direction_changes
+
+        if direction_changes < self._min_direction_changes:
+            self._logger.info("WaveDetector REJECT dir_changes=%d < min=%d (dz=%.3f) disp=%.4f",
+                              direction_changes, self._min_direction_changes,
+                              self._direction_dead_zone, displacement)
+            return False
+
+        self._logger.info("WaveDetector WAVE DETECTED! disp=%.4f drift=%.4f "
+                          "fft_freq=%.1fHz fft_ratio=%.2f dir_changes=%d samples=%d dur=%.1fs",
+                          displacement, drift, self._last_peak_freq, self._last_ratio,
+                          direction_changes, n, dur)
         return True
+
+    @staticmethod
+    def _median_filter(signal: np.ndarray, kernel: int = 3) -> np.ndarray:
+        if len(signal) < kernel:
+            return signal.copy()
+        half = kernel // 2
+        padded = np.pad(signal, half, mode='edge')
+        windows = np.lib.stride_tricks.sliding_window_view(padded, kernel)
+        return np.median(windows, axis=1)
 
     @staticmethod
     def _count_direction_changes(signal: np.ndarray, dead_zone: float) -> int:
@@ -330,7 +374,15 @@ class WaveDetector:
         return changes
 
     def _fft_check(self, samples: list[tuple[float, float, float]]) -> tuple[bool, float, float, float]:
-        """Run FFT on the dominant axis. Returns (is_periodic, amp, peak_freq, ratio)."""
+        """Run FFT on the dominant axis. Returns (is_periodic, amp, peak_freq, ratio).
+
+        Two criteria must both pass:
+        - Spectral ratio: peak power / mean power >= min_spectral_ratio
+        - Spectral concentration: fraction of band power near the peak >= min_spectral_concentration
+
+        Concentration prevents broadband noise (which lacks a single dominant frequency)
+        from passing the ratio check alone.
+        """
         ts = np.array([s[0] for s in samples])
         xs = np.array([s[1] for s in samples])
         ys = np.array([s[2] for s in samples])
@@ -359,11 +411,25 @@ class WaveDetector:
             return False, amp, 0.0, 0.0
 
         band_peak = float(np.max(fft[band]))
-        peak_freq = float(freqs[band][np.argmax(fft[band])])
+        peak_idx = int(np.argmax(fft[band]))
+        peak_freq = float(freqs[band][peak_idx])
         mean_power = float(np.mean(fft[1:]))
         ratio = band_peak / (mean_power + 1e-10)
 
-        return ratio >= self._min_spectral_ratio, amp, peak_freq, ratio
+        if ratio < self._min_spectral_ratio:
+            return False, amp, peak_freq, ratio
+
+        # Spectral concentration: how much band power is near the peak frequency.
+        # Periodic signals concentrate power; noise spreads it across the band.
+        narrow = (freqs >= peak_freq * 0.65) & (freqs <= peak_freq * 1.35)
+        narrow_power = float(np.sum(fft[narrow]))
+        band_power = float(np.sum(fft[band]))
+        concentration = narrow_power / (band_power + 1e-10)
+
+        if concentration < self._min_spectral_concentration:
+            return False, amp, peak_freq, ratio
+
+        return True, amp, peak_freq, ratio
 
     # ------------------------------------------------------------------
     # hand tracking

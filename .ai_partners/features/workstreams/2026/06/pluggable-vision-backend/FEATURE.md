@@ -487,3 +487,60 @@ class MockGestureBackend(GestureBackend):
 - `FaceTracker` 只消费归一化后的中心点坐标，无需修改。
 - 如果新增 backend 实现时需要不同的 embedding 维度（如 256-d vs 512-d），`FaceRecognizer` 的 cosine similarity 逻辑不受影响，但已保存的 `known_faces.json` 需要重新训练。这不属于本 feature 的范围。
 - Mode providers 注册方式：MOSS 启动时扫描 `providers.py` 中以 `_provider` 结尾的变量名，自动调用 `container.register()`。因此变量名必须是 `insightface_backend_provider` 和 `mediapipe_wave_backend_provider`（或类似以 `_provider` 结尾）。
+
+---
+
+## Progress
+
+> 记录 feature 实现过程中的关键变更和状态，不修改上方设计文档。
+
+### 2026-06-13: 前置优化完成
+
+重构前对当前代码库做了两项优化，后续实现 Phase 2-3 时需对齐：
+
+**1. 人脸识别模型升级：`buffalo_l` → `buffalo_m`**
+
+| 项目 | 旧值 | 新值 |
+|---|---|---|
+| 模型名 | `buffalo_l` | `buffalo_m` |
+| 推理 providers | `['CPUExecutionProvider']` | `['CoreMLExecutionProvider', 'CPUExecutionProvider']` |
+| 默认 FPS | 8.0 | 15.0 |
+
+涉及文件：`src/framework/vision/perceiver.py`（`Perceiver.__init__`）
+
+Phase 2 `InsightFaceBackend` 和 Phase 4 `InsightFaceBackendProvider` 需使用以上新默认值。
+
+**2. 挥手检测算法升级**
+
+`WaveDetector`（`src/framework/vision/wave_detector.py`）从简单方向变化计数升级为多手追踪 + 混合检测管线：
+
+- **多手追踪**：基于 handedness + 空间邻近度做跨帧手部 ID 匹配，每只手独立维护样本缓冲
+- **检测管线顺序**：空间位移 → 质心漂移 → FFT 周期性（主检测）→ 方向变化（宽松确认）
+- **FFT 频谱集中度**：新增 `min_spectral_concentration` 检测，防止宽带噪声通过 ratio 检查
+- **中值滤波**：仅用于方向变化计数（不用于 FFT 输入），去除单帧离群点
+- **当前默认参数**：
+
+| 参数 | 值 |
+|---|---|
+| `window_s` | 2.0 |
+| `min_displacement` | 0.02 |
+| `max_displacement` | 0.45 |
+| `max_centroid_drift` | 0.15 |
+| `min_direction_changes` | 3 |
+| `direction_dead_zone` | 0.02 |
+| `min_spectral_ratio` | 2.0 |
+| `min_spectral_concentration` | 0.35 |
+| `min_freq` / `max_freq` | 1.5 / 5.0 Hz |
+| `cooldown_s` | 3.0 |
+
+Phase 2 `MediaPipeWaveBackend` 内部构造 `WaveDetector` 时已包含以上逻辑，无需额外工作。
+
+### 待实现
+
+- [ ] Phase 1: 定义 `FaceBackend` / `GestureBackend` Protocol
+- [ ] Phase 2: 创建 `InsightFaceBackend` / `MediaPipeWaveBackend`
+- [ ] Phase 3: 重构 `Perceiver` 移除 insightface/mediapipe 直接依赖
+- [ ] Phase 4: IoC Provider 注册 + `channel.py` 装配
+- [ ] Phase 5: 更新 `train_face.py`
+- [ ] Phase 6: 添加 mock backends + Perceiver 集成测试
+- [ ] Phase 7: 验证

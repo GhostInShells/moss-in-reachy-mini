@@ -79,6 +79,35 @@ class _MockHandResult:
 
 # -- direction change tests --
 
+class TestMedianFilter:
+    """Test the static _median_filter method."""
+
+    def test_no_change_on_flat(self):
+        signal = np.full(20, 0.5)
+        filtered = WaveDetector._median_filter(signal)
+        assert np.allclose(filtered, 0.5)
+
+    def test_removes_single_outlier(self):
+        signal = np.full(20, 0.5)
+        signal[5] = 0.6
+        filtered = WaveDetector._median_filter(signal)
+        assert filtered[5] == 0.5  # outlier removed
+
+    def test_preserves_step(self):
+        signal = np.array([0.5] * 10 + [0.6] * 10)
+        filtered = WaveDetector._median_filter(signal)
+        # step preserved, just edge smoothed
+        assert filtered[0] == 0.5
+        assert filtered[-1] == 0.6
+
+    def test_preserves_sine_wave(self):
+        signal = np.sin(np.linspace(0, 4 * np.pi, 50)) * 0.1 + 0.5
+        filtered = WaveDetector._median_filter(signal)
+        # sine shape should be preserved
+        nz = len(signal) // 4
+        assert filtered[nz] > filtered[0]  # rising preserved
+
+
 class TestCountDirectionChanges:
     """Test the static _count_direction_changes method."""
 
@@ -199,7 +228,8 @@ class TestIsWaving:
         assert result is True
 
     def test_fft_can_reject_non_periodic(self):
-        wd = WaveDetector(use_fft=True, min_direction_changes=3)
+        wd = WaveDetector(use_fft=True, min_direction_changes=3,
+                          min_spectral_ratio=2.5, min_spectral_concentration=0.45)
         n = 20
         ts = np.linspace(0, 2.5, n)
         rng = np.random.RandomState(99)
@@ -357,16 +387,17 @@ class TestWaveDetectorConfig:
     def test_default_values(self):
         wd = WaveDetector()
         assert wd._cooldown_s == 3.0
-        assert wd._window_s == 2.5
-        assert wd._min_displacement == 0.03
+        assert wd._window_s == 2.0
+        assert wd._min_displacement == 0.02
         assert wd._max_displacement == 0.45
         assert wd._max_centroid_drift == 0.15
         assert wd._min_direction_changes == 3
-        assert wd._direction_dead_zone == 0.01
+        assert wd._direction_dead_zone == 0.02
+        assert wd._min_spectral_ratio == 2.0
+        assert wd._min_spectral_concentration == 0.35
         assert wd._use_fft is True
         assert wd._min_freq == 1.5
         assert wd._max_freq == 5.0
-        assert wd._min_spectral_ratio == 3.0
         assert wd._max_match_distance == 0.20
         assert wd._hand_lost_timeout == 0.5
 
@@ -413,19 +444,18 @@ class TestFFTCheck:
     """Test the _fft_check instance method."""
 
     def test_sine_wave_passes_fft(self):
-        wd = WaveDetector(min_freq=1.5, max_freq=5.0, min_spectral_ratio=3.0)
+        wd = WaveDetector(min_freq=1.5, max_freq=5.0, min_spectral_ratio=2.5, min_spectral_concentration=0.4)
         samples = _make_samples(2.5, 2.5, 8.0, amp=0.1, axis="x")
         ok, amp, freq, ratio = wd._fft_check(samples)
         assert ok is True
         assert 1.5 < freq < 5.0
 
     def test_noise_fails_fft(self):
-        wd = WaveDetector(min_freq=1.5, max_freq=5.0, min_spectral_ratio=3.0)
+        wd = WaveDetector(min_freq=1.5, max_freq=5.0, min_spectral_ratio=2.5, min_spectral_concentration=0.4)
         rng = np.random.RandomState(42)
         n = 20
         ts = np.linspace(0, 2.5, n)
         noise = rng.randn(n) * 0.05
         samples = [(float(ts[i]), float(noise[i]), 0.5) for i in range(n)]
         ok, _, _, ratio = wd._fft_check(samples)
-        if ok:
-            assert ratio < 5.0
+        assert ok is False  # noise should not pass concentration check

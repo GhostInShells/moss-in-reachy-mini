@@ -17,7 +17,7 @@ class FaceRecognizer:
 
     def __init__(
         self,
-        recognition_threshold: float = 0.5,
+        recognition_threshold: float = 0.45,
         known_faces_storage: Optional[Storage] = None,
     ):
         self.recognition_threshold = recognition_threshold

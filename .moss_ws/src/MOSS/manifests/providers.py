@@ -20,9 +20,9 @@ from ghoshell_moss.host.providers.audio_player_provider import AudioPlayerProvid
 from ghoshell_moss.core.resources.memory_registry import InMemoryResourceRegistryProvider
 from ghoshell_moss.host.fractal.zenoh_fractal import ZenohFractalHubProvider, ZenohFractalCellContractProvider
 
-from framework.apps.agent_task import AgentTaskProvider
 from framework.apps.memory.storage_memory import SimpleMemoryProvider
 from framework.apps.volc_websearch import VolcWebsearchProvider
+from framework.macro.repository import MacroRepositoryProvider
 
 moss_session_provider = HostSessionProvider()
 
@@ -50,5 +50,5 @@ fractal_node_provider = ZenohFractalCellContractProvider()
 
 # ===== project
 memory_provider = SimpleMemoryProvider()
-agent_task_provider = AgentTaskProvider()
 websearch_provider = VolcWebsearchProvider()
+macro_repository_provider = MacroRepositoryProvider()

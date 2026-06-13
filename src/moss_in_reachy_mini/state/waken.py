@@ -95,27 +95,26 @@ class WakenState(BaseReachyState):
             "play_music": PyCommand(
                 self._music.play_music,
                 name="play_music",
-                blocking=False,
+            ),
+            "choreograph": PyCommand(
+                self._music.choreograph,
+                name="choreograph",
             ),
             "search_music": PyCommand(
                 self._music.search_music,
                 name="search_music",
-                blocking=True,
             ),
             "pause_music": PyCommand(
                 self._music.pause_music,
                 name="pause_music",
-                blocking=True,
             ),
             "resume_music": PyCommand(
                 self._music.resume_music,
                 name="resume_music",
-                blocking=True,
             ),
             "stop_music": PyCommand(
                 self._music.stop_music,
                 name="stop_music",
-                blocking=True,
             ),
         })
 
