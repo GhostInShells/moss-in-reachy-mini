@@ -141,6 +141,12 @@ async def _iter_with_silence_timeout(
                     yield ASRResult(text=last_result.text, is_final=True)
                 break
             except StopAsyncIteration:
+                if last_result is not None and not last_result.is_final:
+                    logger.info(
+                        "ASR stream ended without is_final=True — synthesizing from last partial: %s",
+                        last_result.text,
+                    )
+                    yield ASRResult(text=last_result.text, is_final=True)
                 break
     finally:
         await agen.aclose()
@@ -204,7 +210,7 @@ async def main(matrix: Matrix) -> None:
     # 1500ms 允许正常句子间停顿，同时不会让用户等太久。
     asr_config = VolcengineASRConfig(
         sample_rate=_ASR_SAMPLE_RATE,
-        end_window_size=1500,
+        end_window_size=500,
     )
     asr = VolcengineASR(config=asr_config, logger=logger)
 
@@ -240,9 +246,11 @@ async def main(matrix: Matrix) -> None:
                 abort_event,
                 logger,
             )
+            _last_asr_text = None
             async for result in _iter_with_silence_timeout(asr.recognize(audio_gen), logger):
-                if result.text:
+                if result.text and (result.text != _last_asr_text or result.is_final):
                     logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
+                    _last_asr_text = result.text
 
                 # Emit SPEECH_STARTED on first non-empty intermediate result for
                 # attention preemption (incomplete impulse with interrupt=True).
