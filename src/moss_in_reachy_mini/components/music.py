@@ -275,7 +275,7 @@ class Music:
         return CommandUtil.observe(
             f"正在播放: {song['title']} - {song['artist']}。"
             f"可用macro编舞名有: {macro_list}。"
-            f"只输出 <run_macro name=\"...\"/> 不要输出其他动作"
+            f"只输出 <run_macro name=\"...\"/> **重点约束**：1. run_macro前面不要加任何channel path 2. 不要输出任何其他动作"
         )
 
     async def choreograph(self, query: str, name: str):
