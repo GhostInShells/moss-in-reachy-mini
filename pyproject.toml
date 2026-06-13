@@ -19,6 +19,7 @@ dependencies = [
     "librosa>=0.10.2",
     "pynput==1.8.1",
     "mediapipe>=0.10.0",
+    "scipy==1.17.1",
 ]
 
 [project.optional-dependencies]
