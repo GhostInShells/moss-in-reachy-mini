@@ -137,17 +137,17 @@ class Perceiver:
         source: FrameSource,
         recognizer: FaceRecognizer,
         *,
-        model_name: str = "buffalo_l",
+        model_name: str = "buffalo_m",
         det_thresh: float = 0.5,
         det_size: Tuple[int, int] = (480, 480),
-        fps: float = 8.0,
+        fps: float = 15.0,
         logger = None,
     ):
         self.logger = logger or logging.getLogger("Perceiver")
         self._source = source
         self.recognizer = recognizer
 
-        providers = ['CPUExecutionProvider']
+        providers = ['CoreMLExecutionProvider', 'CPUExecutionProvider']
         self._app = FaceAnalysis(name=model_name, providers=providers)
         self._app.prepare(ctx_id=-1, det_thresh=det_thresh, det_size=det_size)
         self.logger.info(f"InsightFace model '{model_name}' loaded")

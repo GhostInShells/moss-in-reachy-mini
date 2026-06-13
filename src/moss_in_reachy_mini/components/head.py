@@ -79,7 +79,7 @@ class Head:
         """
         Reset the head, watching forward
 
-        :param idle_mode: 重置后保持的空闲模式，可选："hold"（空闲时静止）、"breathing"（空闲时呼吸，推荐）、"head_tracking"（空闲时人脸追踪）
+        :param idle_mode: 重置后保持的空闲模式，可选："hold"（空闲时静止）、"breathing"（空闲时呼吸，推荐）
         :param duration: 重置时间，单位秒
         """
         self.switch_idle_mode(idle_mode)
