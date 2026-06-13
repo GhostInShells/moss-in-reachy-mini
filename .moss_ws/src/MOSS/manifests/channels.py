@@ -15,17 +15,23 @@ from ghoshell_moss import new_shell_main_channel
 from ghoshell_moss.channels.app_store_channel import AppStoreChannel
 from ghoshell_moss.channels.fractal_hub import matrix_fractal_hub_channel_factory
 from ghoshell_moss.channels.mcp_hub import MCPHubChannel
+from ghoshell_moss.core.blueprint.channel_builder import new_command
 from ghoshell_moss.core.ctml.shell.ctml_main import inject_system_primitives
 from ghoshell_moss.core.speech import SpeechChannelModule
 
 from framework.apps.agent_task import agent_task_chan
 from framework.apps.memory.storage_memory import memory_chan
 from framework.apps.volc_websearch import websearch_chan
+from framework.macro.commands import run_macro, save_macro
 
 main = new_shell_main_channel()
 
 # -- 系统原语 --------------------------------------------------
 inject_system_primitives(main, extended=True)
+
+# -- macro --------------------------------------------------
+main.build.add_command(new_command(save_macro, name="save_macro", always_observe=True))
+main.build.add_command(new_command(run_macro, name="run_macro", always_observe=True))
 
 # -- Speech --------------------------------------------------
 main.with_module(SpeechChannelModule())

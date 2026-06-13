@@ -1,16 +1,12 @@
-"""Unit tests for Music component: auto choreography, SongCache, context messages.
+"""Unit tests for Music component: SongCache, macro support, context messages,
+choreograph, and download/play flow."""
 
-Covers the inline dance/emotion/head/antennas/rgb pools, mood-based
-action selection, cache operations, and download/play flow.
-"""
-
-import asyncio
-import os
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from ghoshell_moss import Observe
 
 # Make project imports work when running from repo root
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
@@ -18,87 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from moss_in_reachy_mini.components.music import (
     SongCache,
     Music,
-    _pick,
-    _resolve_mood,
-    _DANCE_POOLS,
-    _EMOTION_POOLS,
-    _HEAD_RANGES,
-    _ANTENNAS_RANGES,
-    _RGB_MODES,
 )
-
-
-# ===================================================================
-# Helpers
-# ===================================================================
-
-
-# ===================================================================
-# _pick
-# ===================================================================
-
-class TestPick:
-    def test_avoids_consecutive_repeat(self):
-        pool = ["a", "b", "c"]
-        results = [_pick(pool, avoid="a") for _ in range(50)]
-        assert "a" not in results
-
-    def test_single_item_pool(self):
-        assert _pick(["only"]) == "only"
-        assert _pick(["only"], avoid="only") == "only"
-
-    def test_empty_pool(self):
-        assert _pick([]) == ""
-
-
-# ===================================================================
-# _resolve_mood
-# ===================================================================
-
-class TestMoodResolution:
-    def test_resolve_mood_progression(self):
-        # intro: beats < 32, verse: 32–127, chorus: 128–191, bridge: 192–255, outro: 256+
-        assert _resolve_mood(0) == "intro"
-        assert _resolve_mood(31) == "intro"
-        assert _resolve_mood(32) == "verse"
-        assert _resolve_mood(127) == "verse"
-        assert _resolve_mood(128) == "chorus"
-        assert _resolve_mood(191) == "chorus"
-        assert _resolve_mood(192) == "bridge"
-        assert _resolve_mood(255) == "bridge"
-        assert _resolve_mood(256) == "outro"
-
-
-# ===================================================================
-# Dance / emotion / head / antenas / rgb pools
-# ===================================================================
-
-class TestPools:
-    def test_dance_pools_per_mood(self):
-        for mood in ["intro", "verse", "chorus", "bridge", "outro"]:
-            assert len(_DANCE_POOLS[mood]) > 0, f"{mood} dance pool is empty"
-
-    def test_emotion_pools_per_mood(self):
-        for mood in ["intro", "verse", "chorus", "bridge", "outro"]:
-            assert len(_EMOTION_POOLS[mood]) > 0, f"{mood} emotion pool is empty"
-
-    def test_head_ranges_well_formed(self):
-        for mood in ["intro", "verse", "chorus", "bridge", "outro"]:
-            r = _HEAD_RANGES[mood]
-            assert r["yaw"][0] < r["yaw"][1]
-            assert r["pitch"][0] < r["pitch"][1]
-
-    def test_antennas_ranges_in_0_1(self):
-        for mood in ["intro", "verse", "chorus", "bridge", "outro"]:
-            r = _ANTENNAS_RANGES[mood]
-            assert 0 <= r["left"][0] <= 1.0
-            assert 0 <= r["left"][1] <= 1.0
-            assert 0 <= r["right"][0] <= 1.0
-            assert 0 <= r["right"][1] <= 1.0
-
-    def test_rgb_modes_well_formed(self):
-        for mood in ["intro", "verse", "chorus", "bridge", "outro"]:
-            assert len(_RGB_MODES[mood]) > 0, f"{mood} RGB modes empty"
 
 
 # ===================================================================
@@ -198,68 +114,6 @@ class TestSongCache:
 
 
 # ===================================================================
-# Auto choreography (inline, no engine/performer abstraction)
-# ===================================================================
-
-class TestAutoChoreography:
-    def _make_music(self, tmp_path):
-        sound = MagicMock()
-        mini = MagicMock()
-        return Music(sound, mini, tmp_path / "cache", body=MagicMock(), head=MagicMock(),
-                     antennas=MagicMock(), rgb=MagicMock())
-
-    @pytest.mark.asyncio
-    async def test_loop_stops_when_current_song_cleared(self, tmp_path):
-        music = self._make_music(tmp_path)
-        runtime = MagicMock()
-        runtime.execute_command = AsyncMock()
-
-        music._current_song = {"title": "test", "artist": "test", "bpm": 120, "duration_s": 999}
-        task = asyncio.create_task(music._auto_choreography(120, 999, runtime))
-        await asyncio.sleep(0.1)
-        music._current_song = None  # simulate stop
-        await task
-        # Should exit cleanly
-
-    @pytest.mark.asyncio
-    async def test_stops_at_end_of_duration(self, tmp_path):
-        music = self._make_music(tmp_path)
-        runtime = MagicMock()
-        runtime.execute_command = AsyncMock()
-
-        music._current_song = {"title": "test", "artist": "test", "bpm": 600, "duration_s": 0.2}
-        # At 600 BPM, beat_dur = 0.1, bar_dur = 0.4, total_beats = 2 → 0 bars
-        await music._auto_choreography(600, 0.2, runtime)
-        # executor may or may not be called depending on timing
-
-    @pytest.mark.asyncio
-    async def test_calls_execute_commands(self, tmp_path):
-        music = self._make_music(tmp_path)
-        runtime = MagicMock()
-        runtime.execute_command = AsyncMock()
-
-        music._current_song = {"title": "test", "artist": "test", "bpm": 300, "duration_s": 5}
-        # 300 BPM: beat_dur = 0.2, bar_dur = 0.8, total_beats = 25 → 6 bars
-        task = asyncio.create_task(music._auto_choreography(300, 5, runtime))
-        await asyncio.sleep(2.0)
-        music._current_song = None
-        await task
-        assert runtime.execute_command.call_count > 0
-
-    @pytest.mark.asyncio
-    async def test_cancel_stops_gracefully(self, tmp_path):
-        music = self._make_music(tmp_path)
-        runtime = MagicMock()
-        runtime.execute_command = AsyncMock()
-
-        music._current_song = {"title": "test", "artist": "test", "bpm": 120, "duration_s": 999}
-        task = asyncio.create_task(music._auto_choreography(120, 999, runtime))
-        await asyncio.sleep(0.2)
-        task.cancel()
-        await task  # should not raise
-
-
-# ===================================================================
 # Music.context_messages
 # ===================================================================
 
@@ -267,7 +121,7 @@ class TestMusicContextMessages:
     def _make_music(self, tmp_path):
         sound = MagicMock()
         mini = MagicMock()
-        return Music(sound, mini, tmp_path / "cache", body=None, head=None, antennas=None)
+        return Music(sound, mini, tmp_path / "cache")
 
     @pytest.mark.asyncio
     async def test_empty_when_nothing_playing(self, tmp_path):
@@ -319,7 +173,7 @@ class TestMusicIntegration:
     async def test_download_music_cache_hit(self, tmp_path, monkeypatch):
         sound = MagicMock()
         mini = MagicMock()
-        music = Music(sound, mini, tmp_path / "cache", body=None, head=None, antennas=None)
+        music = Music(sound, mini, tmp_path / "cache")
 
         audio_path = tmp_path / "test.m4a"
         audio_path.write_bytes(b"fake audio")
@@ -334,13 +188,14 @@ class TestMusicIntegration:
         })
 
         result = await music.download_music("周杰伦 晴天")
-        assert "已在缓存中" in result
+        assert isinstance(result, Observe)
+        assert "已在缓存中" in str(result)
 
     @pytest.mark.asyncio
     async def test_download_music_starts_background_task(self, tmp_path, monkeypatch):
         sound = MagicMock()
         mini = MagicMock()
-        music = Music(sound, mini, tmp_path / "cache", body=None, head=None, antennas=None)
+        music = Music(sound, mini, tmp_path / "cache")
 
         tasks_created = []
         def fake_create_task(coro):
@@ -352,14 +207,292 @@ class TestMusicIntegration:
         )
 
         result = await music.download_music("新歌")
-        assert "已开始搜索" in result
+        assert isinstance(result, Observe)
+        assert "已开始搜索" in str(result)
         assert len(tasks_created) == 1
 
     @pytest.mark.asyncio
     async def test_play_music_not_in_cache(self, tmp_path):
         sound = MagicMock()
         mini = MagicMock()
-        music = Music(sound, mini, tmp_path / "cache", body=None, head=None, antennas=None)
+        music = Music(sound, mini, tmp_path / "cache")
 
         result = await music.play_music("不存在的歌")
+        assert isinstance(result, Observe)
         assert "不在缓存中" in str(result)
+
+    @pytest.mark.asyncio
+    async def test_play_music_returns_string_not_observe(self, tmp_path):
+        sound = MagicMock()
+        sound.play_sound = AsyncMock()
+        mini = MagicMock()
+        music = Music(sound, mini, tmp_path / "cache")
+
+        audio = tmp_path / "test.m4a"
+        audio.write_bytes(b"fake audio")
+        music._cache.store("test", {
+            "bvid": "BV_test",
+            "title": "测试", "artist": "test",
+            "local_path": str(audio),
+            "bpm": 120, "duration_s": 30, "beat_times": [0.0, 0.5],
+        })
+
+        # Fresh store() sets macros=[], so no choreography — returns Observe with prompt
+        result = await music.play_music("test")
+        assert isinstance(result, Observe)
+        assert "编排" in str(result)
+        assert music._choreo_task is None
+
+    @pytest.mark.asyncio
+    async def test_play_music_with_macros_returns_observe_with_hint(self, tmp_path):
+        sound = MagicMock()
+        sound.play_sound = AsyncMock()
+        mini = MagicMock()
+        music = Music(sound, mini, tmp_path / "cache")
+
+        audio = tmp_path / "test.m4a"
+        audio.write_bytes(b"fake audio")
+        music._cache.store("test", {
+            "bvid": "BV_test",
+            "title": "测试", "artist": "test",
+            "local_path": str(audio),
+            "bpm": 120, "duration_s": 30, "beat_times": [0.0, 0.5],
+        })
+        music._cache.add_macro("BV_test", "dance_v1")
+
+        result = await music.play_music("test")
+        assert isinstance(result, Observe)
+        assert "可用macro编舞名有" in str(result)
+        assert "run_macro" in str(result)
+
+
+# ===================================================================
+# SongCache macros
+# ===================================================================
+
+class TestSongCacheMacros:
+    @pytest.fixture
+    def cache(self, tmp_path):
+        return SongCache(tmp_path / "music_cache")
+
+    def test_add_macro_persists(self, cache, tmp_path):
+        audio = tmp_path / "song.m4a"
+        audio.write_bytes(b"fake audio")
+        entry = {
+            "bvid": "BV_macro_test",
+            "title": "song", "artist": "artist",
+            "local_path": str(audio),
+        }
+        cache.store("query", entry)
+        cache.add_macro("BV_macro_test", "dance_v1")
+        result = cache.lookup("query")
+        assert result["macros"] == ["dance_v1"]
+
+    def test_add_macro_idempotent(self, cache, tmp_path):
+        audio = tmp_path / "song.m4a"
+        audio.write_bytes(b"fake audio")
+        entry = {
+            "bvid": "BV_dup", "title": "s", "artist": "a",
+            "local_path": str(audio),
+        }
+        cache.store("q", entry)
+        cache.add_macro("BV_dup", "v1")
+        cache.add_macro("BV_dup", "v1")
+        cache.add_macro("BV_dup", "v1")
+        result = cache.lookup("q")
+        assert result["macros"] == ["v1"]
+
+    def test_add_macro_nonexistent_bvid_noop(self, cache):
+        cache.add_macro("BV_ghost", "v1")
+        assert cache.lookup_by_bvid("BV_ghost") is None
+
+    def test_remove_macro_persists(self, cache, tmp_path):
+        audio = tmp_path / "song.m4a"
+        audio.write_bytes(b"fake audio")
+        entry = {
+            "bvid": "BV_rm", "title": "s", "artist": "a",
+            "local_path": str(audio),
+        }
+        cache.store("q", entry)
+        cache.add_macro("BV_rm", "v1")
+        cache.add_macro("BV_rm", "v2")
+        cache.remove_macro("BV_rm", "v1")
+        result = cache.lookup("q")
+        assert result["macros"] == ["v2"]
+
+    def test_remove_macro_nonexistent_noop(self, cache):
+        cache.remove_macro("BV_ghost", "v1")  # should not raise
+
+    def test_store_preserves_existing_macros(self, cache, tmp_path):
+        audio = tmp_path / "song.m4a"
+        audio.write_bytes(b"fake audio")
+        entry = {
+            "bvid": "BV_preserve", "title": "s", "artist": "a",
+            "local_path": str(audio),
+        }
+        cache.store("q", entry)
+        cache.add_macro("BV_preserve", "v1")
+
+        # Re-store (simulating re-download)
+        new_entry = {
+            "bvid": "BV_preserve", "title": "s updated", "artist": "a",
+            "local_path": str(audio),
+        }
+        cache.store("q2", new_entry)
+        result = cache.lookup("q2")
+        assert result["macros"] == ["v1"]
+        assert result["title"] == "s updated"
+
+    def test_store_initializes_empty_macros(self, cache, tmp_path):
+        audio = tmp_path / "song.m4a"
+        audio.write_bytes(b"fake audio")
+        entry = {
+            "bvid": "BV_new", "title": "new", "artist": "a",
+            "local_path": str(audio),
+        }
+        cache.store("q", entry)
+        result = cache.lookup("q")
+        assert result["macros"] == []
+
+    def test_backward_compat_no_macros_field(self, cache, tmp_path):
+        """Old index.json without macros field loads and auto-initializes."""
+        audio = tmp_path / "old.m4a"
+        audio.write_bytes(b"fake audio")
+        cache._index["BV_old"] = {
+            "bvid": "BV_old", "title": "old", "artist": "a",
+            "local_path": str(audio),
+        }
+        cache._queries["old"] = "BV_old"
+        cache._save()
+
+        cache2 = SongCache(cache._dir)
+        result = cache2.lookup("old")
+        assert result is not None
+        assert "macros" not in result  # old entry untouched
+        # store() with setdefault adds macros on re-store
+        cache2.store("old", result)
+        assert cache2.lookup("old")["macros"] == []
+
+
+# ===================================================================
+# choreograph
+# ===================================================================
+
+class TestChoreograph:
+    def _make_music(self, tmp_path):
+        sound = MagicMock()
+        mini = MagicMock()
+        return Music(sound, mini, tmp_path / "cache")
+
+    @pytest.mark.asyncio
+    async def test_returns_prompt_for_cached_song(self, tmp_path):
+        music = self._make_music(tmp_path)
+        audio = tmp_path / "test.m4a"
+        audio.write_bytes(b"fake audio")
+        music._cache.store("周杰伦 晴天", {
+            "bvid": "BV_choreo",
+            "title": "晴天", "artist": "周杰伦",
+            "bpm": 120, "duration_s": 269,
+            "beat_times": [0.0, 0.5],
+            "local_path": str(audio),
+        })
+
+        result = await music.choreograph("周杰伦 晴天", "晴天_v1")
+        assert isinstance(result, Observe)
+        assert "晴天" in str(result)
+        assert "save_macro" in str(result)
+        assert 'name="晴天_v1"' in str(result)
+
+    @pytest.mark.asyncio
+    async def test_pre_binds_macro_name(self, tmp_path):
+        music = self._make_music(tmp_path)
+        audio = tmp_path / "test.m4a"
+        audio.write_bytes(b"fake audio")
+        music._cache.store("test", {
+            "bvid": "BV_bind",
+            "title": "t", "artist": "a",
+            "bpm": 100, "duration_s": 60,
+            "beat_times": [0.0],
+            "local_path": str(audio),
+        })
+
+        await music.choreograph("test", "my_dance")
+        cached = music._cache.lookup("test")
+        assert "my_dance" in cached["macros"]
+
+    @pytest.mark.asyncio
+    async def test_unknown_song_returns_observe(self, tmp_path):
+        music = self._make_music(tmp_path)
+        result = await music.choreograph("不存在的歌", "v1")
+        assert isinstance(result, Observe)
+        assert "不在缓存中" in str(result)
+
+
+# ===================================================================
+# context_messages macros
+# ===================================================================
+
+class TestContextMessagesMacros:
+    def _make_music(self, tmp_path):
+        sound = MagicMock()
+        mini = MagicMock()
+        return Music(sound, mini, tmp_path / "cache")
+
+    @pytest.mark.asyncio
+    async def test_shows_available_macros(self, tmp_path):
+        music = self._make_music(tmp_path)
+        music._current_song = {
+            "title": "晴天", "artist": "周杰伦", "bpm": 120,
+            "macros": ["晴天_v1", "晴天_slow"],
+        }
+        msgs = await music.context_messages()
+        text = str(msgs[0])
+        assert "可用舞蹈" in text
+        assert "晴天_v1" in text
+        assert "晴天_slow" in text
+
+    @pytest.mark.asyncio
+    async def test_no_macros_when_list_empty(self, tmp_path):
+        music = self._make_music(tmp_path)
+        music._current_song = {
+            "title": "晴天", "artist": "周杰伦", "bpm": 120,
+            "macros": [],
+        }
+        msgs = await music.context_messages()
+        text = str(msgs[0])
+        assert "可用舞蹈" not in text
+
+    @pytest.mark.asyncio
+    async def test_no_macros_when_key_missing(self, tmp_path):
+        music = self._make_music(tmp_path)
+        music._current_song = {
+            "title": "晴天", "artist": "周杰伦", "bpm": 120,
+        }
+        msgs = await music.context_messages()
+        text = str(msgs[0])
+        assert "可用舞蹈" not in text
+
+
+# ===================================================================
+# pause / resume simplification
+# ===================================================================
+
+class TestPauseResumeSimple:
+    def _make_music(self, tmp_path):
+        sound = MagicMock()
+        sound.pause_sound = AsyncMock()
+        sound.resume_sound = AsyncMock()
+        mini = MagicMock()
+        return Music(sound, mini, tmp_path / "cache")
+
+    @pytest.mark.asyncio
+    async def test_pause_only_pauses_audio(self, tmp_path):
+        music = self._make_music(tmp_path)
+        await music.pause_music()
+        music._sound.pause_sound.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_resume_only_resumes_audio(self, tmp_path):
+        music = self._make_music(tmp_path)
+        await music.resume_music()
+        music._sound.resume_sound.assert_called_once()
