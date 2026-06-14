@@ -1,15 +1,15 @@
-# IoC Provider 声明 — 声明"这个接口由这个工厂生产"。
-# 在此文件中定义 Provider 实例，Matrix 启动时自动发现并注入 IoC 容器。
+import os
 from MOSS.manifests.providers import *
 
-from moss_in_reachy_mini.audio.mixer import AudioMixerProvider
-from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayerProvider
-from moss_in_reachy_mini.camera.frame_source import ReachyMiniFrameSourceProvider
-from moss_in_reachy_mini.moss import ReachyMiniProvider
-from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorkerProvider
+if os.environ.get("MOSS_REACHY_MINI_ENABLED", "1") != "0":
+    from moss_in_reachy_mini.audio.mixer import AudioMixerProvider
+    from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayerProvider
+    from moss_in_reachy_mini.camera.frame_source import ReachyMiniFrameSourceProvider
+    from moss_in_reachy_mini.moss import ReachyMiniProvider
+    from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorkerProvider
 
-reachy_mini_provider = ReachyMiniProvider()
-player_service_provider = ReachyMiniStreamPlayerProvider()
-audio_mixer_provider = AudioMixerProvider()
-frame_source_provider = ReachyMiniFrameSourceProvider()
-video_recorder_worker_provider = VideoRecorderWorkerProvider()
+    reachy_mini_provider = ReachyMiniProvider()
+    player_service_provider = ReachyMiniStreamPlayerProvider()
+    audio_mixer_provider = AudioMixerProvider()
+    frame_source_provider = ReachyMiniFrameSourceProvider()
+    video_recorder_worker_provider = VideoRecorderWorkerProvider()

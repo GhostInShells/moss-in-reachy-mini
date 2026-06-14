@@ -1,6 +1,11 @@
-# Default mode 的 main channel — 从零构建标准 shell main channel。
-# 如需复用全局 main，改为 from MOSS.manifests.channels import main。
+import os
 from MOSS.manifests.channels import *
-from moss_in_reachy_mini.channel import reachy_mini_chan
+from moss_in_reachy_mini.chatroom_reply import chatroom_reply_chan
 
-main.import_channels(reachy_mini_chan)
+extra_channels = [chatroom_reply_chan]
+
+if os.environ.get("MOSS_REACHY_MINI_ENABLED", "1") != "0":
+    from moss_in_reachy_mini.channel import reachy_mini_chan
+    extra_channels.append(reachy_mini_chan)
+
+main.import_channels(*extra_channels)

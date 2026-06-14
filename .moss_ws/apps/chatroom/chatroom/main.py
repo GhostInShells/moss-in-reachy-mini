@@ -10,6 +10,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import ConfigType, LocalStorage, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_moss.core.blueprint.mindflow import Priority
 from pydantic import Field
 
 
@@ -21,6 +22,7 @@ class ChatroomConfig(ConfigType):
     room_id: str = Field(default="love_show", description="Zenoh 聊天室房间 ID，两端必须相同")
     ghost_name: str = Field(default="", description="本端 Ghost 名称，用于消息中的 sender 标识；空则取 matrix.this.address")
     max_history: int = Field(default=20, description="context_messages 返回的最大消息条数")
+    exclude_senders: list[str] = Field(default_factory=list, description="额外需要过滤的 sender 列表，用于过滤本机 host-cell 发送的消息")
 
 
 async def main(matrix: Matrix) -> None:
@@ -73,13 +75,15 @@ async def main(matrix: Matrix) -> None:
             msg = orjson.loads(sample.payload.to_bytes())
         except Exception:
             return
-        if msg.get("sender") == sender_name:
-            return  # 过滤自己发出的消息
+        msg_sender = msg.get("sender", "")
+        if msg_sender == sender_name or msg_sender in config.exclude_senders:
+            return  # 过滤自己发出的消息（包括本机 host-cell chatroom_reply）
         history.append(msg)
         signal_text = f"[chatroom] [{msg.get('sender', '?')}]: {msg.get('text', '')}"
         matrix.session.add_input_signal(
             signal_text,
             description="chatroom:remote_message",
+            priority=Priority.WARNING,  # > NOTICE(1), B 消息抢占弹幕处理
         )
 
     async def _startup():
