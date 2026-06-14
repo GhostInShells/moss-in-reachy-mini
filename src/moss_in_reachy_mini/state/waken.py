@@ -133,9 +133,8 @@ class WakenState(BaseReachyState):
         self._perceiver.exit_motion()
         self._head_tracker.resume_track_lost()
         idle_start = time.time()
-        head_task = None
+        head_task = asyncio.create_task(self._head.on_idle())
         try:
-            head_task = asyncio.create_task(self._head.on_idle())
             while not head_task.done():
                 await asyncio.wait([head_task], timeout=1.0)
 
@@ -161,12 +160,11 @@ class WakenState(BaseReachyState):
                         await runtime.execute_command("switch_state", kwargs={"name": "boring"})
                     return
         except asyncio.CancelledError:
+            if not head_task.done():
+                head_task.cancel()
             self._head_tracker.suppress_track_lost()
             self._perceiver.enter_motion()
             raise
-        finally:
-            if head_task is not None and not head_task.done():
-                head_task.cancel()
         self.logger.info("WakenState.on_idle Exit")
 
     def _send_signal(self, evt) -> None:
