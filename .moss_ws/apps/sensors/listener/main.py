@@ -207,10 +207,10 @@ async def main(matrix: Matrix) -> None:
 
     # -- ASR (16kHz 是语音识别的标准采样率; 如果 capture 不是 16kHz 则重采样) --
     # end_window_size: 静音判停阈值。默认 500ms 对对话场景太短，用户稍微换气就被切断。
-    # 1500ms 允许正常句子间停顿，同时不会让用户等太久。
+    # 700ms 允许正常句子间停顿，同时不会让用户等太久。
     asr_config = VolcengineASRConfig(
         sample_rate=_ASR_SAMPLE_RATE,
-        end_window_size=500,
+        end_window_size=700,
     )
     asr = VolcengineASR(config=asr_config, logger=logger)
 
