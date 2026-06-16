@@ -2,19 +2,18 @@ import logging
 import threading
 import time
 from collections import deque
-from typing import Optional, Tuple
+from typing import Optional
 
 import cv2
 import numpy as np
-from insightface.app import FaceAnalysis
-from insightface.data import image as insight_image
 from numpy.typing import NDArray
 
+from framework.vision.face_backend import FaceBackend
 from framework.vision.frame_source import FrameSource
+from framework.vision.gesture_backend import GestureBackend
 from framework.vision.models import Perception, Position
 from framework.vision.presence_detector import PresenceDetector, PresenceEvent
 from framework.vision.recognizer import FaceRecognizer
-from framework.vision.wave_detector import WaveDetector
 
 
 class FaceTracker:
@@ -130,16 +129,15 @@ class FaceTracker:
 
 
 class Perceiver:
-    """视觉感知核心。持有 InsightFace + MediaPipe 等模型，独立线程做人脸检测/识别/手势/存在感，产出 Perception 快照。"""
+    """视觉感知核心。通过可插拔 backend 做人脸检测/识别/手势/存在感，产出 Perception 快照。"""
 
     def __init__(
         self,
         source: FrameSource,
         recognizer: FaceRecognizer,
         *,
-        model_name: str = "buffalo_m",
-        det_thresh: float = 0.5,
-        det_size: Tuple[int, int] = (480, 480),
+        face_backend: FaceBackend,
+        gesture_backend: GestureBackend,
         fps: float = 15.0,
         logger = None,
     ):
@@ -147,10 +145,8 @@ class Perceiver:
         self._source = source
         self.recognizer = recognizer
 
-        providers = ['CoreMLExecutionProvider', 'CPUExecutionProvider']
-        self._app = FaceAnalysis(name=model_name, providers=providers)
-        self._app.prepare(ctx_id=-1, det_thresh=det_thresh, det_size=det_size)
-        self.logger.info(f"InsightFace model '{model_name}' loaded")
+        self._face_backend = face_backend
+        self._gesture_backend = gesture_backend
 
         self._fps = max(1.0, float(fps))
         self._latest: Perception | None = None
@@ -158,7 +154,6 @@ class Perceiver:
 
         # -- detectors --
         self._presence_detector = PresenceDetector(disappear_threshold=3.0)
-        self._wave_detector = WaveDetector(logger=self.logger)
         self._face_tracker = FaceTracker()
 
         # -- event queue (thread-safe) --
@@ -175,7 +170,7 @@ class Perceiver:
         if self._thread is not None:
             return
         self._stop_event.clear()
-        self._wave_detector.ensure_loaded_async()
+        self._gesture_backend.prepare_async()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
         self.logger.debug("Perceiver started")
@@ -184,7 +179,8 @@ class Perceiver:
         self._stop_event.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
-        self._wave_detector.close()
+        self._gesture_backend.close()
+        self._face_backend.close()
         self._source.close()
         self.logger.debug("Perceiver stopped")
 
@@ -223,16 +219,7 @@ class Perceiver:
 
     def extract_embedding(self, face_img: NDArray[np.uint8]) -> Optional[NDArray[np.float32]]:
         """从人脸图像提取特征向量。face_img: RGB 格式。"""
-        try:
-            bgr_img = cv2.cvtColor(face_img, cv2.COLOR_RGB2BGR)
-            faces = self._app.get(bgr_img)
-            insight_image.ImageCache.data.clear()
-            if len(faces) > 0:
-                return faces[0].normed_embedding.astype(np.float32)
-            return None
-        except Exception:
-            self.logger.exception("Error extracting face embedding")
-            return None
+        return self._face_backend.extract_embedding(face_img)
 
     def crop_face_from_bbox(
         self,
@@ -276,25 +263,18 @@ class Perceiver:
                     time.sleep(0.01)
                     continue
 
-                faces = self._app.get(frame.copy())
-                insight_image.ImageCache.data.clear()
+                face_results = self._face_backend.detect_faces(frame.copy())
 
-                # -- extract face info: (center_x, center_y, name, bbox, embedding, confidence) --
-                h, w = frame.shape[:2]
+                # -- extract face info: (name, bbox, embedding, confidence) --
                 face_dets: list[dict] = []
-                for face in faces:
-                    embedding = face.normed_embedding.astype(np.float32)
-                    name, _score = self.recognizer.match(embedding)
-                    center_x = (face.bbox[0] + face.bbox[2]) / 2.0
-                    center_y = (face.bbox[1] + face.bbox[3]) / 2.0
-                    norm_x = (center_x / w) * 2.0 - 1.0
-                    norm_y = (center_y / h) * 2.0 - 1.0
+                for face in face_results:
+                    name, _score = self.recognizer.match(face.embedding)
                     face_dets.append({
                         "name": name,
-                        "center": np.array([norm_x, norm_y], dtype=np.float32),
+                        "center": face.center_norm,
                         "bbox": face.bbox,
-                        "embedding": embedding,
-                        "confidence": face.det_confidence,
+                        "embedding": face.embedding,
+                        "confidence": face.confidence,
                     })
 
                 # -- face tracking: assign stable IDs to all faces --
@@ -345,15 +325,13 @@ class Perceiver:
                         self.push_event(evt)
 
                 # -- wave detection (every frame for FFT sample density) --
-                if self._wave_detector.is_ready:
-                    try:
-                        self.logger.debug("Perceiver calling wave_detector.detect(), version=%d", self._version)
-                        if self._wave_detector.detect(frame):
-                            self.logger.info("Perceiver event: user_waving")
-                            self.push_event(PresenceEvent("user_waving", "", time.monotonic()))
-                    except Exception:
-                        self.logger.warning("wave_detector.detect() crashed!")
-                        self.logger.exception("WaveDetector crash in loop")
+                try:
+                    if self._gesture_backend.detect(frame):
+                        self.logger.info("Perceiver event: user_waving")
+                        self.push_event(PresenceEvent("user_waving", "", time.monotonic()))
+                except Exception:
+                    self.logger.warning("gesture_backend.detect() crashed!")
+                    self.logger.exception("GestureBackend crash in loop")
 
             except Exception:
                 self.logger.exception("Perceiver loop error")

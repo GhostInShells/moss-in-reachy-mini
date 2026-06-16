@@ -3,6 +3,7 @@ from pathlib import Path
 import cv2
 from ghoshell_moss.contracts import LocalWorkspace, Storage
 
+from framework.vision.backends import InsightFaceBackend
 from framework.vision.perceiver import Perceiver
 from framework.vision.recognizer import FaceRecognizer
 
@@ -68,15 +69,27 @@ def main():
         known_faces_storage=ws.configs().sub_storage("face_recognizer")
     )
 
-    # Standalone: create a Perceiver for extraction only
-    # Use a mock frame source since we only need extract_embedding
     class _DummyFrameSource:
         def get_frame(self):
             return None
         def close(self):
             pass
 
-    face_perceiver = Perceiver(source=_DummyFrameSource(), recognizer=face_recognizer)
+    class _DummyGestureBackend:
+        def detect(self, frame):
+            return False
+        def prepare_async(self):
+            pass
+        def close(self):
+            pass
+
+    face_backend = InsightFaceBackend(model_name="buffalo_m")
+    face_perceiver = Perceiver(
+        source=_DummyFrameSource(),
+        recognizer=face_recognizer,
+        face_backend=face_backend,
+        gesture_backend=_DummyGestureBackend(),
+    )
 
     from_storage(face_perceiver, face_recognizer, ws.runtime().sub_storage("vision").sub_storage("faces"))
 
