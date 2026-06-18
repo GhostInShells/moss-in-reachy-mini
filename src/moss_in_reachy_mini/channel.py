@@ -65,12 +65,27 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
         from framework.vision.perceiver import Perceiver
         from framework.vision.recognizer import FaceRecognizer
         from framework.vision.frame_source import FrameSource
+        from framework.vision.face_backend import FaceBackend
+        from framework.vision.gesture_backend import GestureBackend
 
         face_recognizer = FaceRecognizer(
             known_faces_storage=ws.configs().sub_storage("face_recognizer"),
         )
         frame_source = container.force_fetch(FrameSource)
-        face_perceiver = Perceiver(source=frame_source, recognizer=face_recognizer, logger=log)
+        face_backend = container.force_fetch(FaceBackend)
+        gesture_backend = container.force_fetch(GestureBackend)
+        # Trigger synchronous model loading now. This mirrors the old
+        # FaceAnalysis.prepare() call that used to live in Perceiver.__init__
+        # and provides the ~10s window for ReachyMini WiFi to stabilise
+        # before WakenState calls enable_motors() / wake_up().
+        face_backend.prepare_async()
+        face_perceiver = Perceiver(
+            source=frame_source,
+            recognizer=face_recognizer,
+            face_backend=face_backend,
+            gesture_backend=gesture_backend,
+            logger=log,
+        )
         face_perceiver.start()
         head_tracker = HeadTracker(mini, face_perceiver, logger=log)
     except Exception as e:
