@@ -7,11 +7,13 @@ import asyncio
 import logging
 import os
 
+from dotenv import load_dotenv
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
 from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 
+load_dotenv()
 
 async def main(matrix: Matrix) -> None:
     logger = matrix.logger or logging.getLogger("moss.audio_capture")
