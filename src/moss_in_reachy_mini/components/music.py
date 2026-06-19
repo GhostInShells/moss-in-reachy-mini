@@ -332,7 +332,7 @@ class Music:
     Dance channels are discovered via positive identification (no blocklist):
     1. Self (the channel this code runs in — ``reachy_mini``)
     2. Remote-hardware proxies (``DuplexChannelProxy`` — ``xgo``, ``jetarm``)
-    3. ``apps.body_rgb`` explicitly allowlisted
+    3. ``apps.bodies_rgb`` explicitly allowlisted
 
     New hardware lands at root level and is auto-discovered with zero config.
     One song = one interleaved macro covering all available channels.
@@ -342,7 +342,7 @@ class Music:
     # Nested app channels must be explicitly listed — root-level
     # channels (direct children of main) are auto-discovered.
     _DANCE_APP_CHANNELS = frozenset({
-        "apps.body_rgb",
+        "apps.bodies_rgb",
     })
 
     def __init__(
@@ -381,7 +381,7 @@ class Music:
         1. **Self** — the channel this code runs inside (``reachy_mini``).
         2. **Remote-hardware proxies** — ``DuplexChannelProxy`` instances
            (``xgo``, ``jetarm``, …).  New proxy hardware is auto-discovered.
-        3. **``apps.body_rgb``** — the sole nested app with physical output.
+        3. **``apps.bodies_rgb``** — the sole nested app with physical output.
 
         Everything else (``apps``, ``memory``, ``websearch``, ``sensors.*``,
         ``reachy_mini.sound``, …) is implicitly excluded because it matches
@@ -841,8 +841,8 @@ class Music:
             f"  <reachy_mini:emotion emoji=\"😊\"/>\n"
             f"  <reachy_mini:dance name=\"side_to_side_sway\"/>\n"
         )
-        if "rgb" in str(channels) or "body_rgb" in str(channels):
-            interleave_guide += f"  <apps.body_rgb:bpm_flash bpm=\"{bpm}\" mode=\"chase_clear\" duration=\"6\"/>\n"
+        if "rgb" in str(channels) or "bodies_rgb" in str(channels):
+            interleave_guide += f"  <apps.bodies_rgb:bpm_flash bpm=\"{bpm}\" mode=\"chase_clear\" duration=\"6\"/>\n"
         if "xgo" in str(channels):
             interleave_guide += f"  <xgo:action action_name=\"wave_hand\"/>\n"
         if "jetarm" in str(channels):
@@ -856,8 +856,8 @@ class Music:
         )
         if "xgo" in str(channels):
             interleave_guide += f"  <xgo:action action_name=\"sit_down\"/>\n"
-        if "rgb" in str(channels) or "body_rgb" in str(channels):
-            interleave_guide += f"  <apps.body_rgb:blackout duration=\"2\"/>\n"
+        if "rgb" in str(channels) or "bodies_rgb" in str(channels):
+            interleave_guide += f"  <apps.bodies_rgb:blackout duration=\"2\"/>\n"
         interleave_guide += (
             f"\n"
             f"规则：\n"
@@ -876,12 +876,12 @@ class Music:
     def _channel_matches(name: str, kind: str) -> bool:
         """Check if a discovered channel *name* is of the given *kind*.
 
-        Handles both short names (``rgb``) and full paths (``apps.body_rgb``).
+        Handles both short names (``rgb``) and full paths (``apps.bodies_rgb``).
         """
         if name == kind:
             return True
-        # Full-path variants: "apps.body_rgb" matches "rgb", etc.
-        if kind == "rgb" and name.endswith((".body_rgb", "_rgb")):
+        # Full-path variants: "apps.bodies_rgb" matches "rgb", etc.
+        if kind == "rgb" and name.endswith((".bodies_rgb", "_rgb")):
             return True
         return False
 
@@ -980,8 +980,8 @@ class Music:
         return (
             f"\n=== RGB 灯光规则 ===\n"
             f"\n"
-            f"在你的交织 CTML 中，灯光部分使用 apps.body_rgb 通道。\n"
-            f"命令格式：<apps.body_rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
+            f"在你的交织 CTML 中，灯光部分使用 apps.bodies_rgb 通道。\n"
+            f"命令格式：<apps.bodies_rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
             f"把这些灯光命令和 reachy_mini 的 dance/emotion 命令交织排列。\n"
             f"\n"
             f"【歌曲段落时间轴】\n"

@@ -119,7 +119,7 @@
 **加了新 hardware（如机械臂）**：`play_music` 自动检测到新 channel，删除旧 macro，返回新 prompt。编好即加入。
 
 **绝对不要做的事**：
-- 自己手写 `<reachy_mini:dance .../>` 或 `<apps.body_rgb:bpm_flash .../>` — 这是最严重的错误
+- 自己手写 `<reachy_mini:dance .../>` 或 `<apps.bodies_rgb:bpm_flash .../>` — 这是最严重的错误
 - 自己输出 `<run_macro name="..."/>` — 系统自动执行，你不需要管
 - 只编 reachy_mini 不编 rgb——signal 里列出几个声部你就编几个
 

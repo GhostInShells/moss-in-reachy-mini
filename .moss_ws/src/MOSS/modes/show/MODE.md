@@ -1,6 +1,6 @@
 ---
 apps: []
-bringup_apps: ["body/rgb", "sensors/audio_capture", "sensors/listener"]
+bringup_apps: ["bodies/rgb", "sensors/audio_capture", "sensors/listener"]
 ctml_version: ''
 description: 'Show/演出模式：全通道联动，舞台级灯光，高能表演'
 name: show
@@ -41,7 +41,7 @@ instruction: |
 
   ## 可用 Channel
   - reachy_mini: dance, emotion, head_move, antennas_move, play_music
-  - apps.body_rgb: bpm_flash, breath, rainbow
+  - apps.bodies_rgb: bpm_flash, breath, rainbow
   - jetarm: 机械臂动作
   - xgo: 机器狗动作（🚫 不要 bark、不要 pee）
   - 没有的 channel 不用管，编舞系统会自动跳过
