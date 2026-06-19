@@ -111,9 +111,11 @@ class Body:
                     Text(text=f"本轮你生成的dance={name}是错误的，下次记得使用列表里正确的dance")
                 )]
             )
-        await self.mini.async_play_move(DanceMove(name))
+        move = DanceMove(name)
+        final_pose, _, _ = move.evaluate(max(move.duration - 1e-2, 0))
+        await self.mini.async_play_move(move)
         await self.mini.async_play_move(move=HeadMove(
-            self.mini.get_current_head_pose(),
+            final_pose,
             create_head_pose(),
         ))
         return CommandTaskResult(
@@ -154,9 +156,12 @@ class Body:
                 )]
             )
 
-        await self.mini.async_play_move(RecordedMove(move=params)),
+        recorded = RecordedMove(move=params)
+        final_t = max(min(recorded.duration - 1e-2, recorded.timestamps[-1] - 1e-3), 0)
+        final_pose, _, _ = recorded.evaluate(final_t)
+        await self.mini.async_play_move(recorded)
         await self.mini.async_play_move(move=HeadMove(
-            self.mini.get_current_head_pose(),
+            final_pose,
             create_head_pose(),
         ))
         return CommandTaskResult(

@@ -127,7 +127,6 @@ _EXCITED_KEYWORDS = ["DJ", "蹦迪", "嗨歌", "电音", "劲爆", "舞曲", "re
                       "说唱", "rap", "Rap", "嘻哈", "重金属", "朋克",
                       "蹦", "燥", "炸", "燃", "派对"]
 
-
 def _infer_mood(bpm: int, title: str = "", *, features: dict | None = None) -> str:
     """Infer song mood from audio features, not just BPM.
 
@@ -1248,4 +1247,3 @@ class Music:
         except Exception:
             self.logger.exception("Failed to download audio to %s", dest)
             return False
-

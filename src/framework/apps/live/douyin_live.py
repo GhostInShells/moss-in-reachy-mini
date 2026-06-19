@@ -391,12 +391,15 @@ class DouyinLive(DouyinLiveWebFetcher):
         self.logger.info(f"收到礼物：{user_name} {gift_name}x{gift_cnt}")
 
         # 创建合并事件
+        # 小礼物使用P2优先级，放入event_buffer与chat一起批量处理
+        # 中大礼物使用P0优先级，放入realtime_queue立即处理
+        event_priority = Priority.P2 if event_type == DouyinLiveEventType.small_gift else Priority.P0
         event = DouyinLiveEvent(
             user_id=user_id,
             user_name=user_name,
             event_type=event_type,
             content=f"{gift_name}（钻石={gift_cnt}）",
-            priority=Priority.P0
+            priority=event_priority
         )
 
         # 添加到事件缓冲区
