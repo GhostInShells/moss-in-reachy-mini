@@ -5,14 +5,11 @@ from typing import List, Dict, Optional
 
 import numpy as np
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_container import Provider, IoCContainer, INSTANCE, Container
 from numpy import typing as npt
 
 from reachy_mini import ReachyMini
 from reachy_mini.motion.move import Move
 from reachy_mini.utils.interpolation import time_trajectory
-
-from ghoshell_moss import PyChannel, Message, Text
 
 
 class AntennasMove(Move):
@@ -46,10 +43,9 @@ class AntennasMove(Move):
         return None, np.array([r_rad, l_rad]), None
 
 class Antennas:
-    def __init__(self, mini: ReachyMini, container: IoCContainer=None):
+    def __init__(self, mini: ReachyMini, logger: LoggerItf = None):
         self.mini = mini
-        self._container = Container(parent=container)
-        self.logger = self._container.get(LoggerItf) or logging.getLogger("Antennas")
+        self.logger = logger or logging.getLogger("Antennas")
 
 
     async def move(self, left: float=0, right: float=0, duration: float=2.0):
@@ -87,10 +83,3 @@ class Antennas:
         return r_degree, l_degree
 
 
-class AntennasProvider(Provider[Antennas]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        mini = con.force_fetch(ReachyMini)
-        return Antennas(mini, con)

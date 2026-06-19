@@ -1,4 +1,0 @@
-# from class: framework.apps.session.storage_session:MetaConfig
-current_session_id: 0e6017a3-ba72-4671-976c-fb03a4026fa7
-max_tokens: -1
-turn_rounds: 3

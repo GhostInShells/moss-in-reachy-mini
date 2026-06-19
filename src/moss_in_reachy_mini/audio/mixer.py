@@ -1,5 +1,6 @@
 import logging
 import os
+import queue
 import threading
 import time
 from collections import deque
@@ -12,7 +13,7 @@ from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32, safe_int
 
-logger = logging.getLogger(__name__)
+# logger = logging.getLogger(__name__)
 
 
 def _ensure_2d_f32(data: np.ndarray) -> np.ndarray:
@@ -41,6 +42,50 @@ class _Source:
     buffers: deque[np.ndarray]
     enabled: bool = True
     closed: bool = False
+
+
+@dataclass
+class _OutputSubscriber:
+    name: str
+    q: "queue.Queue[np.ndarray]"
+    drop_policy: str  # "drop_new" | "drop_oldest"
+    closed: threading.Event
+
+
+class OutputSubscription:
+    """Handle returned by AudioMixer.subscribe_output()."""
+
+    def __init__(self, mixer: "AudioMixer", sub: _OutputSubscriber):
+        self._mixer = mixer
+        self._sub = sub
+
+    @property
+    def rate(self) -> int:
+        return self._mixer.sample_rate()
+
+    @property
+    def channels(self) -> int:
+        return self._mixer.channels()
+
+    def get(self, timeout: float | None = None) -> np.ndarray:
+        return self._sub.q.get(timeout=timeout)
+
+    def get_nowait(self) -> np.ndarray:
+        return self._sub.q.get_nowait()
+
+    def task_done(self) -> None:
+        self._sub.q.task_done()
+
+    def drain(self) -> None:
+        while True:
+            try:
+                self._sub.q.get_nowait()
+                self._sub.q.task_done()
+            except queue.Empty:
+                break
+
+    def close(self) -> None:
+        self._mixer._unsubscribe_output(self)
 
 
 class AudioMixer:
@@ -374,6 +419,7 @@ class AudioMixerProvider(Provider[AudioMixer]):
     def factory(self, con: IoCContainer) -> AudioMixer:
         mini = con.force_fetch(ReachyMini)
         mixer = AudioMixer(mini, logger=con.get(LoggerItf))
+        mixer.start()
         # Lazy start: do not open the PortAudio output stream at process boot.
         # On some platforms, keeping an output stream open can prevent other
         # PortAudio clients (e.g. PyAudio microphone capture for ASR/PTT) from

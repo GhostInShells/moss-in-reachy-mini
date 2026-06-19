@@ -27,7 +27,7 @@ from .async_states import (
 from .async_pyaudio_input import AsyncPyAudioInput
 from .async_volcengine_bm import AsyncVocEngineBigModelASR
 from .configs import ListenerConfig
-from .callbacks import AsyncLoggerCallback
+from .async_concepts import AsyncLoggerCallback
 
 
 class AsyncListenerServiceImpl(AsyncListenerService):

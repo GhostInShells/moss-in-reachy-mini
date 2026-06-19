@@ -22,7 +22,7 @@ from .async_concepts import (
     AsyncRecognizer,
     Recognition,
 )
-from .callbacks import AsyncLoggerCallback
+from .async_concepts import AsyncLoggerCallback
 from .volcengine_bm_protocol import (
     VolcanoBigModelASRConfig,
     connect,

@@ -4,27 +4,27 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import List
 
-from ghoshell_common.contracts import Workspace, Storage, FileStorage
-from ghoshell_container import INSTANCE, IoCContainer, Provider
-from ghoshell_moss import Channel, PyChannel, Message, Text
+from ghoshell_moss import PyChannel, Message, Text
+from ghoshell_moss.contracts import Storage, LoggerItf
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
 
-logger = logging.getLogger(__name__)
-
-
 class Sound:
-    def __init__(self, mini: ReachyMini, player: ReachyMiniAudioFilePlayer, mixer: AudioMixer, storage: FileStorage) -> None:
+    def __init__(
+        self,
+        mini: ReachyMini,
+        player: ReachyMiniAudioFilePlayer,
+        mixer: AudioMixer,
+        storage: Storage,
+        logger: LoggerItf = None,
+    ) -> None:
         self._mini = mini
         self._storage = storage
         self._player = player
         self._mixer = mixer
-
-    def set_on_finish(self, callback: Callable[[str], None]) -> None:
-        """Register a callback invoked (from worker thread) when playback finishes normally."""
-        self._player._on_finish = callback
+        self.logger = logger or logging.getLogger(__name__)
 
     def set_on_finish(self, callback: Callable[[str], None]) -> None:
         """Register a callback invoked (from worker thread) when playback finishes normally."""
@@ -34,8 +34,6 @@ class Sound:
         p = Path(sound_file)
         if p.is_absolute():
             return p
-
-        self._storage.dir("", recursive=False)
 
         audio_dir = Path(self._storage.abspath()).resolve()
         candidate = (audio_dir / p).resolve()
@@ -96,7 +94,8 @@ class Sound:
         return ("Play a sound (local file or URL). "
                 "If it's a relative path, it is resolved under assets/audio/. "
                 "Supports pause/resume/stop via corresponding commands."
-                f"@param sound_file: sound filename; The available files are as follows: {list(self._storage.dir('', recursive=False))}")
+                f"@param sound_file: sound filename; The available files are as follows: "
+                f"{[p.name for p in Path(self._storage.abspath()).iterdir() if p.is_file()]}")
 
     async def play_sound(self, sound_file: str) -> None:
         """Play audio (file or URL) by decoding to PCM and streaming to Reachy Mini."""
@@ -108,7 +107,7 @@ class Sound:
             source = sound_file
         else:
             path = self._resolve_sound_path(sound_file)
-            logger.info("Playing audio file: %s", path)
+            self.logger.info("Playing audio file: %s", path)
             if not path.exists():
                 audio_dir = Path(self._storage.abspath())
                 raise FileNotFoundError(
@@ -159,7 +158,7 @@ class Sound:
         return f"音量已调小到{pct}%"
 
     async def context_messages(self) -> List[Message]:
-        msg = Message.new(role="user", name="__sound__")
+        msg = Message.new(name="__sound__")
         pct = int(self._mixer.volume() * 100)
         status = await asyncio.to_thread(self._player.status)
         msg.with_content(
@@ -221,17 +220,18 @@ class Sound:
         return chan
 
 
+from ghoshell_container import IoCContainer, Provider
+
+
 class SoundProvider(Provider[Sound]):
+
     def singleton(self) -> bool:
         return True
 
-    def factory(self, con: IoCContainer) -> INSTANCE:
+    def factory(self, con: IoCContainer) -> Sound:
         mini = con.force_fetch(ReachyMini)
-        ws = con.force_fetch(Workspace)
-        sound_storage: FileStorage|Storage = ws.assets().sub_storage("audio")
-        player = ReachyMiniAudioFilePlayer(mini)
+        player = con.force_fetch(ReachyMiniAudioFilePlayer)
         mixer = con.force_fetch(AudioMixer)
-        # Route play_sound to mixer to allow mixing with TTS.
-        player._mixer = mixer  # type: ignore[attr-defined]
-        sound = Sound(mini, player, mixer, sound_storage)
-        return sound
+        storage = con.force_fetch(Storage)
+        logger = con.force_fetch(LoggerItf)
+        return Sound(mini, player, mixer, storage, logger=logger)

@@ -1,63 +1,61 @@
+"""Music search, download, playback with macro-based choreography.
+
+Architecture
+------------
+download_music(query)   — search + download + BPM analysis (background)
+play_music(query)       — cache-only playback, auto-executes macro or returns
+                          a mixed-choreography prompt for Ghost to fill in
+clear_choreography(query) — delete the saved macro so the next play regenerates
+context_messages()      — exposes download queue, ready songs & playing state
+
+Choreography flow
+-----------------
+1. Ghost calls play_music(query="...")
+2. If a macro exists and its channels match → auto-execute (Ghost does nothing)
+3. If no macro or channels changed → delete old macro, return a mixed-choreography
+   prompt covering ALL available channels (reachy_mini + rgb + xgo + ...)
+4. Ghost generates ONE interleaved CTML, wraps it in
+   <save_macro name="song_{bvid}" mode="run"> and saves+executes immediately
+5. macro_channels is recorded so the next play detects hardware changes
+"""
+
 import asyncio
 import json
 import logging
-import math
 import os
-import random
 import re
 import time
 from pathlib import Path
-from typing import List
 
 import av
 import librosa
 import numpy as np
 import requests
-from ghoshell_common.contracts import Workspace
-from ghoshell_container import INSTANCE, IoCContainer, Provider
-from ghoshell_moss import Message, Text
-from reachy_mini_dances_library import DanceMove
-from reachy_mini_dances_library.collection.dance import AVAILABLE_MOVES
+from ghoshell_moss import Message, Text, Observe
+from ghoshell_moss.core import ChannelCtx, CommandUtil, MOSShell
+from ghoshell_moss.core.concepts.command import CommandStackResult
 
-from framework.abcd.agent_event import CTMLAgentEvent, ReactAgentEvent, ProgramInputAgentEvent
-from framework.abcd.agent_hub import EventBus
-from framework.moss_contrib.ctml_repo import CtmlRepo
 from moss_in_reachy_mini.components.sound import Sound
 
-logger = logging.getLogger(__name__)
-
-# Performance mode constants
-_LOOP_TARGET_SECONDS = 20.0  # loop 模式每个循环单元的目标时长（秒）
-
-# auto 模式舞蹈列表（按 BPM 分快慢）
-_AUTO_FAST_DANCES = [
-    "headbanger_combo", "chicken_peck", "yeah_nod", "neck_recoil",
-    "grid_snap", "sharp_side_tilt", "chin_lead",
-]
-_AUTO_SLOW_DANCES = [
-    "pendulum_swing", "side_to_side_sway", "simple_nod", "head_tilt_roll",
-    "groovy_sway_and_roll", "uh_huh_tilt", "side_glance_flick",
-]
-_AUTO_RGB_MODES = ["all", "alter", "running", "gradient", "meteor", "sparkle", "bounce", "strobe", "fire", "chase_clear", "cylon", "heartbeat", "disco", "rainbow_pulse"]
-
+_MAX_SINGLE_SONG_DURATION = 600
 _BILIBILI_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    ),
     "Referer": "https://www.bilibili.com",
 }
 
-# Max duration (seconds) for a single song. Longer clips are likely compilations.
-_MAX_SINGLE_SONG_DURATION = 600
-
-# Head reset after each dance adds ~0.5s
-_HEAD_RESET_OVERHEAD = 0.5
-
-# ------------------------------------------------------------------
+# ======================================================================
 # Audio analysis
-# ------------------------------------------------------------------
+# ======================================================================
 
+def _analyze_audio(path: str, *, logger: logging.Logger) -> dict:
+    """Extract audio features for mood inference and beat detection.
 
-def _analyze_audio(path: str) -> dict:
-    """Analyze a local audio file and return duration_s, bpm, and beat_times."""
+    Returns a dict with at least: bpm, beat_times, duration_s,
+    rms_energy, spectral_centroid, zero_crossing_rate.
+    """
     result: dict = {"duration_s": 0.0, "bpm": 0, "beat_times": []}
     try:
         container = av.open(path)
@@ -66,141 +64,1123 @@ def _analyze_audio(path: str) -> dict:
             container.close()
             return result
 
-        if stream.duration and stream.time_base:
-            result["duration_s"] = round(float(stream.duration * stream.time_base), 1)
-
         sample_rate = stream.rate or 22050
         samples: list[np.ndarray] = []
         for frame in container.decode(audio=0):
-            arr = frame.to_ndarray().mean(axis=0)  # mono
+            arr = frame.to_ndarray().mean(axis=0)
             samples.append(arr)
+
+        # -- duration: try multiple sources before closing --
+        if stream.duration and stream.time_base:
+            result["duration_s"] = round(float(stream.duration * stream.time_base), 1)
+        if result["duration_s"] <= 0 and container.duration:
+            result["duration_s"] = round(float(container.duration / av.time_base), 1)
+
         container.close()
 
         if not samples:
             return result
 
         audio = np.concatenate(samples).astype(np.float32)
+
+        # Estimate duration from samples as last resort.
+        if result["duration_s"] <= 0:
+            result["duration_s"] = round(len(audio) / sample_rate, 1)
+
+        # -- BPM + beat tracking --
         tempo, beats = librosa.beat.beat_track(y=audio, sr=sample_rate)
         beat_times = librosa.frames_to_time(beats, sr=sample_rate)
-
         result["bpm"] = int(round(float(np.atleast_1d(tempo)[0])))
         result["beat_times"] = beat_times.tolist()
+
+        # -- RMS energy (overall loudness → intensity) --
+        rms = librosa.feature.rms(y=audio).flatten()
+        result["rms_mean"] = float(np.mean(rms))
+        result["rms_var"] = float(np.var(rms))
+
+        # -- Spectral centroid (brightness → timbre) --
+        centroid = librosa.feature.spectral_centroid(y=audio, sr=sample_rate).flatten()
+        result["centroid_mean"] = float(np.mean(centroid))
+        result["centroid_var"] = float(np.var(centroid))
+
+        # -- Zero-crossing rate (noisiness / percussiveness) --
+        zcr = librosa.feature.zero_crossing_rate(y=audio).flatten()
+        result["zcr_mean"] = float(np.mean(zcr))
     except Exception:
         logger.exception("Failed to analyze audio: %s", path)
     return result
 
 
-# ------------------------------------------------------------------
-# MusicSearch class
-# ------------------------------------------------------------------
+# ======================================================================
+# BeatGrid — shared time base for multi-track choreography
+# ======================================================================
 
 
-class MusicSearch:
-    """Search music via Bilibili and play through the existing Sound component."""
+# Keywords that override BPM-based mood inference.
+_CALM_KEYWORDS = ["治愈", "抒情", "安静", "睡前", "轻音乐", "钢琴", "吉他",
+                   "慢歌", "伤感", "温柔", "入睡", "冥想", "民谣", "古风慢",
+                   "纯音乐", "摇篮", "晚安", "放松", "舒缓", "慢摇",
+                   "雨", "下雨", "眼泪", "离别", "想念", "思念", "夜里",
+                   "深夜", "一个人", "孤单", "寂寞", "回忆", "往事"]
+_EXCITED_KEYWORDS = ["DJ", "蹦迪", "嗨歌", "电音", "劲爆", "舞曲", "remix",
+                      "Remix", "现场", "live", "Live", "演唱会", "摇滚",
+                      "说唱", "rap", "Rap", "嘻哈", "重金属", "朋克",
+                      "蹦", "燥", "炸", "燃", "派对"]
 
-    def __init__(self, sound: Sound, workspace: Workspace, eventbus: EventBus, ctml_repo: CtmlRepo) -> None:
-        self._sound = sound
-        self._eventbus = eventbus
-        self._ctml_repo = ctml_repo
-        self._emotion_descriptions: dict[str, str] = self._load_emotion_descriptions(workspace)
-        self._cache_dir = Path(workspace.runtime().abspath()) / "music_cache"
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
-        self._index_path = self._cache_dir / "index.json"
-        self._index: dict = self._load_index()
-        self._session: requests.Session | None = None
+def _infer_mood(bpm: int, title: str = "", *, features: dict | None = None) -> str:
+    """Infer song mood from audio features, not just BPM.
 
-        # Playlist state
-        self._playlist: list[dict] = []
-        self._playlist_index: int = 0
-        self._current_song: dict | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
+    Multi-dimensional: combines BPM, RMS energy, spectral centroid
+    (brightness), and zero-crossing rate.  Title keywords still take
+    highest priority because they carry semantic intent.
+    """
+    # 1. Title keywords — strongest signal (check calm first to avoid
+    #    excited keywords inside calm titles).
+    title_lower = title.lower()
+    for kw in _CALM_KEYWORDS:
+        if kw in title:
+            return "calm"
+    for kw in _EXCITED_KEYWORDS:
+        if kw in title_lower:
+            return "excited"
 
-        # Beat-sync: playback start time (monotonic) for beat alignment
-        self._playback_start_time: float | None = None
+    # 2. Multi-feature energy score (0.0 = calm → 1.0 = excited).
+    if features:
+        # Normalize each feature to [0, 1].
+        bpm_norm = min(1.0, max(0.0, (bpm - 60) / 140))       # 60→0, 200→1
+        rms_norm = min(1.0, max(0.0, features.get("rms_mean", 0.0) * 10))
+        centroid_norm = min(1.0, max(0.0, (features.get("centroid_mean", 1000) - 500) / 3000))
+        zcr_norm = min(1.0, max(0.0, features.get("zcr_mean", 0.0) * 10))
+        rms_var_norm = min(1.0, max(0.0, features.get("rms_var", 0.0) * 50))
 
-        # Prefetch state
-        self._pending_results: list[dict] = []  # Search results not yet downloaded
-        self._prefetch_task: asyncio.Task | None = None
-
-        # Duration limiting
-        self._duration_timer: asyncio.Task | None = None
-        self._per_song_duration: float = -1.0  # -1 means play full song
-
-        # Continuous mode: when True, system prompts LLM to pick next song after each finishes
-        self._continuous: bool = False
-
-        # Guard flag: prevents _on_playback_finish callback from firing during intentional stops
-        self._stopping: bool = False
-
-        # Set by stop_music() to reject stale continuous callbacks from queued events
-        self._music_stopped: bool = False
-
-        # Last successfully played song — retained after playback ends for save_performance
-        self._last_song: dict | None = None
-
-        # Whether to skip saved choreography and regenerate (set per play_music call)
-        self._refresh: bool = False
-
-        # auto/loop mode background task
-        self._perf_task: asyncio.Task | None = None
-
-        # Register playback finish callback
-        self._sound.set_on_finish(self._on_playback_finish)
-
-    # ------------------------------------------------------------------
-    # Cache helpers
-    # ------------------------------------------------------------------
-
-    def _load_index(self) -> dict:
-        if self._index_path.exists():
-            try:
-                return json.loads(self._index_path.read_text(encoding="utf-8"))
-            except Exception:
-                logger.warning("Failed to load music cache index, starting fresh")
-        return {}
-
-    @staticmethod
-    def _load_emotion_descriptions(workspace: Workspace) -> dict[str, str]:
-        """从 reachy_mini_emotions/*.json 读取每个 emotion 的 description 字段。返回 {name: description}"""
-        result = {}
-        try:
-            storage = workspace.configs().sub_storage("reachy_mini_emotions")
-            for filename in storage.dir("", False):
-                if not filename.endswith(".json"):
-                    continue
-                name = filename[:-5]  # strip .json
-                try:
-                    data = json.loads(storage.get(filename))
-                    desc = data.get("description", "")
-                    if desc:
-                        result[name] = desc
-                except Exception:
-                    pass
-        except Exception:
-            logger.warning("Failed to load emotion descriptions")
-        return result
-
-    def _save_index(self) -> None:
-        self._index_path.write_text(
-            json.dumps(self._index, ensure_ascii=False, indent=2),
-            encoding="utf-8",
+        # Weighted score: centroid (brightness) is the strongest
+        # indicator of energy after BPM.  Sad/calm songs are darker.
+        score = (
+            bpm_norm * 0.25 +
+            centroid_norm * 0.30 +
+            rms_norm * 0.20 +
+            zcr_norm * 0.15 +
+            rms_var_norm * 0.10
         )
 
-    def _lookup_cache_by_bvid(self, bvid: str) -> dict | None:
-        for entry in self._index.values():
-            if entry.get("bvid") == bvid and entry.get("local_path") and Path(entry["local_path"]).exists():
+        if score >= 0.65:
+            return "excited"
+        elif score >= 0.25:
+            return "neutral"
+        else:
+            return "calm"
+
+    # 3. Fallback to BPM only (for pre-feature songs).
+    if bpm >= 130:
+        return "excited"
+    elif bpm >= 90:
+        return "neutral"
+    else:
+        return "calm"
+
+
+def _estimate_sections(duration_s: float) -> dict[str, tuple[float, float]]:
+    """Estimate song structure (intro/verse/chorus/bridge/outro) by duration ratios.
+
+    Standard pop-song proportions: intro 12%, verse 33%, chorus 30%,
+    bridge 13%, outro 12%.
+    """
+    d = duration_s
+    return {
+        "intro":  (0.0,               round(d * 0.12, 1)),
+        "verse":  (round(d * 0.12, 1), round(d * 0.45, 1)),
+        "chorus": (round(d * 0.45, 1), round(d * 0.75, 1)),
+        "bridge": (round(d * 0.75, 1), round(d * 0.88, 1)),
+        "outro":  (round(d * 0.88, 1), round(d, 1)),
+    }
+
+
+def build_beat_grid(song: dict, mood: str = "") -> dict:
+    """Build a shared BeatGrid from analyzed song data.
+
+    The BeatGrid is the immutable time base that all tracks share.
+    Every track's sleep/duration is computed against the same BPM,
+    so parallel tracks stay in sync without a central clock.
+
+    :param song: dict with bpm, beat_times, duration_s
+    :param mood: explicit mood override, or "" to auto-infer from BPM
+    :return: BeatGrid dict
+    """
+    bpm = song.get("bpm", 120)
+    duration = song.get("duration_s", 0)
+    beat_times = song.get("beat_times", [])
+    beat_interval = round(60.0 / bpm, 3) if bpm > 0 else 0.5
+    bar_interval = round(beat_interval * 4, 2)
+    resolved_mood = mood or _infer_mood(bpm, song.get("title", ""), features=song)
+
+    return {
+        "bpm": bpm,
+        "beat_interval": beat_interval,
+        "bar_interval": bar_interval,
+        "beat_times": beat_times,
+        "sections": _estimate_sections(duration),
+        "duration_s": duration,
+        "mood": resolved_mood,
+    }
+
+
+# ======================================================================
+# SongCache — bvid-keyed storage with query→bvid reverse index
+# ======================================================================
+
+class SongCache:
+    """Persistent song cache keyed by Bilibili video ID (bvid).
+
+    Maintains a *query* → *bvid* reverse index.  Each song entry stores
+    a beat_grid and the single interleaved macro (``macro_name`` +
+    ``macro_channels``) that covers all hardware channels.
+    """
+
+    def __init__(self, cache_dir: Path, *, logger: logging.Logger | None = None):
+        self._dir = Path(cache_dir)
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._path = self._dir / "index.json"
+        self._index: dict[str, dict] = {}       # bvid → entry
+        self._queries: dict[str, str] = {}       # query  → bvid
+        self._logger = logger or logging.getLogger(__name__)
+        self._load()
+
+    def lookup(self, query: str) -> dict | None:
+        """Look up a cached song by its original search query."""
+        bvid = self._queries.get(query)
+        if bvid:
+            entry = self._index.get(bvid)
+            if entry and self._local_exists(entry):
+                return entry
+        # Fallback: bidirectional substring match on title.
+        q = query.lower()
+        for bvid, entry in self._index.items():
+            t = entry.get("title", "").lower()
+            if not t or not self._local_exists(entry):
+                continue
+            if q in t or t in q:
+                self._queries[query] = bvid
+                self._save()
                 return entry
         return None
 
-    def _lookup_cache(self, query: str) -> dict | None:
-        entry = self._index.get(query)
-        if entry and entry.get("local_path") and Path(entry["local_path"]).exists():
+    def lookup_by_bvid(self, bvid: str) -> dict | None:
+        entry = self._index.get(bvid)
+        if entry and self._local_exists(entry):
             return entry
         return None
 
-    # ------------------------------------------------------------------
-    # Bilibili session + search + audio extraction (synchronous)
-    # ------------------------------------------------------------------
+    def get_all_ready(self) -> list[dict]:
+        return [e for e in self._index.values() if self._local_exists(e)]
+
+    def store(self, query: str, entry: dict) -> None:
+        """Store a new song entry, preserving an existing beat_grid."""
+        bvid = entry["bvid"]
+        existing = self._index.get(bvid)
+        if existing:
+            entry.setdefault("beat_grid", existing.get("beat_grid"))
+        else:
+            entry.setdefault("beat_grid", build_beat_grid(entry))
+
+        self._index[bvid] = entry
+        self._queries[query] = bvid
+        self._save()
+
+    def mark_no_dance(self, bvid: str) -> None:
+        """Mark a song so play_music never triggers auto-choreograph."""
+        entry = self._index.get(bvid)
+        if entry is None:
+            return
+        entry["_no_dance"] = True
+        self._save()
+
+    # ---- internal ----
+
+    def _local_exists(self, entry: dict) -> bool:
+        lp = entry.get("local_path")
+        return bool(lp and Path(lp).exists())
+
+    def _load(self) -> None:
+        if self._path.exists():
+            try:
+                data = json.loads(self._path.read_text(encoding="utf-8"))
+            except Exception:
+                self._logger.warning("Corrupt cache index, starting fresh")
+                return
+            if isinstance(data, dict):
+                if "index" in data and "queries" in data:
+                    self._index = data["index"]
+                    self._queries = data["queries"]
+                else:
+                    self._index = data
+
+    def _save(self) -> None:
+        payload = {"index": self._index, "queries": self._queries}
+        self._path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+
+# ======================================================================
+# Music
+# ======================================================================
+
+class Music:
+    """Music playback with macro-based choreography via Ghost.
+
+    Dance channels are discovered via positive identification (no blocklist):
+    1. Self (the channel this code runs in — ``reachy_mini``)
+    2. Remote-hardware proxies (``DuplexChannelProxy`` — ``xgo``, ``jetarm``)
+    3. ``apps.body_rgb`` explicitly allowlisted
+
+    New hardware lands at root level and is auto-discovered with zero config.
+    One song = one interleaved macro covering all available channels.
+    """
+
+    # App channels that ARE choreographable (physical output).
+    # Nested app channels must be explicitly listed — root-level
+    # channels (direct children of main) are auto-discovered.
+    _DANCE_APP_CHANNELS = frozenset({
+        "apps.body_rgb",
+    })
+
+    def __init__(
+        self,
+        sound: Sound,
+        mini,
+        cache_dir: str | Path,
+        *,
+        logger=None,
+        macro_repo=None,  # MacroRepository | None
+    ):
+        self._sound = sound
+        self._mini = mini
+        self.logger = logger or logging.getLogger("Music")
+
+        self._cache = SongCache(Path(cache_dir), logger=self.logger)
+        self._macro_repo = macro_repo
+
+        self._session: requests.Session | None = None
+
+        # Playback
+        self._current_song: dict | None = None
+        self._choreo_task: asyncio.Task | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+        # Download queue (exposed via context_messages)
+        self._downloads: dict[str, dict] = {}  # query → {state, error}
+
+        self._sound.set_on_finish(self._on_playback_finish)
+
+    def _discover_dance_channels(self) -> list[str]:
+        """Return channel names that should receive choreography.
+
+        Strategy (positive identification — no blocklist)
+        -------------------------------------------------
+        1. **Self** — the channel this code runs inside (``reachy_mini``).
+        2. **Remote-hardware proxies** — ``DuplexChannelProxy`` instances
+           (``xgo``, ``jetarm``, …).  New proxy hardware is auto-discovered.
+        3. **``apps.body_rgb``** — the sole nested app with physical output.
+
+        Everything else (``apps``, ``memory``, ``websearch``, ``sensors.*``,
+        ``reachy_mini.sound``, …) is implicitly excluded because it matches
+        none of the three positive criteria.
+        """
+        try:
+            runtime = ChannelCtx.runtime()
+            if runtime is None:
+                raise RuntimeError("No runtime")
+
+            discovered: list[str] = []
+            try:
+                tree = runtime.tree  # type: ignore[attr-defined]  # AbsChannelRuntime
+                if tree is not None:
+                    all_rt = tree.all()
+                    self.logger.info(
+                        "ChannelTree.all() paths: %s",
+                        [(str(p), getattr(rt, "name", "?")) for p, rt in all_rt.items()],
+                    )
+                    for path, ch_rt in all_rt.items():
+                        path_str = str(path)
+
+                        # --- positive identification ---
+                        if path_str in self._DANCE_APP_CHANNELS:
+                            if not getattr(ch_rt, "is_available", lambda: True)():
+                                self.logger.info(
+                                    "Channel %s: allowlisted but not available, skipping",
+                                    path_str,
+                                )
+                                continue
+                        elif self._is_hardware_channel(ch_rt, runtime):
+                            if not getattr(ch_rt, "is_available", lambda: True)():
+                                self.logger.info(
+                                    "Channel %s: running but not available, skipping",
+                                    path_str,
+                                )
+                                continue
+                        else:
+                            continue  # not hardware, not allowlisted → skip
+
+                        # --- extract short name ---
+                        name = path_str.rsplit(".", 1)[-1]
+                        if name in ("main", "__main__", "host"):
+                            continue
+                        if name.startswith("_"):
+                            continue
+                        discovered.append(name)
+
+            except (AttributeError, RuntimeError) as e:
+                self.logger.warning("ChannelTree discovery failed: %s", e)
+
+            if discovered:
+                candidates = sorted(set(discovered))
+                self.logger.info("Discovered dance channels: %s", candidates)
+                return candidates
+
+            # Fallback: mode instruction.
+            from ghoshell_moss.core.blueprint.matrix import Matrix
+            matrix = runtime.container.force_fetch(Matrix)
+            instruction = matrix.mode.instruction if matrix.mode else ""
+            import re
+            channel_re = re.findall(r'^- (\S+?):', instruction, re.MULTILINE)
+            if channel_re:
+                candidates = [c for c in channel_re if not c.startswith("_")]
+                self.logger.info(
+                    "Discovered dance channels via mode instruction: %s", candidates,
+                )
+                return candidates
+
+            return ["reachy_mini", "rgb"]
+        except Exception:
+            self.logger.warning("Cannot discover channels, falling back to defaults", exc_info=True)
+            return ["reachy_mini", "rgb"]
+
+    # ==================================================================
+    # Public commands (registered in WakenState)
+    # ==================================================================
+
+    async def download_music(self, query: str) -> Observe:
+        """Search Bilibili, download audio, and analyze BPM in background.
+
+        Non-blocking.  When the download completes a signal is sent so
+        Ghost can notify the user.  Use this BEFORE play_music.
+
+        :param query: exact song name or "artist song", e.g. "周杰伦 晴天"
+        """
+        if self._cache.lookup(query):
+            entry = self._cache.lookup(query)
+            return CommandUtil.observe(
+                f"'{entry['title']} - {entry['artist']}' 已在缓存中，可以直接播放。"
+            )
+
+        if query in self._downloads:
+            state = self._downloads[query].get("state", "?")
+            return CommandUtil.observe(f"'{query}' 正在下载中（{state}）...")
+
+        self._downloads[query] = {"state": "searching", "error": None}
+        CommandUtil.create_task(self._do_download(query))
+        return CommandUtil.observe(f"已开始搜索 '{query}'，下载完成后会通知你。")
+
+    async def play_music(self, query: str, mood: str = ""):
+        """Play a song.  One song = one interleaved macro.
+
+        - **Macro exists & channels match**: auto-executes the macro.
+          Ghost does nothing.
+        - **Macro missing or new channels detected**: deletes old macro
+          (if any) and returns a mixed choreography prompt.  Ghost
+          generates ONE interleaved CTML covering ALL channels and saves
+          with ``<save_macro name=\"song_{bvid}\" mode=\"run\">``.
+          ``mode=\"run\"`` saves AND executes immediately — music is
+          already playing.
+        """
+        self._loop = asyncio.get_running_loop()
+
+        song = self._cache.lookup(query)
+        if song is None:
+            ready = self._cache.get_all_ready()
+            hint = ""
+            if ready:
+                titles = ", ".join(f"'{r['title']} - {r['artist']}'" for r in ready[:5])
+                hint = f" 缓存中已有的歌曲: {titles}"
+            return CommandUtil.observe(
+                f"'{query}' 不在缓存中。请先使用 download_music 下载。" + hint
+            )
+
+        for key in ("local_path", "bpm", "beat_times"):
+            if not song.get(key):
+                return CommandUtil.observe(
+                    f"歌曲 '{song.get('title', query)}' 缓存数据不完整，请重新下载。"
+                )
+
+        # -- audio: restart only when song changed --
+        prev_bvid = self._current_song.get("bvid", "") if self._current_song else ""
+        same_song = prev_bvid and prev_bvid == song.get("bvid", "")
+        if not same_song:
+            await self._stop_current()
+            self._current_song = song
+            await self._sound.play_sound(song["local_path"])
+
+        beat_grid = song.get("beat_grid")
+        if not beat_grid:
+            beat_grid = build_beat_grid(song, mood=mood)
+            song["beat_grid"] = beat_grid
+
+        no_dance = song.get("_no_dance", False)
+        if no_dance:
+            return CommandUtil.observe(
+                f"🎵 {song.get('title', '')} - {song.get('artist', '')}"
+                f"（纯播放模式，不跳舞）"
+            )
+
+        all_channels = self._discover_dance_channels()
+        macro_name = song.get("macro_name", "")
+        macro_channels = song.get("macro_channels", [])
+
+        self.logger.info(
+            "play_music: %s — macro=%s macro_ch=%s all_ch=%s",
+            song.get("title", ""), macro_name, macro_channels, all_channels,
+        )
+
+        # -- case 1: macro exists and covers all channels → execute --
+        if macro_name and set(macro_channels) == set(all_channels):
+            try:
+                _, body = self._macro_repo.load(macro_name)
+            except Exception:
+                self.logger.warning("Macro %s missing, will re-choreograph", macro_name)
+                song.pop("macro_name", None)
+                song.pop("macro_channels", None)
+                body = ""
+            body = body.strip() if body else ""
+            if body:
+                shell = ChannelCtx.get_contract(MOSShell)
+
+                async def _run_macro():
+                    async for task in shell.parse_text_to_tasks(body, ignore_wrong_command=True):
+                        yield task
+
+                info = (
+                    f"🎵 {song.get('title', '')} - {song.get('artist', '')}"
+                    f"（BPM={beat_grid.get('bpm', '?')}，mood={beat_grid.get('mood', '?')}）\n"
+                    f"音乐+{len(all_channels)}声部同步启动"
+                )
+                try:
+                    CommandUtil.send_input_signal(info, description=f"playing:{query}")
+                except Exception:
+                    pass
+                return CommandStackResult(_run_macro())
+            # fall through to prompt if body is empty
+
+        # -- case 2: new channels detected → delete old macro --
+        if macro_name:
+            try:
+                self._macro_repo.delete(macro_name)
+            except Exception:
+                pass
+            song.pop("macro_name", None)
+            song.pop("macro_channels", None)
+            self._cache._save()
+            self.logger.info(
+                "Channels changed for %s (%s → %s), old macro deleted",
+                song.get("title", ""), macro_channels, all_channels,
+            )
+
+        # -- case 3: no macro → return mixed prompt --
+        bvid = song.get("bvid", "")
+        prompt = self._gen_mixed_choreo_prompt(beat_grid, all_channels, song)
+
+        # Pre-register the expected macro so subsequent plays find it.
+        song["macro_name"] = f"song_{bvid}"
+        song["macro_channels"] = all_channels
+        self._cache._save()
+
+        return CommandUtil.observe(
+            f"🎵 {song.get('title', '')} - {song.get('artist', '')}"
+            f"（BPM={beat_grid.get('bpm', '?')}，mood={beat_grid.get('mood', '?')}）\n\n"
+            + prompt
+        )
+
+    async def clear_choreography(self, query: str = ""):
+        """Clear the saved choreography macro for a song, or all songs.
+
+        - ``query="*"`` or ``query=""`` → clear ALL songs
+        - ``query="周杰伦 晴天"`` → clear that specific song
+        """
+        # -- clear all --
+        if not query or query.strip() == "*":
+            count = 0
+            for entry in list(self._cache._index.values()):
+                mn = entry.pop("macro_name", None)
+                entry.pop("macro_channels", None)
+                if mn and self._macro_repo:
+                    try:
+                        self._macro_repo.delete(mn)
+                    except Exception:
+                        pass
+                    count += 1
+            self._cache._save()
+            if count:
+                return CommandUtil.observe(
+                    f"已清除全部 {count} 首歌的编排。"
+                )
+            return CommandUtil.observe("当前没有任何编排，无需清除。")
+
+        # -- clear one --
+        song = self._cache.lookup(query)
+        if song is None:
+            return CommandUtil.observe(f"'{query}' 不在缓存中。")
+
+        macro_name = song.pop("macro_name", None)
+        song.pop("macro_channels", None)
+        self._cache._save()
+
+        if macro_name and self._macro_repo:
+            try:
+                self._macro_repo.delete(macro_name)
+            except Exception:
+                pass
+
+        if macro_name:
+            return CommandUtil.observe(
+                f"已清除 {song.get('title', query)} 的编排。"
+                f"下次 play_music 将自动重新生成。"
+            )
+        return CommandUtil.observe(
+            f"{song.get('title', query)} 没有编排，无需清除。"
+        )
+
+    async def search_music(self, query: str, count: int = 5) -> str:
+        """Search Bilibili and return results without downloading.
+
+        :param query: search keywords
+        :param count: number of results (default 5)
+        """
+        results = await asyncio.to_thread(self._search_bilibili, query, count)
+        if not results:
+            return f"没有找到 '{query}' 相关的歌曲。"
+
+        lines = [f"搜索 '{query}' 的结果:"]
+        for i, item in enumerate(results, 1):
+            dur = item.get("duration", "?")
+            title = item.get("title", "未知")
+            author = item.get("author", "未知")
+            lines.append(f"{i}. {title} - {author} ({dur})")
+        return "\n".join(lines)
+
+    async def pause_music(self) -> str:
+        await self._sound.pause_sound()
+        return "音乐已暂停。"
+
+    async def resume_music(self) -> str:
+        await self._sound.resume_sound()
+        return "音乐已恢复播放。"
+
+    async def stop_music(self) -> str:
+        await self._stop_current()
+        return "音乐已停止。"
+
+    # ==================================================================
+    # Context messages (passive state visible to Ghost)
+    # ==================================================================
+
+    async def context_messages(self) -> list:
+        parts = []
+
+        if self._current_song:
+            parts.append(
+                f"正在播放: {self._current_song['title']} - {self._current_song['artist']}"
+                f"（BPM={self._current_song['bpm']}）"
+            )
+            macro_channels = self._current_song.get("macro_channels", [])
+            if macro_channels:
+                parts.append(f"已编排声部: {', '.join(macro_channels)}")
+            if self._current_song.get("_no_dance"):
+                parts.append("纯播放模式（不跳舞）")
+
+        for query, task in self._downloads.items():
+            state = task.get("state", "?")
+            if state == "ready":
+                parts.append(f"已就绪: '{query}' — 使用 play_music 播放")
+            elif state == "failed":
+                parts.append(f"下载失败: '{query}' — {task.get('error', '未知错误')}")
+            else:
+                parts.append(f"下载中: '{query}' ({state})")
+
+        ready = self._cache.get_all_ready()
+        shown = {d for d in self._downloads}
+        for entry in ready[:5]:
+            title = entry.get("title", "")
+            if title not in shown:
+                dl_query = entry.get("query", title)
+                parts.append(
+                    f"缓存就绪: '{title} - {entry.get('artist', '')}'"
+                    f" — 使用 play_music(query='{dl_query}') 播放"
+                )
+
+        if not parts:
+            return []
+
+        msg = Message.new(name="__music__").with_content(Text(text="\n".join(parts)))
+        return [msg]
+
+    # ==================================================================
+    # Choreography prompt generation
+    # ==================================================================
+
+    # mood → (energy_label, style_hint, primary_dances, primary_emotions)
+    _MOOD_PROFILE: dict[str, tuple[str, str, str, str]] = {
+        "excited": (
+            "高能快歌", "节奏密集、爆发力强",
+            "spin_jump, wave, excited_shake, double_nod",
+            "😊, 🤗, ✨",
+        ),
+        "neutral": (
+            "中等节奏", "律动感强、张弛有度",
+            "side_glance_flick, uh_huh_tilt, side_peekaboo, simple_nod",
+            "😌, 😏, 🤔",
+        ),
+        "calm": (
+            "慢歌/抒情", "情感丰富、节奏舒缓",
+            "gentle_sway, slow_tilt, simple_nod, head_shake",
+            "😌, 😢, 🥺",
+        ),
+    }
+
+    @staticmethod
+    def _section_beat_counts(beat_grid: dict) -> str:
+        """Format section boundaries with beat counts for the prompt."""
+        sections = beat_grid.get("sections", {})
+        beat_dur = beat_grid.get("beat_interval", 0.5)
+
+        lines = []
+        section_order = [
+            ("intro", "前奏"), ("verse", "主歌"), ("chorus", "副歌"),
+            ("bridge", "bridge"), ("outro", "尾奏"),
+        ]
+        for key, label in section_order:
+            if key in sections:
+                start, end = sections[key]
+                sec_dur = round(end - start, 1)
+                beats = max(0, round(sec_dur / beat_dur)) if beat_dur > 0 else 0
+                dances = max(1, round(sec_dur / 4))
+                lines.append(
+                    f"  {label} {start}s~{end}s（{sec_dur}s）：至少 {dances} 个 dance（约 {beats} 拍）"
+                )
+        return "\n".join(lines)
+
+    def _gen_mixed_choreo_prompt(
+        self,
+        beat_grid: dict,
+        channels: list[str],
+        song: dict,
+    ) -> str:
+        """Generate ONE prompt for interleaved multi-track choreography.
+
+        Ghost produces a SINGLE ``<save_macro>`` block whose CTML body
+        interleaves commands from ALL *channels* (reachy_mini dance,
+        emotion, rgb lights, etc.) and covers the ENTIRE song duration.
+        After the song ends, the system extracts per-channel macros
+        automatically.
+        """
+        title = song.get("title", "")
+        artist = song.get("artist", "")
+        bvid = song.get("bvid", "")
+        mood = beat_grid.get("mood", "neutral")
+        bpm = beat_grid["bpm"]
+        duration_s = beat_grid["duration_s"]
+        beat_dur = beat_grid["beat_interval"]
+        bar_dur = beat_grid["bar_interval"]
+        sections = beat_grid.get("sections", {})
+
+        energy, style_hint, primary_dances, primary_emotions = self._MOOD_PROFILE.get(
+            mood, self._MOOD_PROFILE["neutral"]
+        )
+
+        # Estimate the command count Ghost must generate.
+        avg_step_s = 0.8  # dance + sleep (~0.5 + 0.3)
+        est_commands = max(10, round(duration_s / avg_step_s))
+        est_reachy = max(10, round(duration_s / avg_step_s * 0.6))
+        est_rgb = max(6, round(duration_s / 5))  # 灯光每 5s 换一次
+
+        header = (
+            f"歌曲《{title}》- {artist}\n"
+            f"风格：{energy}（BPM={bpm}，{style_hint}，mood={mood}）\n"
+            f"总时长：{duration_s}s，每拍：{beat_dur}s，每小节：{bar_dur}s\n"
+            f"可用声部：{', '.join(channels)}\n\n"
+            f"⚠️ 音乐已经在播放！生成一个交织 CTML，所有声部命令交叉排列。\n"
+            f"⚠️ 命令+sleep 总时长必须精确等于 {duration_s}s——歌曲结束动作也必须同步结束！\n"
+            f"⚠️ 估算需要约 {est_commands} 行命令（reachy_mini~{est_reachy} 行 + rgb~{est_rgb} 行 + sleep）。\n"
+            f"⚠️ 最后 3-5 行是收尾序列：身体回正、灯光熄灭、机器狗坐下。\n"
+            f"⚠️ 用 <save_macro name=\"song_{bvid}\" mode=\"run\"> 包裹全部内容。\n"
+            f"⚠️ mode=\"run\" 一边保存一边执行——音乐不等人！\n"
+        )
+
+        # Generate per-channel guideline bodies.
+        bodies: list[str] = []
+        for ch in channels:
+            if self._channel_matches(ch, "reachy_mini"):
+                bodies.append(self._gen_reachy_mini_body(
+                    beat_grid, sections, duration_s, bpm, beat_dur, bar_dur,
+                    mood, primary_dances, primary_emotions,
+                    max(1, round(duration_s / 4)),
+                ))
+            elif self._channel_matches(ch, "rgb"):
+                bodies.append(self._gen_rgb_body(bpm, beat_dur, sections))
+            elif self._channel_matches(ch, "jetarm"):
+                bodies.append(self._gen_jetarm_body(sections, beat_dur))
+            elif self._channel_matches(ch, "xgo"):
+                bodies.append(self._gen_xgo_body(sections, beat_dur))
+            else:
+                bodies.append(f"=== {ch} 声部 ===\n请根据该 channel 的能力自行编排，使用 <{ch}:xxx /> 格式。\n")
+
+        channel_example = " + ".join(channels)
+        interleave_guide = (
+            f"\n\n=== 交织编排规则（最重要！） ===\n"
+            f"你必须将所有声部（{channel_example}）的命令交织成**一个** CTML 流。\n"
+            f"格式示例（{channel_example} 交织）：\n"
+            f"  <reachy_mini:emotion emoji=\"😊\"/>\n"
+            f"  <reachy_mini:dance name=\"side_to_side_sway\"/>\n"
+        )
+        if "rgb" in str(channels) or "body_rgb" in str(channels):
+            interleave_guide += f"  <apps.body_rgb:bpm_flash bpm=\"{bpm}\" mode=\"chase_clear\" duration=\"6\"/>\n"
+        if "xgo" in str(channels):
+            interleave_guide += f"  <xgo:action action_name=\"wave_hand\"/>\n"
+        if "jetarm" in str(channels):
+            interleave_guide += f"  <jetarm:action name=\"wave\" />\n"
+        interleave_guide += (
+            f"  <sleep duration=\"0.5\"/>\n"
+            f"  ... 一直延续到 {duration_s}s 结束\n"
+            f"  <!-- ⏹ 歌曲结束时必须重置所有身体 -->\n"
+            f"  <reachy_mini:emotion emoji=\"😊\"/>\n"
+            f"  <reachy_mini:dance name=\"simple_nod\"/>\n"
+        )
+        if "xgo" in str(channels):
+            interleave_guide += f"  <xgo:action action_name=\"sit_down\"/>\n"
+        if "rgb" in str(channels) or "body_rgb" in str(channels):
+            interleave_guide += f"  <apps.body_rgb:blackout duration=\"2\"/>\n"
+        interleave_guide += (
+            f"\n"
+            f"规则：\n"
+            f"  1. 所有声道的命令混排在一个流里，交替出现\n"
+            f"  2. ⚠️ 命令+sleep 总时长必须 = {duration_s}s（精确！）—— 音乐结束动作也必须结束\n"
+            f"  3. 每个 reachy_mini dance 后跟 sleep 0.3~0.8s，再跟下一个命令\n"
+            f"  4. RGB 灯光每个命令 5~8s duration，覆盖段落时长\n"
+            f"  5. emotion 穿插在 dance 之间，每 15~20s 至少一个\n"
+            f"  6. ⚠️ 最后 3-5 行必须是收尾序列（见上方 ⏹ 标记），让所有身体恢复初始状态\n"
+            f"  7. 最后一行的 sleep 结束时正好 = {duration_s}s，然后立刻 stop\n"
+        )
+
+        return header + "\n".join(bodies) + interleave_guide
+
+    @staticmethod
+    def _channel_matches(name: str, kind: str) -> bool:
+        """Check if a discovered channel *name* is of the given *kind*.
+
+        Handles both short names (``rgb``) and full paths (``apps.body_rgb``).
+        """
+        if name == kind:
+            return True
+        # Full-path variants: "apps.body_rgb" matches "rgb", etc.
+        if kind == "rgb" and name.endswith((".body_rgb", "_rgb")):
+            return True
+        return False
+
+    @staticmethod
+    def _is_hardware_channel(ch_rt, self_runtime) -> bool:
+        """Return True if *ch_rt* is a physical-output channel.
+
+        Positive identification — no blocklist:
+        1. It is the channel we are executing inside (``reachy_mini``).
+        2. It is a ``DuplexChannelProxy`` runtime (``xgo``, ``jetarm``, …).
+        """
+        # 1. Self — the channel running this discover call.
+        if ch_rt is self_runtime or ch_rt.id == self_runtime.id:
+            return True
+
+        # 2. Remote-hardware proxy.
+        try:
+            from ghoshell_moss.core.duplex.proxy import DuplexChannelProxy
+            if isinstance(ch_rt.channel, DuplexChannelProxy):
+                return True
+        except Exception:
+            pass
+
+        return False
+
+    def _gen_reachy_mini_body(
+        self,
+        beat_grid: dict,
+        sections: dict,
+        duration_s: float,
+        bpm: int,
+        beat_dur: float,
+        bar_dur: float,
+        mood: str,
+        primary_dances: str,
+        primary_emotions: str,
+        min_dances: int,
+    ) -> str:
+        """Generate the reachy_mini channel prompt body."""
+        section_beat_info = self._section_beat_counts(beat_grid)
+        min_emotions = max(len(sections), round(duration_s / 15))
+
+        return (
+            f"\n=== reachy_mini 身体动作规则 ===\n"
+            f"\n"
+            f"在你的交织 CTML 中，reachy_mini 部分负责身体动作：\n"
+            f"dance、emotion、head_move、antennas_move、sleep。\n"
+            f"你必须把这些命令和灯光/机械臂/机器狗的命令混排在一起。\n"
+            f"\n"
+            f"【当前歌曲情绪：{mood}】\n"
+            f"  首选 dance 类型：{primary_dances}\n"
+            f"  推荐 emoji（emotion 命令）：{primary_emotions}\n"
+            f"\n"
+            f"【段落时间轴】\n"
+            f"{section_beat_info}\n"
+            f"\n"
+            f"【emotion 编排规则 — 舞蹈只有 20 多种容易重复，emotion 有丰富的动作库必须大量使用】\n"
+            f"  - 最少 {min_emotions} 个 emotion，分散在全曲中\n"
+            f"  - 每 3~5 个 dance 之后插入一个 emotion（不是只在段落开头！）\n"
+            f"  - emotion 本身有动画时长（通常 1~3s），插在 dance 之间替代 sleep\n"
+            f"  - 情绪变化要跟着歌曲走：前奏/尾奏偏温和 → 主歌中性 → 副歌/高潮偏强烈\n"
+            f"  - {mood} 情绪下首选: {primary_emotions}，但也要穿插 😌😏😲😳🤩🥺 等增加表情丰富度\n"
+            f"\n"
+            f"【dance 编排规则】\n"
+            f"  - dance + emotion + 灯光 混合编排，覆盖全曲 {duration_s}s\n"
+            f"  - 最少 {min_dances} 个 dance（emotion 不计入 dance 数量）\n"
+            f"  - 段落内部动作之间 sleep 0.3~0.8s\n"
+            f"  - 段落切换时 sleep 明显加长（1~3s），制造呼吸感\n"
+            f"  - 前奏/尾奏：轻缓 dance + emotion + head_move + antennas_move，穿插较大段 sleep\n"
+            f"  - 主歌/副歌：dance 和 emotion 密集交替\n"
+            f"  - 最小 sleep 不低于 0.3s\n"
+            f"  - {mood} 情绪：{primary_dances} 优先使用\n"
+            f"\n"
+            f"【动作多样性 — 最重要！】\n"
+            f"  ❌ 禁止: A B A B A B 模式（两个动作来回切）\n"
+            f"  ❌ 禁止: 同一个 dance 在一个段落内出现超过 2 次\n"
+            f"  ✅ 要求: 用 emotion 打断 dance 重复\n"
+            f"  ✅ 要求: 副歌段落的动作组合要跟前奏/主歌有明显不同\n"
+        )
+
+    @staticmethod
+    def _gen_rgb_body(bpm: int, beat_dur: float, sections: dict) -> str:
+        """Generate the RGB channel prompt body."""
+        section_lines = []
+        section_order = [
+            ("intro", "前奏"), ("verse", "主歌"), ("chorus", "副歌"),
+            ("bridge", "bridge"), ("outro", "尾奏"),
+        ]
+        for key, label in section_order:
+            if key in sections:
+                start, end = sections[key]
+                sec_dur = round(end - start, 1)
+                section_lines.append(f"  {label}: {start}s~{end}s（{sec_dur}s）")
+        section_info = "\n".join(section_lines)
+
+        return (
+            f"\n=== RGB 灯光规则 ===\n"
+            f"\n"
+            f"在你的交织 CTML 中，灯光部分使用 apps.body_rgb 通道。\n"
+            f"命令格式：<apps.body_rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
+            f"把这些灯光命令和 reachy_mini 的 dance/emotion 命令交织排列。\n"
+            f"\n"
+            f"【歌曲段落时间轴】\n"
+            f"{section_info}\n"
+            f"\n"
+            f"【灯光模式库】\n"
+            f"  安静/铺垫: running, chase_clear, bounce, gradient(slow)\n"
+            f"  稳定律动: alter, gradient, heartbeat, cylon, rainbow_pulse\n"
+            f"  高能释放: all, disco, strobe, meteor, sparkle\n"
+            f"  过渡/收尾: fire, heartbeat, rainbow_pulse, gradient(dim)\n"
+            f"\n"
+            f"【编排要求 — 灯带必须持续变换！一个模式到底是最差的效果】\n"
+            f"  - 每个灯光命令 duration 控制在 5~8s，用多个短命令覆盖每个段落\n"
+            f"  - 同一个段落内至少切换 3~5 次灯光模式（不要一个模式 30 秒！）\n"
+            f"  - 副歌部分切换更快（3~5s 换一次），制造高频能量感\n"
+            f"  - 段落切换时灯光模式跟着情绪走（安静→稳定→高能→过渡→收尾）\n"
+            f"  - 前奏不要太亮、副歌要炸、尾奏渐暗收束\n"
+            f"  - duration 累加覆盖整首歌，不要留空隙\n"
+            f"\n"
+            f"【错误示例】❌ 前奏一个命令 32s → 太单调观众会以为灯坏了\n"
+            f"【正确示例】✅ 前奏 32s 拆成: running 6s → chase_clear 5s → bounce 6s → chase_clear 5s → gradient 5s → bounce 5s\n"
+            f"\n"
+            f"只输出 CTML 标签，不要说话。\n"
+        )
+
+    @staticmethod
+    def _gen_jetarm_body(sections: dict, beat_dur: float) -> str:
+        """Generate the jetarm channel prompt body."""
+        return (
+            f"\n=== jetarm 机械臂规则 ===\n"
+            f"\n"
+            f"在你的交织 CTML 中，机械臂部分使用 <jetarm:... /> 命令。\n"
+            f"在每个音乐段落中穿插 1-2 个机械臂动作，和 dance/灯光命令交织排列。\n"
+        )
+
+    @staticmethod
+    def _gen_xgo_body(sections: dict, beat_dur: float) -> str:
+        """Generate the xgo channel prompt body."""
+        return (
+            f"\n=== xgo 机器狗规则 ===\n"
+            f"\n"
+            f"在你的交织 CTML 中，机器狗使用 <xgo:action action_name=\"...\"/> 命令。\n"
+            f"在每个音乐段落中穿插 1-2 个机器狗动作，和 dance/灯光命令交织排列。\n"
+            f"\n"
+            f"🚫 绝对禁止的 xgo 动作（不要用！）：\n"
+            f"  - bark（叫声）—— 干扰听歌，全程不要叫\n"
+            f"  - pee（撒尿）—— 不雅观，绝对不要\n"
+            f"✅ 推荐动作：wave_hand, stretch, dance, squat, stand_up, "
+            f"turn_around, sit_down, handshake, push_up, crawl 等肢体动作\n"
+        )
+
+    # ==================================================================
+    # Internal — download pipeline
+    # ==================================================================
+
+    async def _do_download(self, query: str) -> None:
+        task = self._downloads[query]
+        try:
+            task["state"] = "searching"
+            results = await asyncio.to_thread(self._search_bilibili, query, 1)
+            if not results:
+                task["state"] = "failed"
+                task["error"] = "未找到结果"
+                return
+
+            task["state"] = "downloading"
+            song = await self._prepare_song(results[0])
+            if not song:
+                task["state"] = "failed"
+                task["error"] = "下载或音频分析失败"
+                return
+
+            song["query"] = query
+            self._cache.store(query, song)
+            task["state"] = "ready"
+
+            has_tracks = bool(song.get("tracks"))
+            choreo_hint = ""
+            if not has_tracks:
+                choreo_hint = (
+                    " 播放时自动编排 Reachy Mini 舞蹈。"
+                )
+            try:
+                CommandUtil.send_input_signal(
+                    f"歌曲已就绪: '{song['title']} - {song['artist']}'"
+                    f"（BPM={song['bpm']}，{song['duration_s']}秒）。"
+                    f"使用 play_music(query='{query}') 播放。{choreo_hint}",
+                    description=f"music_ready:{query}",
+                )
+            except Exception:
+                self.logger.exception("Failed to send music_ready signal")
+
+        except Exception as e:
+            task["state"] = "failed"
+            task["error"] = str(e)
+            self.logger.exception("Download failed for '%s'", query)
+
+    async def _prepare_song(self, result: dict) -> dict | None:
+        bvid = result.get("bvid", "")
+        title = Music._strip_html(result.get("title", "未知"))
+        artist = result.get("author", "未知")
+
+        cached = self._cache.lookup_by_bvid(bvid)
+        if cached and cached.get("bpm") and cached.get("beat_times") is not None:
+            return {
+                "title": cached["title"], "artist": cached["artist"],
+                "bpm": cached["bpm"], "duration_s": cached.get("duration_s", 0),
+                "beat_times": cached.get("beat_times", []),
+                "local_path": cached["local_path"], "bvid": bvid,
+                "rms_mean": cached.get("rms_mean", 0),
+                "rms_var": cached.get("rms_var", 0),
+                "centroid_mean": cached.get("centroid_mean", 0),
+                "centroid_var": cached.get("centroid_var", 0),
+                "zcr_mean": cached.get("zcr_mean", 0),
+            }
+
+        dur_str = result.get("duration", "")
+        if dur_str:
+            try:
+                parts = dur_str.split(":")
+                total_sec = int(parts[0]) * 60 + int(parts[1]) if len(parts) == 2 else 0
+                if total_sec > _MAX_SINGLE_SONG_DURATION:
+                    self.logger.info("Skipping %s — duration %s exceeds max", title, dur_str)
+                    return None
+            except (ValueError, IndexError):
+                pass
+
+        audio_url = await asyncio.to_thread(self._get_audio_url, bvid)
+        if not audio_url:
+            self.logger.warning("No audio URL for %s (%s)", title, bvid)
+            return None
+
+        safe_name = re.sub(r'[^\w\-]', '_', title)[:50]
+        cache_file = self._cache._dir / f"{safe_name}_{int(time.time())}.m4a"
+
+        ok = await asyncio.to_thread(self._download_audio, audio_url, cache_file)
+        if not ok:
+            cache_file.unlink(missing_ok=True)
+            return None
+
+        info = await asyncio.to_thread(_analyze_audio, str(cache_file), logger=self.logger)
+        duration_s = info.get("duration_s", 0)
+
+        if duration_s > _MAX_SINGLE_SONG_DURATION:
+            self.logger.info("Skipping %s — duration %.0fs exceeds max", title, duration_s)
+            cache_file.unlink(missing_ok=True)
+            return None
+
+        return {
+            "title": title, "artist": artist,
+            "bpm": info.get("bpm", 0), "duration_s": duration_s,
+            "beat_times": info.get("beat_times", []),
+            "local_path": str(cache_file), "bvid": bvid,
+            # Audio features for mood inference.
+            "rms_mean": info.get("rms_mean", 0),
+            "rms_var": info.get("rms_var", 0),
+            "centroid_mean": info.get("centroid_mean", 0),
+            "centroid_var": info.get("centroid_var", 0),
+            "zcr_mean": info.get("zcr_mean", 0),
+        }
+
+    # ==================================================================
+    # Internal — playback lifecycle
+    # ==================================================================
+
+    async def _stop_current(self) -> None:
+        if self._choreo_task and not self._choreo_task.done():
+            self._choreo_task.cancel()
+            self._choreo_task = None
+        if self._current_song is not None:
+            await self._sound.stop_sound()
+        self._current_song = None
+
+    def _on_playback_finish(self, source: str) -> None:
+        if self._loop is None or self._current_song is None:
+            return
+        asyncio.run_coroutine_threadsafe(self._handle_playback_end(), self._loop)
+
+    async def _handle_playback_end(self) -> None:
+        if self._choreo_task and not self._choreo_task.done():
+            self._choreo_task.cancel()
+            self._choreo_task = None
+        title = self._current_song.get("title", "") if self._current_song else ""
+        self._current_song = None
+        try:
+            CommandUtil.send_input_signal(
+                f"歌曲 '{title}' 播放完毕。",
+                description="music_playback_ended",
+            )
+        except Exception:
+            pass
+
+    # ==================================================================
+    # Internal — Bilibili API
+    # ==================================================================
+
+    @staticmethod
+    def _strip_html(text: str) -> str:
+        return re.sub(r"<[^>]+>", "", text)
 
     def _get_session(self) -> requests.Session:
         if self._session is None:
@@ -212,12 +1192,8 @@ class MusicSearch:
             try:
                 self._session.get("https://www.bilibili.com", timeout=10)
             except Exception:
-                logger.warning("Failed to fetch Bilibili homepage for cookies")
+                self.logger.warning("Failed to warm Bilibili session")
         return self._session
-
-    @staticmethod
-    def _strip_html(text: str) -> str:
-        return re.sub(r"<[^>]+>", "", text)
 
     def _search_bilibili(self, query: str, count: int = 5) -> list[dict]:
         url = "https://api.bilibili.com/x/web-interface/search/type"
@@ -228,7 +1204,7 @@ class MusicSearch:
                 headers={"Referer": "https://search.bilibili.com"},
             ).json()
         except Exception as e:
-            logger.warning("Bilibili search request failed: %s", e)
+            self.logger.warning("Bilibili search request failed: %s", e)
             return []
 
         if resp.get("code") != 0 or not resp.get("data", {}).get("result"):
@@ -258,7 +1234,7 @@ class MusicSearch:
             if dash and dash.get("audio"):
                 return dash["audio"][0]["baseUrl"]
         except Exception:
-            logger.exception("Failed to get audio URL for bvid=%s", bvid)
+            self.logger.exception("Failed to get audio URL for bvid=%s", bvid)
         return None
 
     def _download_audio(self, audio_url: str, dest: Path) -> bool:
@@ -269,802 +1245,5 @@ class MusicSearch:
                 f.writelines(resp.iter_content(chunk_size=8192))
             return True
         except Exception:
-            logger.exception("Failed to download audio to %s", dest)
+            self.logger.exception("Failed to download audio to %s", dest)
             return False
-
-    # ------------------------------------------------------------------
-    # Song download + analyze
-    # ------------------------------------------------------------------
-
-    async def _prepare_song(self, result: dict) -> dict | None:
-        """Download and analyze a single search result. Returns song dict or None."""
-        bvid = result["bvid"]
-        title = self._strip_html(result.get("title", "未知"))
-        artist = result.get("author", "未知")
-
-        cached = self._lookup_cache_by_bvid(bvid)
-        if cached and cached.get("bpm") and cached.get("beat_times") is not None:
-            return {
-                "title": cached["title"], "artist": cached["artist"],
-                "bpm": cached["bpm"], "duration_s": cached.get("duration_s", 0),
-                "beat_times": cached.get("beat_times", []),
-                "local_path": cached["local_path"], "bvid": bvid,
-            }
-
-        audio_url = await asyncio.to_thread(self._get_audio_url, bvid)
-        if not audio_url:
-            logger.warning("No audio URL for %s (%s)", title, bvid)
-            return None
-
-        safe_name = re.sub(r'[^\w\-]', '_', title)[:50]
-        cache_file = self._cache_dir / f"{safe_name}_{int(time.time())}.m4a"
-        ok = await asyncio.to_thread(self._download_audio, audio_url, cache_file)
-        if not ok:
-            return None
-
-        info = await asyncio.to_thread(_analyze_audio, str(cache_file))
-        duration_s = info.get("duration_s", 0)
-
-        if duration_s > _MAX_SINGLE_SONG_DURATION:
-            logger.info("Skipping %s — duration %.0fs exceeds max", title, duration_s)
-            cache_file.unlink(missing_ok=True)
-            return None
-
-        self._index[bvid] = {
-            "title": title, "artist": artist, "source": "bilibili",
-            "bvid": bvid, "local_path": str(cache_file),
-            "cached_at": int(time.time()),
-            "bpm": info.get("bpm", 0), "duration_s": duration_s,
-            "beat_times": info.get("beat_times", []),
-        }
-        self._save_index()
-
-        return {
-            "title": title, "artist": artist,
-            "bpm": info.get("bpm", 0), "duration_s": duration_s,
-            "beat_times": info.get("beat_times", []),
-            "local_path": str(cache_file), "bvid": bvid,
-        }
-
-    # ------------------------------------------------------------------
-    # Prefetch: download next song in background while current plays
-    # ------------------------------------------------------------------
-
-    async def _prefetch_next(self) -> None:
-        """Download and analyze the next pending search result in background."""
-        while self._pending_results:
-            result = self._pending_results.pop(0)
-            try:
-                song = await self._prepare_song(result)
-                if song is not None:
-                    self._playlist.append(song)
-                    logger.info("Prefetched: %s (%.0fs)", song["title"], song["duration_s"])
-                    return
-            except Exception:
-                logger.exception("Prefetch failed for %s", result.get("title", "?"))
-
-    def _start_prefetch(self) -> None:
-        """Start a background prefetch task if there are pending results."""
-        if not self._pending_results:
-            return
-        if self._prefetch_task and not self._prefetch_task.done():
-            return
-        self._prefetch_task = asyncio.create_task(self._prefetch_next())
-
-    # ------------------------------------------------------------------
-    # Playback finish callback & playlist progression
-    # ------------------------------------------------------------------
-
-    async def _reset_playback(self) -> None:
-        """Stop music and clear ALL playback/playlist state. Called at the start of every play_music."""
-        # Cancel duration timer
-        if self._duration_timer and not self._duration_timer.done():
-            self._duration_timer.cancel()
-            self._duration_timer = None
-        # Cancel prefetch
-        if self._prefetch_task and not self._prefetch_task.done():
-            self._prefetch_task.cancel()
-            self._prefetch_task = None
-        # Cancel auto/loop performance task
-        if self._perf_task and not self._perf_task.done():
-            self._perf_task.cancel()
-            self._perf_task = None
-        # Stop sound with _stopping guard so callback is a no-op
-        if self._current_song is not None:
-            self._stopping = True
-            await self._sound.stop_sound()
-            self._stopping = False
-        # Clear all state
-        self._current_song = None
-        self._playback_start_time = None
-        self._playlist = []
-        self._playlist_index = 0
-        self._pending_results = []
-        self._per_song_duration = -1.0
-
-    def _on_playback_finish(self, source: str) -> None:
-        """Called from file_player worker thread when playback finishes normally."""
-        if self._loop is None or self._current_song is None or self._stopping:
-            return
-        asyncio.run_coroutine_threadsafe(self._handle_song_finish(), self._loop)
-
-    def _start_duration_timer(self, song: dict) -> float:
-        """Start duration timer if per_song_duration is set. Returns the effective remaining_s."""
-        song_dur = song.get("duration_s", 0)
-        if self._per_song_duration > 0:
-            remaining_s = min(self._per_song_duration, song_dur)
-            if remaining_s < song_dur:
-                self._duration_timer = asyncio.create_task(
-                    self._stop_after_duration(remaining_s)
-                )
-            return remaining_s
-        return song_dur
-
-    async def _handle_song_finish(self) -> None:
-        """Handle song finish: play next in playlist or notify end."""
-        if self._current_song is None:
-            return  # Already handled or reset — nothing to do
-        # Cancel any duration timer
-        if self._duration_timer and not self._duration_timer.done():
-            self._duration_timer.cancel()
-            self._duration_timer = None
-        # Clear remaining dance commands from previous song
-        # In loop mode, the CTML loop primitive will still be running after the song ends — interrupt it
-        mode = os.getenv("REACHY_MINI_PERFORMANCE_MODE", "rich")
-        if mode == "loop":
-            await self._eventbus.put(CTMLAgentEvent(
-                ctml='<interrupt/><clear chan="reachy_mini"/>',
-                priority=2,
-            ))
-        else:
-            await self._eventbus.put(CTMLAgentEvent(
-                ctml='<clear chan="reachy_mini"/>',
-                priority=2,
-            ))
-
-        self._playlist_index += 1
-
-        if self._playlist_index < len(self._playlist):
-            # More songs ready — transition to next
-            prev = self._current_song
-            next_song = self._playlist[self._playlist_index]
-            self._current_song = next_song
-            self._last_song = next_song
-
-            await self._sound.play_sound(next_song["local_path"])
-            self._playback_start_time = time.monotonic()
-            remaining_s = self._start_duration_timer(next_song)
-
-            # Push transition speech, then choreography for new song
-            await self._push_song_transition_event(prev, next_song)
-            await self._dispatch_choreography_event(next_song, remaining_s=remaining_s)
-
-            # Prefetch the one after that
-            self._start_prefetch()
-
-        elif self._pending_results:
-            # Next song not in playlist yet — download now
-            prev = self._current_song
-            song = None
-            while self._pending_results and song is None:
-                result = self._pending_results.pop(0)
-                song = await self._prepare_song(result)
-
-            if song:
-                self._playlist.append(song)
-                self._current_song = song
-                self._last_song = song
-                await self._sound.play_sound(song["local_path"])
-                self._playback_start_time = time.monotonic()
-                remaining_s = self._start_duration_timer(song)
-                await self._push_song_transition_event(prev, song)
-                await self._dispatch_choreography_event(song, remaining_s=remaining_s)
-                self._start_prefetch()
-            else:
-                # All remaining downloads failed
-                last = self._current_song
-                self._current_song = None
-                self._playback_start_time = None
-                self._playlist = []
-                self._playlist_index = 0
-                self._pending_results = []
-                await self._push_song_end_event(last["title"], last["artist"])
-        else:
-            # No more songs in playlist
-            last = self._current_song
-            self._current_song = None
-            self._playback_start_time = None
-            self._playlist = []
-            self._playlist_index = 0
-            await self._push_song_end_event(last["title"], last["artist"])
-
-    async def _push_song_end_event(self, title: str, artist: str) -> None:
-        """Notify the LLM that a song has finished playing."""
-        if self._continuous:
-            prompt = (
-                f"歌曲 {title} - {artist} 已播放完毕。"
-                f"\n请简短自然地评价这首歌（一两句话即可），不要重复固定话术，"
-                f"然后继续用play_music选择下一首歌并播放，不要停下来问用户。"
-            )
-        else:
-            prompt = (
-                f"歌曲 {title} - {artist} 已播放完毕。"
-                f"\n请简短自然地评价这首歌（一两句话即可），不要重复固定话术。"
-                f"\n可以问问用户还想听什么。"
-            )
-        await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
-            priority=0,
-        ))
-
-    async def _push_song_transition_event(self, prev: dict, next_song: dict) -> None:
-        """Push a ReactAgentEvent for the LLM to speak a transition line."""
-        prompt = (
-            f"歌曲 {prev['title']} - {prev['artist']} 播完了。"
-            f"\n现在开始播放: {next_song['title']} - {next_song['artist']}。"
-            f"\n请用一句话自然过渡（简短评价上一首或期待下一首）。"
-            f"\n**只说一句过渡语，不要输出dance/emotion等CTML动作标签**，编舞请求会单独发给你。"
-        )
-        await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
-            priority=1,
-        ))
-
-    # ------------------------------------------------------------------
-    # Choreography dispatch (rich / loop / auto)
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _loop_unit_duration(bpm: int) -> float:
-        """计算 loop 模式每个循环单元的时长（秒），对齐到4拍小节。"""
-        beat_dur = 60.0 / bpm if bpm > 0 else 0.5
-        loop_beats = max(8, round(_LOOP_TARGET_SECONDS / beat_dur / 4) * 4)
-        return round(loop_beats * beat_dur, 1)
-
-    async def _dispatch_choreography_event(self, song: dict, remaining_s: float | None = None) -> None:
-        """根据 REACHY_MINI_PERFORMANCE_MODE 分发到对应的编排策略。"""
-        mode = os.getenv("REACHY_MINI_PERFORMANCE_MODE", "rich")
-        if mode == "loop":
-            await self._start_loop_choreography(song, remaining_s)
-        elif mode == "auto":
-            bpm = song.get("bpm", 120)
-            dur = remaining_s if remaining_s is not None else song.get("duration_s", 0)
-            self._perf_task = asyncio.create_task(self._run_auto_choreography(bpm, dur))
-        else:
-            # rich 模式：有保存的编排且不强制刷新时直接复用
-            bvid = song.get("bvid", "")
-            save_name = f"song_{bvid}" if bvid else None
-            if save_name and not self._refresh and self._ctml_repo.has_ctml(save_name):
-                logger.info("Using saved choreography for %s (%s)", song.get("title", ""), save_name)
-                await self._eventbus.put(CTMLAgentEvent(
-                    ctml=f'<execute_ctml name="{save_name}"/>',
-                    priority=2,
-                ))
-            else:
-                await self._push_rich_choreography_event(song, remaining_s)
-
-    async def _push_rich_choreography_event(self, song: dict, remaining_s: float | None = None, save_name: str | None = None) -> None:
-        """rich 模式：让 LLM 一次性编排整首歌，直接内联输出执行。"""
-        from moss_in_reachy_mini.components.body import EMOJI_MAP
-        title = song.get("title", "")
-        artist = song.get("artist", "")
-        bpm = song.get("bpm", 0)
-        duration_s = remaining_s if remaining_s is not None else song.get("duration_s", 0)
-        beat_dur = round(60.0 / bpm, 2) if bpm > 0 else 0.5
-        bar_dur = round(beat_dur * 4, 2)
-
-        # 根据 BPM 判断歌曲能量风格
-        if bpm >= 130:
-            energy = "高能快歌"
-            style_hint = "节奏密集、爆发力强"
-        elif bpm >= 90:
-            energy = "中等节奏"
-            style_hint = "律动感强、张弛有度"
-        else:
-            energy = "慢歌/抒情"
-            style_hint = "情感丰富、节奏舒缓"
-
-        # Build dance duration table with style tags (全部 20 种，标签仅供参考)
-        internal_beat_dur = 60.0 / DanceMove.default_bpm
-        _DANCE_STYLE = {
-            "headbanger_combo":    "高能爆发",
-            "chicken_peck":        "高能爆发",
-            "yeah_nod":            "高能爆发",
-            "neck_recoil":         "高能爆发",
-            "grid_snap":           "高能爆发",
-            "sharp_side_tilt":     "高能爆发",
-            "side_to_side_sway":   "律动流畅",
-            "groovy_sway_and_roll":"律动流畅",
-            "chin_lead":           "律动流畅",
-            "uh_huh_tilt":         "律动流畅",
-            "side_glance_flick":   "律动流畅",
-            "pendulum_swing":      "律动流畅",
-            "simple_nod":          "趣味个性",
-            "head_tilt_roll":      "趣味个性",
-            "dizzy_spin":          "趣味个性",
-            "stumble_and_recover": "趣味个性",
-            "polyrhythm_combo":    "长段展示",
-            "interwoven_spirals":  "长段展示",
-            "side_peekaboo":       "长段展示",
-            "jackson_square":      "长段展示",
-        }
-        dance_lines = []
-        for name, move in AVAILABLE_MOVES.items():
-            _func, _params, meta = move
-            beats = meta.get("default_duration_beats", 4)
-            total_dur = round(internal_beat_dur * beats + _HEAD_RESET_OVERHEAD, 1)
-            tag = _DANCE_STYLE.get(name, "")
-            dance_lines.append(f"  {name}: {total_dur}s [{tag}]")
-        dance_table = "\n".join(dance_lines)
-
-        # 构建 emoji → 动作描述 的完整列表（从 json 文件读取）
-        from moss_in_reachy_mini.components.body import EMOJI_MAP
-        all_valid = set(EMOJI_MAP.keys())
-        # name→emoji 反查表
-        name_to_emoji = {v: k for k, v in EMOJI_MAP.items()}
-        emoji_lines = []
-        for name, desc in sorted(self._emotion_descriptions.items()):
-            emoji = name_to_emoji.get(name)
-            if emoji and emoji in all_valid:
-                emoji_lines.append(f"  {emoji} ({name}): {desc}")
-        emoji_table = "\n".join(emoji_lines)
-
-        # 估算段落时间轴
-        intro_end = round(duration_s * 0.12, 1)
-        verse_end = round(duration_s * 0.45, 1)
-        chorus_end = round(duration_s * 0.75, 1)
-        bridge_end = round(duration_s * 0.88, 1)
-        outro_end = round(duration_s, 1)
-
-        prompt = (
-            f"歌曲《{title}》- {artist} 正在播放。\n"
-            f"风格：{energy}（BPM={bpm}，{style_hint}）\n"
-            f"剩余时长：{duration_s}秒，每拍：{beat_dur}s，每小节（4拍）：{bar_dur}s\n"
-            f"\n"
-            f"=== 动作语义 ===\n"
-            f"你有三类物理动作可以自由组合，每类都有明确的身体语言意图：\n"
-            f"\n"
-            f"【dance】持续 2.6~5.8s 的完整律动段，身体做节拍性的循环或连续运动。\n"
-            f"  用在：需要持续律动感的拍段，一个 dance 覆盖 1~2 小节\n"
-            f"\n"
-            f"【emotion】持续约 1.5s 的瞬间姿态定格，像舞台上的一个 pose 或表情瞬间。\n"
-            f"  emotion 是比 dance 更短、更灵活的动作单元，可以单独使用，也可以连续叠加 2~3 个。\n"
-            f"  多个 emotion 连续叠加：快速变换 pose，制造高密度的表情变化\n"
-            f"  emotion 在节拍强点出现：踩准拍点的一瞬间定格，比 dance 更精准地命中节拍\n"
-            f"  用在：段落开头的姿态宣示、强拍节点的爆发、dance 之间的衔接、尾奏的收束\n"
-            f"\n"
-            f"【head_move + antennas_move】身体局部的细节律动，叠加在 dance/emotion 空隙里。\n"
-            f"  head_move（yaw -60~+60°，pitch -40~+40°）：甩头、点头、侧看，强化节拍感\n"
-            f"  antennas_move（left/right 0.0~1.0）：天线摆动，增加活泼感和情绪层次\n"
-            f"  参数每次都要变，不要重复相同数值\n"
-            f"\n"
-            f"=== 段落策略（仅参考，按你对歌曲的感受调整）===\n"
-            f"  前奏 0s~{intro_end}s：antennas 低压蓄力，sleep 留白，RGB: running/chase_clear\n"
-            f"  主歌 {intro_end}s~{verse_end}s：律动流畅类 dance + 情感/开放类 emotion 自由组合\n"
-            f"  副歌 {verse_end}s~{chorus_end}s：爆发舞动类 emotion 密集出现，高能 dance，RGB: all/disco/strobe\n"
-            f"  bridge {chorus_end}s~{bridge_end}s：个性/意外类 emotion，antennas 大幅摆动，RGB: heartbeat/rainbow_pulse\n"
-            f"  尾奏 {bridge_end}s~{outro_end}s：sleep 留白，收势类 emotion 结束\n"
-            f"\n"
-            f"=== 舞蹈动作库（全部可用）===\n"
-            f"{dance_table}\n"
-            f"\n"
-            f"=== emotion 动作库（全部可用，每种都是真实物理动作）===\n"
-            f"{emoji_table}\n"
-            f"用法：<reachy_mini:emotion emoji=\"💃\"/>\n"
-            f"\n"
-            f"=== RGB 灯光（随段落切换，每段 duration ≤ {round(beat_dur * 16, 1)}s）===\n"
-            f"<rgb:bpm_flash bpm={bpm} mode=... duration=.../>\n"
-            f"  前奏/间奏: running, chase_clear, bounce\n"
-            f"  主歌: alter, gradient, heartbeat, cylon\n"
-            f"  副歌/高潮: all, disco, strobe, meteor, sparkle\n"
-            f"  bridge: heartbeat, rainbow_pulse, fire\n"
-            f"  慢歌通用: fire, gradient, rainbow_pulse\n"
-            f"\n"
-            f"=== 机械臂（**必须**穿插）===\n"
-            f"<jetarm:motion .../>\n"
-            f"=== 机器狗（**必须**穿插）===\n"
-            f"叫声：<xgo:bark .../>\n"
-            f"动作：<xgo:action .../>或者是<xgo:move .../>\n"
-            f"\n"
-            f"=== 节拍停顿 ===\n"
-            f"<sleep duration=\"{beat_dur}\"/>（一拍）  <sleep duration=\"{bar_dur}\"/>（一小节）\n"
-            f"\n"
-            f"=== 编排原则 ===\n"
-            f"1. 总时长覆盖 {duration_s}s，逐个写出每个动作，不要用 loop\n"
-            f"2. 根据音乐感受自由决定每个位置用 dance 还是 emotion，不受固定比例约束\n"
-            f"   —— 副歌高潮可以连续多个 emotion 密集爆发，主歌可以 dance 为主偶尔插 emotion\n"
-            f"   —— 让每个动作的出现都有音乐上的理由，而不是按规则填空\n"
-            f"3. dance 尽量用到多种不同动作，不连续重复同一个\n"
-            f"4. emotion 的 emoji 尽量丰富多变，同一 emoji 不要反复出现\n"
-            f"5. 不同段落的动作组合要有明显的情绪对比\n"
-            f"6. 不要说话，只输出 CTML 动作标签\n"
-        )
-        if save_name:
-            prompt += (
-                f"11. **必须**：把所有动作序列整体包在 <save_ctml name=\"{save_name}\">...</save_ctml> 里，"
-                f"系统会自动保存并执行\n"
-            )
-        logger.info("Pushing rich choreography for %s (BPM=%d, %.1fs)", title, bpm, duration_s)
-        await self._eventbus.put(ProgramInputAgentEvent(
-            prompt=Message.new(role="system").with_content(Text(text=prompt)),
-            priority=0,
-        ))
-
-    async def _start_loop_choreography(self, song: dict, remaining_s: float | None = None) -> None:
-        """loop 模式：让 LLM 生成一个循环单元并保存，后台任务直接 replay 不再调用 LLM。"""
-        bpm = song.get("bpm", 0)
-        total_s = remaining_s if remaining_s is not None else song.get("duration_s", 0)
-        loop_dur = self._loop_unit_duration(bpm)
-
-        # 清除上一首歌的 music_loop，确保新歌生成新序列
-        self._ctml_repo.delete_ctml("music_loop")
-
-        # 先为全曲发一个覆盖整体时长的 RGB 命令（非阻塞后台运行）
-        rgb_mode = random.choice(_AUTO_RGB_MODES)
-        await self._eventbus.put(CTMLAgentEvent(
-            ctml=f'<rgb:bpm_flash bpm="{bpm}" mode="{rgb_mode}" duration="{total_s}"/>',
-            priority=2,
-        ))
-
-        await self._push_loop_unit_event(song, loop_dur)
-
-        self._perf_task = asyncio.create_task(
-            self._loop_repeat_task(song, loop_dur, total_s)
-        )
-
-    async def _push_loop_unit_event(self, song: dict, loop_dur: float) -> None:
-        """loop 模式：向 LLM 请求一个循环单元，并要求 save_ctml 保存为 music_loop。"""
-        title = song.get("title", "")
-        artist = song.get("artist", "")
-        bpm = song.get("bpm", 0)
-        beat_dur = round(60.0 / bpm, 2) if bpm > 0 else 0.5
-
-        internal_beat_dur = 60.0 / DanceMove.default_bpm
-        dance_lines = []
-        for name, move in AVAILABLE_MOVES.items():
-            _func, _params, meta = move
-            beats = meta.get("default_duration_beats", 4)
-            total_dur = round(internal_beat_dur * beats + _HEAD_RESET_OVERHEAD, 1)
-            dance_lines.append(f"  {name}: {total_dur}s")
-        dance_table = "\n".join(dance_lines)
-
-        prompt = (
-            f"歌曲 {title} - {artist} 正在播放（BPM={bpm}）。\n"
-            f"请为这首歌生成一个约 {loop_dur} 秒的循环动作单元，系统会自动把它重复到歌曲结束。\n"
-            f"\n"
-            f"=== 节拍信息 ===\n"
-            f"每拍时长: {beat_dur}s（BPM={bpm}）；循环单元约 {loop_dur}s\n"
-            f"=== 机械臂（**必须**加入）===\n"
-            f"- <jetarm:motion .../>\n"
-            f"=== 动作时长表 ===\n"
-            f"{dance_table}\n"
-            f"  emotion: ~1.5s  head_move: 由duration决定  antennas_move: 由duration决定\n"
-            f"\n"
-            f"=== 可用动作CTML命令 ===\n"
-            f'- <reachy_mini:dance name="..."/>\n'
-            f'- <reachy_mini:emotion emoji="..."/>\n'
-            f'- <reachy_mini:head_move yaw=".." pitch=".." duration=".."/>\n'
-            f'- <reachy_mini:antennas_move left=".." right=".." duration=".."/>\n'
-            f"- <jetarm:motion .../>\n"
-            f'- <sleep duration=".."/>  节拍停顿\n'
-            f"\n"
-            f"=== 编排要求 ===\n"
-            f"1. 只生成约 {loop_dur} 秒的内容（不要超出），动作要多样\n"
-            f"2. 用<sleep duration=\"{beat_dur}\"/>踩准节奏\n"
-            f"3. **必须**包含至少1个jetarm:motion命令\n"
-            f"4. **只输出** <save_ctml name=\"music_loop\">...动作序列...</save_ctml>，不要在外面再重复输出动作\n"
-            f"5. 不要说话，只输出save_ctml标签\n"
-        )
-        logger.info("Pushing loop unit for %s (BPM=%d, loop=%.1fs)", title, bpm, loop_dur)
-        await self._eventbus.put(ReactAgentEvent(
-            messages=[Message.new(role="system").with_content(Text(text=prompt))],
-            priority=0,
-        ))
-
-    async def _loop_repeat_task(self, song: dict, loop_dur: float, total_s: float) -> None:
-        """轮询等待 LLM 保存 music_loop，然后发一次 loop 原语覆盖整首歌（避免输出翻倍导致截断）。"""
-        try:
-            poll_interval = 2.0
-            max_wait = loop_dur + 15.0
-            waited = 0.0
-            while waited < max_wait:
-                await asyncio.sleep(poll_interval)
-                waited += poll_interval
-                if not self._current_song:
-                    return
-                if self._ctml_repo.has_ctml("music_loop"):
-                    break
-            else:
-                logger.warning("music_loop not saved within %.0fs, skipping loop repeat", max_wait)
-                return
-
-            loop_ctml = self._ctml_repo.get_ctml("music_loop")
-            if not loop_ctml:
-                return
-            remaining_s = total_s - waited
-            if remaining_s <= 0:
-                return
-            times = max(1, math.ceil(remaining_s / loop_dur))
-            await self._eventbus.put(CTMLAgentEvent(
-                ctml=f'<loop times="{times}">{loop_ctml}</loop>',
-                priority=2,
-            ))
-        except asyncio.CancelledError:
-            pass
-
-    async def _run_auto_choreography(self, bpm: int, remaining_s: float) -> None:
-        """auto 模式：程序化循环，按 BPM 发送固定 CTML 模板，不调用 LLM。"""
-        beat_dur = 60.0 / bpm if bpm > 0 else 0.5
-        dances = _AUTO_FAST_DANCES if bpm >= 100 else _AUTO_SLOW_DANCES
-        # 每段 = 8 拍，与一次 bpm_flash 对齐
-        seg_beats = 8
-        seg_dur = round(beat_dur * seg_beats, 1)
-
-        mode_idx = 0
-        elapsed = 0.0
-        try:
-            while elapsed < remaining_s and self._current_song:
-                dance = random.choice(dances)
-                rgb_mode = _AUTO_RGB_MODES[mode_idx % len(_AUTO_RGB_MODES)]
-                ant_pos = round(random.uniform(0.3, 1.0), 2)
-                ctml = (
-                    f'<reachy_mini:dance name="{dance}"/>'
-                    f'<reachy_mini:antennas_move left="{ant_pos}" right="{1.0 - ant_pos}" duration="{beat_dur * 2}"/>'
-                    f'<rgb:bpm_flash bpm="{bpm}" mode="{rgb_mode}" duration="{seg_dur}"/>'
-                )
-                await self._eventbus.put(CTMLAgentEvent(ctml=ctml, priority=2))
-                mode_idx += 1
-                await asyncio.sleep(seg_dur)
-                elapsed += seg_dur
-        except asyncio.CancelledError:
-            pass
-
-
-    async def _stop_after_duration(self, duration_s: float) -> None:
-        """Stop playback after specified duration."""
-        try:
-            await asyncio.sleep(duration_s)
-            if self._current_song is None:
-                return
-            # Set _stopping so the worker-thread callback becomes a no-op
-            self._stopping = True
-            await self._sound.stop_sound()
-            self._stopping = False
-            self._duration_timer = None
-            await self._handle_song_finish()
-        except asyncio.CancelledError:
-            self._stopping = False
-        except Exception:
-            self._stopping = False
-            logger.exception("Error in duration timer")
-
-    # ------------------------------------------------------------------
-    # Context messages (music-playing state for LLM)
-    # ------------------------------------------------------------------
-
-    async def context_messages(self) -> List[Message]:
-        """Return context messages about current music playback state."""
-        if self._current_song is None:
-            return []
-        msg = Message.new(role="user", name="__music__")
-        title = self._current_song.get("title", "")
-        artist = self._current_song.get("artist", "")
-        bpm = self._current_song.get("bpm", 0)
-        total = len(self._playlist) + len(self._pending_results)
-        idx = self._playlist_index + 1
-        playlist_info = f"（第{idx}/{total}首）" if total > 1 else ""
-        msg.with_content(
-            Text(text=(
-                f"⚠️ 音乐正在播放: {title} - {artist}{playlist_info}（BPM={bpm}）。"
-                f"当收到编舞请求时，请用dance/emotion/head_move/antennas_move等CTML命令自由编排舞蹈动作。"
-                f"编排过程中不要说话，只输出CTML动作标签。"
-                f"歌曲结束时系统会自动通知你。"
-            )),
-        )
-        return [msg]
-
-    # ------------------------------------------------------------------
-    # Public async API (exposed as CTML commands)
-    # ------------------------------------------------------------------
-
-    async def play_music(self, query: str, count: int = 1, duration: float = -1.0) -> str:
-        """搜索并播放音乐。query 必须是具体的「歌手+歌名」或「歌名」。
-
-        禁止将用户的模糊描述（如"下雨天适合听的歌"）直接作为 query。
-        当用户给出心情/场景/风格描述时，先推荐具体歌曲，再用具体歌名调用。
-
-        :param query: 具体歌名或歌手+歌名，如"周杰伦 晴天"、"光年之外"
-        :param count: 播放歌曲数量，默认1
-        :param duration: 不要传此参数，除非用户明确要求只听指定秒数。默认-1播完整首歌
-        """
-        continuous = False
-        refresh = False
-        self._loop = asyncio.get_running_loop()
-        self._refresh = refresh
-
-        # Reject stale continuous callbacks that arrive after stop_music
-        if self._music_stopped:
-            self._music_stopped = False
-            if continuous:
-                return "音乐已停止。"
-
-        # Always reset ALL state first — clean slate for every play request
-        await self._reset_playback()
-
-        # Store session settings
-        self._per_song_duration = duration
-        if continuous:
-            self._continuous = True
-        # Don't set _continuous = False here; only stop_music clears it
-
-        # 1. Check cache (single song)
-        if count == 1:
-            cached = self._lookup_cache(query)
-            if cached and cached.get("local_path") and Path(cached["local_path"]).exists():
-                local_path = cached["local_path"]
-                if cached.get("bpm") and cached.get("beat_times") is not None:
-                    info = {
-                        "bpm": cached["bpm"],
-                        "duration_s": cached.get("duration_s", 0),
-                        "beat_times": cached.get("beat_times", []),
-                    }
-                else:
-                    info = await asyncio.to_thread(_analyze_audio, local_path)
-                    cached["bpm"] = info.get("bpm", 0)
-                    cached["duration_s"] = info.get("duration_s", 0)
-                    cached["beat_times"] = info.get("beat_times", [])
-                    self._save_index()
-                title = cached["title"]
-                artist = cached["artist"]
-                song = {
-                    "title": title, "artist": artist,
-                    "bpm": info["bpm"], "duration_s": info["duration_s"],
-                    "beat_times": info["beat_times"], "local_path": local_path,
-                }
-                self._playlist = [song]
-                self._playlist_index = 0
-                self._current_song = song
-                await self._sound.play_sound(local_path)
-                self._playback_start_time = time.monotonic()
-                remaining_s = self._start_duration_timer(song)
-                await self._dispatch_choreography_event(song, remaining_s=remaining_s)
-                return (
-                    f"正在播放: {title} - {artist}（缓存）。"
-                    f"时长: {remaining_s}秒，BPM: {info['bpm']}。"
-                )
-
-        # 2. Search Bilibili
-        search_count = max(count * 2, 5)
-        results = await asyncio.to_thread(self._search_bilibili, query, search_count)
-        if not results:
-            return f"没有找到 '{query}' 相关的音乐"
-
-        # 3. Download ONLY the first song → play immediately
-        first_song = None
-        remaining_results = list(results)
-        while remaining_results and first_song is None:
-            result = remaining_results.pop(0)
-            first_song = await self._prepare_song(result)
-
-        if not first_song:
-            return f"找到了 '{query}' 但无法获取可用的音频"
-
-        # 4. Set up playlist with first song, save remaining for prefetch
-        self._playlist = [first_song]
-        self._playlist_index = 0
-        self._current_song = first_song
-        self._last_song = first_song
-        # Keep up to (count - 1) remaining results for prefetch
-        self._pending_results = remaining_results[:count - 1]
-
-        # 5. Start playing immediately + push choreography event
-        await self._sound.play_sound(first_song["local_path"])
-        self._playback_start_time = time.monotonic()
-        remaining_s = self._start_duration_timer(first_song)
-        await self._dispatch_choreography_event(first_song, remaining_s=remaining_s)
-
-        # 6. Start prefetching next song in background
-        self._start_prefetch()
-
-        # 7. Build result string
-        total = 1 + len(self._pending_results)
-        if total == 1:
-            return (
-                f"正在播放: {first_song['title']} - {first_song['artist']}。"
-                f"时长: {remaining_s}秒，BPM: {first_song['bpm']}。"
-            )
-        return (
-            f"正在播放: {first_song['title']} - {first_song['artist']}"
-            f"（时长: {remaining_s}秒，BPM: {first_song['bpm']}）。"
-            f"\n还有{len(self._pending_results)}首歌在后台准备中，会自动接续播放。"
-        )
-
-    async def search_music(self, query: str, count: int = 5) -> str:
-        """搜索音乐返回结果列表，不自动播放。用于让用户选择。
-
-        :param query: 搜索关键词，如"周杰伦"
-        :param count: 返回的结果数量，默认5
-        """
-        results = await asyncio.to_thread(self._search_bilibili, query, count)
-        if not results:
-            return f"没有找到 '{query}' 相关的音乐"
-
-        lines = [f"搜索 '{query}' 的结果:"]
-        for i, item in enumerate(results, 1):
-            title = item.get("title", "未知")
-            author = item.get("author", "未知")
-            duration = item.get("duration", "")
-            lines.append(f"{i}. {title} - {author} ({duration})")
-        return "\n".join(lines)
-
-    async def pause_music(self) -> str:
-        """暂停音乐播放。"""
-        await self._sound.pause_sound()
-        # Cancel background perf task and interrupt any running CTML loop/dance
-        mode = os.getenv("REACHY_MINI_PERFORMANCE_MODE", "rich")
-        if mode in ("loop", "auto"):
-            if self._perf_task and not self._perf_task.done():
-                self._perf_task.cancel()
-                self._perf_task = None
-            await self._eventbus.put(CTMLAgentEvent(
-                ctml='<interrupt/>',
-                priority=2,
-            ))
-        return "音乐已暂停。"
-
-    async def stop_music(self) -> str:
-        """停止音乐播放。"""
-        self._music_stopped = True  # Block stale continuous callbacks
-        await self._reset_playback()
-        self._continuous = False  # Explicitly stop continuous mode
-        # Interrupt any running CTML loop and clear reachy_mini channel
-        await self._eventbus.put(CTMLAgentEvent(
-            ctml='<interrupt/><clear chan="reachy_mini"/>',
-            priority=2,
-        ))
-        return "音乐已停止。"
-
-    async def save_performance(self) -> str:
-        """保存当前（或最近播放）歌曲的舞蹈编排，以便下次播放同一首歌时直接复用，无需重新调用LLM。
-        当用户表示"这段舞蹈跳得不错，保存下来"时调用。会重新生成一次编排并保存（近似版本）。
-        仅在 rich 模式下有意义。
-        """
-        song = self._current_song or self._last_song
-        if song is None:
-            return "没有可保存的歌曲编排，请先播放一首歌。"
-        bvid = song.get("bvid", "")
-        if not bvid:
-            return "无法获取歌曲ID，保存失败。"
-        save_name = f"song_{bvid}"
-        duration_s = song.get("duration_s", 0)
-        logger.info("Saving performance for %s -> %s", song.get("title", ""), save_name)
-        await self._push_rich_choreography_event(song, remaining_s=duration_s, save_name=save_name)
-        return f"正在为《{song.get('title', '')}》重新生成并保存编排，下次播放时将直接复用。"
-
-    async def resume_music(self) -> str:
-        """恢复音乐播放，并继续配合动作。"""
-        status = await asyncio.to_thread(self._sound._player.status)
-        remaining_s = 0.0
-        if status.duration_s and status.position_s:
-            remaining_s = round(max(0, status.duration_s - status.position_s), 1)
-
-        await self._sound.resume_sound()
-        self._playback_start_time = time.monotonic()  # reset for beat-sync
-
-        # Push a new choreography event with accurate remaining time
-        if self._current_song and remaining_s > 0:
-            await self._dispatch_choreography_event(self._current_song, remaining_s=remaining_s)
-
-        return f"音乐已恢复播放，剩余约{remaining_s:.0f}秒。"
-
-
-class MusicSearchProvider(Provider[MusicSearch]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> INSTANCE:
-        sound = con.force_fetch(Sound)
-        ws = con.force_fetch(Workspace)
-        eventbus = con.force_fetch(EventBus)
-        ctml_repo = con.force_fetch(CtmlRepo)
-        return MusicSearch(sound, ws, eventbus, ctml_repo)

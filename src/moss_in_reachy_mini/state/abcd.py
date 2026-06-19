@@ -1,21 +1,35 @@
-from framework.agent.agent_hook import BaseAgentHook
+from abc import ABC
+
+from ghoshell_moss.core.blueprint.states_channel import ChannelState
+from ghoshell_moss.core.concepts.command import Command
 
 
-class InitialState(BaseAgentHook):
-    NAME = "initial"
+class BaseReachyState(ChannelState, ABC):
+    """Reachy Mini 状态基类 — 实现 MOSS ChannelState 接口。"""
 
-    def __init__(self):
-        super().__init__()
+    NAME: str = ""
+    DESCRIPTION: str = ""
 
-    async def on_self_enter(self):
-        pass
+    def name(self) -> str:
+        return self.NAME
 
-    async def on_self_exit(self):
-        pass
+    def description(self) -> str:
+        return self.DESCRIPTION
 
-    async def _run_idle_move(self):
-        pass
+    def is_available(self) -> bool:
+        return True
 
-    def as_channel(self) -> None:
-        return None
+    def is_dynamic(self) -> bool:
+        return True
 
+    def own_commands(self) -> dict[str, Command]:
+        return {}
+
+    def get_own_command(self, name: str) -> Command | None:
+        return self.own_commands().get(name)
+
+    def get_children(self) -> dict[str, "Channel"]:  # noqa: F821
+        return {}
+
+    def get_virtual_children(self) -> dict[str, "Channel"]:  # noqa: F821
+        return {}

@@ -5,11 +5,13 @@
 """
 
 import asyncio
+import logging
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Optional, Union, Callable, Protocol, runtime_checkable
 
 import numpy as np
+from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.helpers import uuid
 
 # 重用现有的 Recognition 类
@@ -337,3 +339,25 @@ Recognizer = AsyncRecognizer
 ListenerCallback = AsyncListenerCallback
 ListenerState = AsyncListenerState
 ListenerService = AsyncListenerService
+
+
+class AsyncLoggerCallback:
+    """默认日志回调，实现 AsyncRecognitionCallback 和 AsyncListenerCallback 接口。"""
+
+    def __init__(self, logger: LoggerItf | logging.Logger):
+        self.logger = logger
+
+    async def on_recognition(self, result: Recognition) -> None:
+        self.logger.info('[AsyncLoggerCallback] recognition result: %s', result)
+
+    async def on_error(self, error: str) -> None:
+        self.logger.error('[AsyncLoggerCallback] error: %s', error)
+
+    async def save_batch(self, rec: Recognition, audio: np.ndarray) -> None:
+        return
+
+    async def on_waken(self) -> None:
+        self.logger.info('[AsyncLoggerCallback] Waken!')
+
+    async def on_state_change(self, state: str) -> None:
+        self.logger.info('[AsyncLoggerCallback] on change state %s', state)

@@ -1,0 +1,5 @@
+# Conversation 配置
+# 文件路径：.moss_ws/configs/conversation/conversation.yml
+# 修改后下次对话生效。
+
+max_turns: 5  # 保留的最大对话轮次数，超过部分被截断

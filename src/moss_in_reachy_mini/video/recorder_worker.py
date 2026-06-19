@@ -12,17 +12,25 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from ghoshell_common.contracts import FileStorage, Workspace
+from ghoshell_moss.contracts import Workspace, Storage
 from ghoshell_container import Container, IoCContainer, Provider
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.mic_hub import MicHub, MicSubscription
-from moss_in_reachy_mini.camera.camera_worker import CameraWorker
-from moss_in_reachy_mini.camera.frame_hub import FrameHub
+from moss_in_reachy_mini.audio.mixer import OutputSubscription
+from framework.vision.frame_source import FrameSource
 from moss_in_reachy_mini.video.recorder_debug_logger import get_video_recorder_logger
 from moss_in_reachy_mini.video.settings import VideoRecordSettings
 
 logger = logging.getLogger(__name__)
+
+
+def float32_to_int16_bytes(arr: np.ndarray) -> bytes:
+    """Pure: convert float32 audio (frames, channels) to int16 PCM bytes."""
+    arr = np.asarray(arr, dtype=np.float32)
+    arr = np.clip(arr, -1.0, 1.0)
+    i16 = (arr * 32767.0).astype(np.int16)
+    return i16.tobytes()
 
 
 @dataclass
@@ -53,18 +61,17 @@ class _StartRequest:
 class VideoRecorderWorker:
     """Background A/V recorder.
 
-    - Video: from FrameHub (single camera capture source)
-    - Audio output: tapped from ReachyMiniStreamPlayer (push_output_audio)
-    - Audio input: recorded from system microphone via PyAudio (optional)
+    - Video: from FrameSource (single camera capture source)
+    - Audio output: subscribed from AudioMixer via OutputSubscription
+    - Audio input: subscribed from MicHub (optional)
     - Mux/encode: ffmpeg subprocess
     """
 
     def __init__(
         self,
         mini: ReachyMini,
-        frame_hub: FrameHub,
-        camera_worker: CameraWorker | None,
-        storage: FileStorage,
+        frame_source: FrameSource,
+        storage: Storage,
         *,
         fps: int = 10,
         mic_enabled: bool = True,
@@ -73,30 +80,27 @@ class VideoRecorderWorker:
         x264_crf: int = 18,
         x264_preset: str = "fast",
         audio_bitrate_kbps: int = 256,
-        frame_source: str = "raw",
         scale: str = "",
         max_width: int = 0,
         max_height: int = 0,
         keep_tmp: bool = False,
+        output_audio_sub: OutputSubscription | None = None,
         container: IoCContainer | None = None,
     ):
         self._mini = mini
-        self._frame_hub = frame_hub
-        self._camera_worker = camera_worker
+        self._frame_source = frame_source
         self._storage = storage
         self._fps = max(1, int(fps))
         self._mic_enabled = mic_enabled
         self._x264_crf = int(x264_crf)
         self._x264_preset = (x264_preset or "fast").strip()
         self._audio_bitrate_kbps = int(audio_bitrate_kbps)
-        self._frame_source = (frame_source or "raw").strip().lower()
         self._scale = (scale or "").strip()
         self._max_width = max(0, int(max_width))
         self._max_height = max(0, int(max_height))
         self._keep_tmp = bool(keep_tmp)
 
         self._container = Container(parent=container)
-        # Use a dedicated file logger to avoid being swallowed by Rich/Prompt console UI.
         self._logger = get_video_recorder_logger(storage.abspath())
 
         self._recording_lock = threading.Lock()
@@ -118,17 +122,16 @@ class VideoRecorderWorker:
 
         self._last_result: RecordingResult | None = None
 
-        # Output audio is event-based (only pushed when TTS plays). To keep A/V timeline aligned,
-        # we store timestamps and fill silence gaps when writing the wav.
-        self._audio_out_q: queue.Queue[tuple[float, bytes]] = queue.Queue(maxsize=400)
-        # Mic audio is also aligned on the same monotonic timeline.
+        # Output audio: subscribed from AudioMixer (continuous stream with natural silence).
+        self._output_audio_sub = output_audio_sub
+
+        # Mic audio is timestamped for A/V alignment (only pushed when sound is present).
         self._audio_in_q: queue.Queue[tuple[float, bytes]] = queue.Queue(maxsize=400)
         self._mic_thread: threading.Thread | None = None
         self._mic_sub: MicSubscription | None = None
 
         # Monotonic start time for A/V timeline alignment.
         self._av_start_mono: float | None = None
-        self._audio_out_cursor_s: float = 0.0
         self._audio_in_cursor_s: float = 0.0
         self._audio_in_format_locked: bool = False
 
@@ -136,9 +139,13 @@ class VideoRecorderWorker:
         self._start_q: queue.Queue[_StartRequest] = queue.Queue(maxsize=1)
         self._start_failed: str = ""
 
-        # Resolve output audio format from mini
-        self._audio_out_rate = int(self._mini.media.get_output_audio_samplerate())
-        self._audio_out_channels = int(self._mini.media.get_output_channels())
+        # Output audio format from subscription (fallback to mini if no subscription).
+        if self._output_audio_sub is not None:
+            self._audio_out_rate = self._output_audio_sub.rate
+            self._audio_out_channels = self._output_audio_sub.channels
+        else:
+            self._audio_out_rate = int(self._mini.media.get_output_audio_samplerate())
+            self._audio_out_channels = int(self._mini.media.get_output_channels())
 
         # Mic format (best effort; may fallback on open failure)
         self._audio_in_rate = int(mic_rate)
@@ -179,12 +186,8 @@ class VideoRecorderWorker:
             self._last_result = None
 
         # Clear any stale buffered audio from previous sessions
-        while not self._audio_out_q.empty():
-            try:
-                self._audio_out_q.get_nowait()
-                self._audio_out_q.task_done()
-            except queue.Empty:
-                break
+        if self._output_audio_sub is not None:
+            self._output_audio_sub.drain()
         while not self._audio_in_q.empty():
             try:
                 self._audio_in_q.get_nowait()
@@ -195,7 +198,6 @@ class VideoRecorderWorker:
         include_mic = self._mic_enabled and self._mic_supported()
         self._start_failed = ""
         self._av_start_mono = None
-        self._audio_out_cursor_s = 0.0
         self._logger.info("queue start file=%s mic=%s", file_name, include_mic)
         try:
             # Best-effort: if a previous request is still pending, drop it.
@@ -246,18 +248,6 @@ class VideoRecorderWorker:
     def last_error(self) -> str:
         return self._start_failed
 
-    def push_output_audio(self, pcm_bytes: bytes) -> None:
-        """Tap point for robot output audio (int16 PCM interleaved)."""
-        if not pcm_bytes:
-            return
-        if not self.status().recording:
-            return
-        try:
-            self._audio_out_q.put_nowait((time.monotonic(), pcm_bytes))
-        except queue.Full:
-            # drop if overloaded
-            pass
-
     def _mic_supported(self) -> bool:
         try:
             _ = self._container.force_fetch(MicHub)
@@ -272,25 +262,9 @@ class VideoRecorderWorker:
             except Exception:
                 return False
 
-    def _is_annotated(self) -> bool:
-        return self._frame_source in ("annotated", "anno", "overlay")
-
     def _get_latest_video_frame(self) -> Optional[np.ndarray]:
-        """Return frame in RGB format."""
-        if self._is_annotated():
-            if self._camera_worker is None:
-                return None
-            cam_frame = self._camera_worker.get_latest_frame()
-            if cam_frame is None or cam_frame.image is None:
-                return None
-            # CameraWorker stores RGB already
-            return cam_frame.image.copy()
-
-        raw = self._frame_hub.get_latest_frame()
-        if raw is None:
-            return None
-        # FrameHub provides BGR from SDK; convert to RGB
-        return raw[:, :, ::-1].copy()
+        """Return frame in BGR format from FrameSource (zero-copy)."""
+        return self._frame_source.get_frame()
 
     # ---- Internals ----
 
@@ -303,11 +277,14 @@ class VideoRecorderWorker:
         self._tmp_video_path = os.path.join(rec_dir, "video.mp4")
 
         # Prepare wav writers
-        audio_out_wav_path = os.path.join(rec_dir, "audio_out.wav")
-        self._audio_out_wav = wave.open(audio_out_wav_path, "wb")
-        self._audio_out_wav.setnchannels(self._audio_out_channels)
-        self._audio_out_wav.setsampwidth(2)
-        self._audio_out_wav.setframerate(self._audio_out_rate)
+        if self._output_audio_sub is not None:
+            audio_out_wav_path = os.path.join(rec_dir, "audio_out.wav")
+            self._audio_out_wav = wave.open(audio_out_wav_path, "wb")
+            self._audio_out_wav.setnchannels(self._audio_out_channels)
+            self._audio_out_wav.setsampwidth(2)
+            self._audio_out_wav.setframerate(self._audio_out_rate)
+        else:
+            self._audio_out_wav = None
 
         if include_mic:
             # Delay opening until we know the actual mic format (rate/channels).
@@ -320,7 +297,7 @@ class VideoRecorderWorker:
 
         # Wait for first frame to know width/height.
         # IMPORTANT: do NOT call `mini.media.get_frame()` here, as the camera capture
-        # loop should be centralized in FrameHub to avoid concurrent camera access.
+        # should go through FrameSource to avoid concurrent camera access.
         start_at = time.time()
         frame = None
         while frame is None and time.time() - start_at < 5.0:
@@ -344,7 +321,7 @@ class VideoRecorderWorker:
             "-f",
             "rawvideo",
             "-pix_fmt",
-            "rgb24",
+            "bgr24",
             "-s",
             f"{width}x{height}",
             "-r",
@@ -411,7 +388,6 @@ class VideoRecorderWorker:
         self._video_stdin = self._ffmpeg.stdin
         # Define A/V timebase at the moment the encoder pipeline is ready.
         self._av_start_mono = time.monotonic()
-        self._audio_out_cursor_s = 0.0
         self._audio_in_cursor_s = 0.0
         self._audio_in_format_locked = False
         self._logger.info("recording started: %s", os.path.join(self._storage.abspath(), file_name))
@@ -478,43 +454,11 @@ class VideoRecorderWorker:
         frames = len(pcm) // max(1, bytes_per_frame)
         self._audio_in_cursor_s += frames / float(max(1, int(self._audio_in_rate)))
 
-    def _write_silence_out(self, seconds: float) -> None:
+    def _write_output_audio_chunk(self, chunk: np.ndarray) -> None:
+        """Write a float32 audio chunk from Mixer subscription to the output WAV."""
         if self._audio_out_wav is None:
             return
-        if seconds <= 0:
-            return
-        frames = int(seconds * self._audio_out_rate)
-        if frames <= 0:
-            return
-        chunk_frames = min(frames, self._audio_out_rate)  # at most 1s per write
-        zero = (b"\x00\x00" * (chunk_frames * self._audio_out_channels))
-        remaining = frames
-        while remaining > 0:
-            n = min(remaining, chunk_frames)
-            if n != chunk_frames:
-                zero = (b"\x00\x00" * (n * self._audio_out_channels))
-            self._audio_out_wav.writeframes(zero)
-            remaining -= n
-
-    def _write_output_audio_event(self, ts_mono: float, pcm: bytes) -> None:
-        if self._audio_out_wav is None:
-            return
-        start = self._av_start_mono
-        if start is None:
-            # Pipeline not ready yet; ignore for alignment.
-            return
-
-        # Clamp events to t>=0 on our timeline.
-        rel_s = max(0.0, ts_mono - start)
-        if rel_s > self._audio_out_cursor_s:
-            self._write_silence_out(rel_s - self._audio_out_cursor_s)
-            self._audio_out_cursor_s = rel_s
-
-        # Write PCM and advance cursor by audio duration.
-        self._audio_out_wav.writeframes(pcm)
-        bytes_per_frame = 2 * self._audio_out_channels
-        frames = len(pcm) // max(1, bytes_per_frame)
-        self._audio_out_cursor_s += frames / float(self._audio_out_rate)
+        self._audio_out_wav.writeframes(float32_to_int16_bytes(chunk))
 
     def _close_ffmpeg(self) -> None:
         try:
@@ -664,7 +608,7 @@ class VideoRecorderWorker:
             "has_audio_out": result.has_audio_out,
             "has_audio_in": result.has_audio_in,
             "keep_tmp": self._keep_tmp,
-            "frame_source": self._frame_source,
+            "frame_source": "raw",
             "fps": self._fps,
             "scale": self._scale,
             "max_width": self._max_width,
@@ -675,8 +619,8 @@ class VideoRecorderWorker:
             "mic_enabled": self._mic_enabled,
             "mic_rate": self._audio_in_rate,
             "mic_channels": self._audio_in_channels,
-            "audio_out_rate": self._audio_out_rate,
-            "audio_out_channels": self._audio_out_channels,
+            "audio_out_rate": self._audio_out_rate if self._output_audio_sub is not None else 0,
+            "audio_out_channels": self._audio_out_channels if self._output_audio_sub is not None else 0,
         }
         try:
             with open(meta_path, "w", encoding="utf-8") as f:
@@ -792,8 +736,6 @@ class VideoRecorderWorker:
             pa.terminate()
 
     def _loop(self) -> None:
-        self._frame_hub.start()
-
         last_frame_at = 0.0
         frame_interval = 1.0 / self._fps
         last_heartbeat_at = 0.0
@@ -844,9 +786,8 @@ class VideoRecorderWorker:
                 try:
                     info = self.status()
                     self._logger.debug(
-                        "heartbeat file=%s out_q=%s in_q=%s",
+                        "heartbeat file=%s in_q=%s",
                         info.file_name,
-                        self._audio_out_q.qsize(),
                         self._audio_in_q.qsize(),
                     )
                 except Exception:
@@ -865,12 +806,12 @@ class VideoRecorderWorker:
                         self._logger.warning("video write failed: %s", e)
                 last_frame_at = now
 
-            # ---- Audio output (TTS tap) ----
-            if self._audio_out_wav is not None:
+            # ---- Audio output (Mixer subscription) ----
+            if self._audio_out_wav is not None and self._output_audio_sub is not None:
                 try:
-                    ts_mono, pcm = self._audio_out_q.get_nowait()
-                    self._audio_out_q.task_done()
-                    self._write_output_audio_event(ts_mono, pcm)
+                    chunk = self._output_audio_sub.get_nowait()
+                    self._output_audio_sub.task_done()
+                    self._write_output_audio_chunk(chunk)
                 except queue.Empty:
                     pass
                 except Exception as e:
@@ -896,19 +837,26 @@ class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
 
     def factory(self, con: IoCContainer) -> VideoRecorderWorker:
         mini = con.force_fetch(ReachyMini)
-        frame_hub = con.force_fetch(FrameHub)
-        camera_worker = con.get(CameraWorker)
+        frame_source = con.force_fetch(FrameSource)
         ws = con.force_fetch(Workspace)
         storage = ws.runtime().sub_storage("video_records")
         if not hasattr(storage, "abspath"):
             raise TypeError("workspace runtime storage does not support abspath()")
 
+        # Subscribe to mixer output audio instead of having Player push directly.
+        from moss_in_reachy_mini.audio.mixer import AudioMixer
+
+        try:
+            mixer = con.force_fetch(AudioMixer)
+            output_audio_sub = mixer.subscribe_output("video_recorder")
+        except Exception:
+            output_audio_sub = None
+
         cfg = VideoRecordSettings()
 
         return VideoRecorderWorker(
             mini=mini,
-            frame_hub=frame_hub,
-            camera_worker=camera_worker,
+            frame_source=frame_source,
             storage=storage,
             fps=cfg.video_record_fps,
             mic_enabled=cfg.video_record_mic_enabled,
@@ -917,10 +865,10 @@ class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
             x264_crf=cfg.video_record_x264_crf,
             x264_preset=cfg.video_record_x264_preset,
             audio_bitrate_kbps=cfg.video_record_audio_bitrate_kbps,
-            frame_source=cfg.video_record_frame_source,
             scale=cfg.video_record_scale,
             max_width=cfg.video_record_max_width,
             max_height=cfg.video_record_max_height,
             keep_tmp=cfg.video_record_keep_tmp,
+            output_audio_sub=output_audio_sub,
             container=con,
         )

@@ -1,0 +1,4 @@
+*.convo.yaml
+!uuid.convo.yaml
+*
+!.gitignore

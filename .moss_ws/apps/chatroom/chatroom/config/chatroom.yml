@@ -1,0 +1,5 @@
+# dump from `__main__:ChatroomConfig`
+room_id: love_show
+ghost_name: "host/ghost_a"
+max_history: 20
+exclude_senders: []

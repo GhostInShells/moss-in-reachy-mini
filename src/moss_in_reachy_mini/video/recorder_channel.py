@@ -34,7 +34,7 @@ class VideoRecorder:
 
     async def context_messages(self):
         info = self._worker.status()
-        msg = Message.new(role="system", name="__video_recorder__")
+        msg = Message.new(tag="system", name="__video_recorder__")
         if info.recording:
             msg.with_content(Text(text=f"Video recording is ON: {info.file_name}"))
         else:

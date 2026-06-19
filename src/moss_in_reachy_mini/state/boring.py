@@ -1,69 +1,47 @@
+import asyncio
 import logging
-import math
-import random
+import time
 
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_container import Provider, IoCContainer
+from ghoshell_moss.core.concepts.channel import ChannelCtx
 from reachy_mini import ReachyMini
 
-from framework.abcd.agent_event import CTMLAgentEvent
-from framework.abcd.agent_hub import EventBus
-from moss_in_reachy_mini.state.abcd import BaseAgentHook
+from framework.vision.perceiver import Perceiver
+from moss_in_reachy_mini.state.abcd import BaseReachyState
 
 
-class BoringState(BaseAgentHook):
-
+class BoringState(BaseReachyState):
     NAME = "boring"
+    DESCRIPTION = "无聊状态：电机保持使能，等待用户交互，长时间无交互将自动进入休眠。"
 
-    def __init__(self, mini: ReachyMini, eventbus: EventBus, logger: LoggerItf=None):
-        super().__init__()
-        self.mini = mini
-
-        self.eventbus = eventbus
+    def __init__(self, mini: ReachyMini, perceiver: Perceiver, logger: LoggerItf = None):
+        self._mini = mini
+        self._perceiver = perceiver
         self.logger = logger or logging.getLogger("BoringState")
 
-        self._time_to_sleep = 30 # 30秒
-        self._emotion_prob = 0.03 # 目标：每秒有3%的概率触发函数
+    async def on_startup(self):
+        self.logger.info("BoringState.on_startup Enter")
+        self._mini.enable_motors()
+        self._perceiver.start()
+        self._perceiver.exit_motion()
 
-    async def on_self_enter(self):
-        self.mini.enable_motors()
-        # Boring只能靠自己来触发idle move
-        await self.start_idle_move()
-
-    async def on_self_exit(self):
+    async def on_close(self):
         pass
 
-    async def _run_idle_move(self):
-        if self._idle_move_duration >= self._time_to_sleep:
-            await self.eventbus.put(CTMLAgentEvent(
-                ctml='<reachy_mini:switch_state state_name="asleep" />'
-            ))
-
-        loop_times_per_second = 1 / self._idle_move_elapsed  # 每秒循环的次数
-        per_loop_prob = 1 - math.pow(1 - self._emotion_prob, 1 / loop_times_per_second)  # 每次循环的概率
-        if per_loop_prob >= 0 and  random.random() < per_loop_prob:
-            emotion_emoji = random.choice(["😪", "😐", "😴"])
-            await self.eventbus.put(CTMLAgentEvent(
-                ctml=f'<reachy_mini:emotion emoji="{emotion_emoji}" />'
-            ))
-            self._emotion_prob -= 0.003  # 每次触发后降低概率
-
-    async def cancel_idle_move(self):
-        await super().cancel_idle_move()
-        self._emotion_prob = 0.03  # 重置触发概率
-
-
-class BoringStateProvider(Provider[BoringState]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> BoringState:
-        mini = con.force_fetch(ReachyMini)
-        eventbus = con.force_fetch(EventBus)
-        logger = con.get(logging.Logger)
-
-        return BoringState(
-            mini=mini,
-            eventbus=eventbus,
-            logger=logger,
-        )
+    async def on_idle(self):
+        self.logger.info("BoringState.on_idle Enter")
+        try:
+            start = time.time()
+            while time.time() - start < 30:
+                await asyncio.sleep(0.1)
+                # drain vision events to prevent queue buildup
+                self._perceiver.drain_events()
+            self.logger.info("BoringState idle 30s, switching to asleep")
+            runtime = ChannelCtx.runtime()
+            if runtime is not None:
+                await runtime.execute_command("switch_state", kwargs={"name": "asleep"})
+            else:
+                self.logger.warning("BoringState: ChannelCtx.runtime() returned None, cannot switch to asleep")
+        except asyncio.CancelledError:
+            self.logger.info("BoringState.on_idle cancelled")
+        self.logger.info("BoringState.on_idle Exit")

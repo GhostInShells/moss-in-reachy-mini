@@ -1,0 +1,4 @@
+# dump from `ghoshell_moss.host.providers.audio_player_provider:PyAudioPlayerConfig` 
+device_index: 0
+samplerate: 44100
+safety_delay: 0.1
