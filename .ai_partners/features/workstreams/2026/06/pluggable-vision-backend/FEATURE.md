@@ -1,9 +1,10 @@
 ---
 title: Pluggable Vision Backend
-status: draft
+status: completed
 priority: P0
 created: 2026-06-12
-updated: 2026-06-12
+updated: 2026-06-19
+status_note: FaceBackend / GestureBackend、默认实现、IoC 装配和集成测试均已完成，并通过真机验证。
 depends: []
 milestone:
 description: >-
