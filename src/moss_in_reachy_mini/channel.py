@@ -109,7 +109,13 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
 
     # -- music --
     music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
-    music = Music(sound, mini, music_cache_dir, logger=log)
+    try:
+        from framework.macro.repository import MacroRepository
+        macro_repo = container.force_fetch(MacroRepository)
+    except Exception:
+        macro_repo = None
+        log.warning("ReachyMini music: MacroRepository unavailable, CTML preview disabled")
+    music = Music(sound, mini, music_cache_dir, logger=log, macro_repo=macro_repo)
 
     # -- states --
     waken = WakenState(mini, head_tracker, face_perceiver, body, head, antennas, music=music, logger=log)

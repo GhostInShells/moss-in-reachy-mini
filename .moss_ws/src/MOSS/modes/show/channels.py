@@ -21,10 +21,10 @@ main.import_channels(reachy_mini_chan)
 # jetarm连接点
 main.import_channels(ZMQChannelProxy(
     name="jetarm",
-    address="tcp://127.0.0.1:9527",
+    address="tcp://192.168.1.14:9527",
 ))
 # xgo连接点
 main.import_channels(ZMQChannelProxy(
     name="xgo",
-    address="tcp://192.168.3.146:9528",
+    address="tcp://192.168.1.74:9528",
 ))

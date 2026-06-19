@@ -6,6 +6,7 @@ bringup_apps: ['live/switch']
 ctml_version: ''
 description: 单平台直播互动模式
 name: live_stream
+tts_speaker: 小灵原声
 instruction: |
   # 直播互动准则
 
