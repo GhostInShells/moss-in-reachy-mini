@@ -1,6 +1,6 @@
 ---
 apps: []
-bringup_apps: ["bodies/rgb", "sensors/audio_capture", "sensors/listener"]
+bringup_apps: ["bodies/rgb", "sensors/audio_capture", "sensors/listener", "bodies/g1_sim"]
 ctml_version: ''
 description: 'Show/演出模式：全通道联动，舞台级灯光，高能表演'
 name: show
