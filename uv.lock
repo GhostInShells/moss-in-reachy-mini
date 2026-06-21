@@ -1304,7 +1304,7 @@ dependencies = [
     { name = "typer" },
 ]
 wheels = [
-    { filename = "ghoshell_moss-0.1.0b0-py3-none-any.whl", hash = "sha256:a25120c3e5e693da3c56797a73d0a4d00d54cda31fbcdb1fd05f78310aa2eacf" },
+    { filename = "ghoshell_moss-0.1.0b0-py3-none-any.whl", hash = "sha256:eb732318e5327b64f04156ccda052743cc129e0a659bb7c336c866ec423dc5a7" },
 ]
 
 [package.optional-dependencies]
@@ -1316,6 +1316,7 @@ host = [
     { name = "circus" },
     { name = "eclipse-zenoh" },
     { name = "fastmcp" },
+    { name = "httpx" },
     { name = "miniaudio" },
     { name = "regex" },
     { name = "uv" },
@@ -1339,6 +1340,7 @@ requires-dist = [
     { name = "fastmcp", marker = "extra == 'host'", specifier = ">=3.1.1" },
     { name = "ghoshell-common", specifier = ">=0.5.0" },
     { name = "ghoshell-container", specifier = ">=0.3.1" },
+    { name = "httpx", marker = "extra == 'host'", specifier = ">=0.28.0" },
     { name = "janus", specifier = ">=2.0.0" },
     { name = "jsonargparse", specifier = ">=4.48.0" },
     { name = "miniaudio", marker = "extra == 'host'", specifier = ">=0.67" },
@@ -1349,7 +1351,7 @@ requires-dist = [
     { name = "playwright", marker = "extra == 'web'", specifier = ">=1.60.0" },
     { name = "prompt-toolkit", specifier = ">=3.0.52" },
     { name = "psutil", marker = "extra == 'zmq'", specifier = ">=7.2.1" },
-    { name = "pydantic-ai", marker = "extra == 'ghost'", specifier = ">=1.107.0" },
+    { name = "pydantic-ai", marker = "extra == 'ghost'", specifier = ">=1.90.0" },
     { name = "python-dateutil", specifier = ">=2.9.0.post0" },
     { name = "python-frontmatter", specifier = ">=1.1.0" },
     { name = "python-ulid", specifier = ">=3.1.0" },
