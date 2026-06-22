@@ -1,9 +1,10 @@
 ---
 title: WiFi Reachy Mini Audio Input
-status: draft
+status: completed
 priority: P1
 created: 2026-06-17
-updated: '2026-06-17'
+updated: '2026-06-19'
+status_note: 已实现 audio_capture 自动选择 Reachy Mini WebRTC 麦克风并在失败时回退本地 miniaudio。
 depends: []
 milestone:
 description: >-
@@ -124,3 +125,13 @@ GStreamer 不可用时自动回退 PyAudio + warning 日志。
 | `WebRTCAudioSource` | ✅ | |
 | `MicHubProvider` 按 `REACHY_AUDIO_HOST` 自动切源 | ✅ | |
 | GStreamer 不可用时回退 PyAudio | ✅ | |
+
+## Final Implementation
+
+最终实现位于：
+
+- `.moss_ws/apps/sensors/audio_capture/main.py`：自动探测 WiFi Reachy Mini，失败时回退 `MiniAudioCaptureSource`
+- `src/moss_in_reachy_mini/audio/robot_audio_capture.py`：机器人 WebRTC 音频转换并发布到统一 AudioTransport
+- `src/moss_in_reachy_mini/audio/mic_hub.py`：保留可插拔 AudioSource 抽象供其他输入链路复用
+
+当前 Listener 无需感知底层来源，继续消费统一 PCM 流。远程 DoA 不属于本 feature，由 `spatial-listening` 的 WiFi 适配阶段负责。

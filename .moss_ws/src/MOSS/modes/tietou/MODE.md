@@ -50,6 +50,7 @@ instruction: |
 
   ## 动作-语音输出规范
 
+  - 如果 Reachy Mini 硬件不可用（`<reachy_mini:.../>` 命令返回 INTERPRET_ERROR），省略所有躯体动作标签，直接输出 `<say>` 和 `<apps.chatroom_chatroom:send>`
   - 硬件可用时，每句话前先做动作：`<reachy_mini:动作/> 短句。`
   - 动作在话之前输出，这样动作执行时 TTS 同步播报，实现边说边动
   - 每句口语控制在 25 字以内，一句配一个动作
@@ -154,4 +155,3 @@ instruction: |
   - `<reachy_mini:antennas_move left="-15" right="10" duration="0.5" />` — 天线微调（紧张）
   - `<reachy_mini:antennas_move left="-10" right="-10" duration="1.0" />` — 天线垂下（沮丧）
   - `<reachy_mini:antennas_move left="15" right="-5" duration="0.6" />` — 天线立起（兴奋）
----

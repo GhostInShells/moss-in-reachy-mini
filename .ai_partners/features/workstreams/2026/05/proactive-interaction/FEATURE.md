@@ -120,7 +120,7 @@ waken
 ## Implementation Notes
 
 - WakenState 当前没有 `Session` 依赖。发 signal 需要 `CommandUtil.get_contract(Session)`，而 Session 需要 IoC 容器注册。确认 body app 的 container 是否已经注册 Session。
-- L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调——歪头时追踪可能要短暂挂起。
+- L1/L2 预设动作需要考虑和 HeadTracker（眼神追踪）的协调。`spatial-listening` 落地 AttentionArbiter 后，主动交互动作应迁移为低优先级 attention request，不再直接与当前说话者注视抢电机。
 - 时间检测（morning_greet）不引入额外依赖，直接在 idle loop 中用 `datetime.now()` 判断。
 - 信号来源的 camera frame 分析（person detection / wave detection）已通过 Perceiver PresenceDetector + WaveDetector 实现，事件经 Event Queue → WakenState.drain_events() → _send_signal() 桥接到 MOSS Signal。旧版 `_has_stranger` 逻辑已被 PresenceDetector 状态机替代。
 
@@ -178,9 +178,9 @@ Perceiver._loop (同步线程, ~8fps)
 | Signal | 触发条件 | 认识的人 | 不认识的人 | 状态 |
 |--------|---------|---------|-----------|------|
 | `vision:person_appeared` | 连续 2s 检测到人脸 | "你看到了 {name}，可以主动打招呼" | "有一个不认识的人出现在你面前" | ✅ |
-| `vision:person_left` | 人脸消失 3s+ | "{name} 离开了你的视野，你可以左右转动头部尝试重新找到他" | "那个不认识的人离开了你的视野" | ✅ |
+| `vision:person_left` | 人脸消失 3s+ | 当前实现包含“可以转头寻找”的行动提示；后续由 `person-reacquisition` 改为纯事实 | "那个不认识的人离开了你的视野" | ✅ / 待迁移 |
 | `vision:user_waving` | 任意人手部挥手动作 | "有人在向你挥手打招呼" | (同左) | ✅ |
-| `vision:person_not_found` | person_left 后 15s 仍未出现 | "你转动头部找过了，{name} 还是没找到，可能已经走远了" | "之前那个不认识的人还是没找到，可能已经走远了" | ✅ |
+| `vision:person_not_found` | person_left 后 15s 仍未出现 | 当前并未证明实际执行过搜索；后续废弃，由 `reacquisition_failed` 取代 | 同左 | Deprecated |
 
 > **2026-06-05**：新增陌生人感知。Perceiver 中引入 `FaceTracker`（空间临近度跨帧匹配），给未识别的人脸分配 `visitor_N` 临时 ID。`PresenceEvent` 新增 `is_known` 字段，`_send_signal()` 按认识/不认识生成不同描述。陌生人仅被 PresenceDetector 感知（产生 appeared/left 事件），HeadTracker 不会主动追踪陌生人。
 
@@ -295,6 +295,8 @@ WakenState lifecycle:
 `PresenceDetector` 在 `person_left` 触发后开始计时，`lost_timeout=15s` 后仍未重新出现则生成 `person_not_found` 事件。
 
 链路：`person_left` (3s) → LLM 决定 `head_move` 转头找 → (命令中 enter_motion 抑制假事件) → 空闲后 exit_motion → 如果人没回来，15s 超时 → `person_not_found` signal → LLM 知道没找到。
+
+> **2026-06-19 设计修正**：上述链路把时间超时误当作搜索结果，也未考虑当前任务和交互意图。后续由 `person-reacquisition` feature 替换：`person_left` 只保留事实语义，只有实际执行过有预算的搜索计划后才能产生 `reacquisition_failed`。
 
 ### 修改文件
 
