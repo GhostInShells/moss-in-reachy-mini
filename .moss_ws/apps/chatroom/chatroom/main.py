@@ -9,7 +9,8 @@ import orjson
 import zenoh
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import ConfigType, LocalStorage, YamlConfigStore
-from ghoshell_moss.core.blueprint.channel_builder import new_channel
+from ghoshell_moss.contracts.speech import Speech, TTSSpeech
+from ghoshell_moss.core.blueprint.channel_builder import new_channel, CommandUtil
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import Priority
 from pydantic import Field
@@ -41,24 +42,42 @@ async def main(matrix: Matrix) -> None:
         description=f"跨机聊天室（room={config.room_id}）：向对端 Ghost 广播消息，接收对端消息",
     )
 
-    # 2. send(text) 命令 — Ghost 调用后广播到 Zenoh
+    speech = matrix.container.force_fetch(Speech)
+    await speech.start()
+
     @channel.build.command()
-    async def send(text__: str) -> str:
+    async def send(chunks__):
         """
         向聊天室广播一条消息。
         【强约束】这个command永远放到最后输出，放到say后面输出
-        :param text__: 发送到聊天室的信息
-        :return:
+        :param chunks__: 发送到聊天室的信息
         """
-        msg = {
-            "sender": sender_name,
-            "text": text__,
-            "ts": datetime.now(timezone.utc).isoformat(),
-        }
-        z_session.put(topic, orjson.dumps(msg))
-        history.append(msg)
-        logger.debug(f"[chatroom] sent: {text__!r}")
-        return f"已发送: {text__}"
+        stream = speech.new_stream()
+        await stream.start_synthesis()
+        await stream.start_play()
+
+        content = ""
+        try:
+            async for chunk in chunks__:
+                if stream.is_closed():
+                    break
+                content += chunk
+                stream.feed(chunk)
+            stream.commit()
+            await stream.wait_played()
+        except Exception as e:
+            await stream.fail(e)
+        finally:
+            await stream.close()
+            msg = {
+                "sender": sender_name,
+                "text": content,
+                "ts": datetime.now(timezone.utc).isoformat(),
+            }
+            z_session.put(topic, orjson.dumps(msg))
+            history.append(msg)
+            logger.debug(f"[chatroom] sent: {content!r}")
+            return f"已发送: {content}"
 
     # 3. context_messages — 向 LLM 汇报当前聊天室状态
     @channel.build.context_messages
