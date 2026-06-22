@@ -3,3 +3,11 @@
 # 如需运行时覆盖（仅内存），在此处实例化带值的 ConfigType：
 #   tts_override = TTSManagerConfig(default_speaker="大壹")  # is_override=True
 from MOSS.manifests.configs import *  # noqa: F403
+from ghoshell_moss.host.providers.tts_service_provider import TTSManagerConfig
+from ghoshell_moss.host.speech.volcengine_tts import VolcengineTTSConf
+
+tts_manager = TTSManagerConfig(
+    volcengine_stream_tts_model_config=VolcengineTTSConf(
+        default_speaker="爽朗少年"
+    )
+)
