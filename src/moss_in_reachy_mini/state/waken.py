@@ -185,16 +185,20 @@ class WakenState(BaseReachyState):
         # wake_up 是同步阻塞调用(~2.5s),挪出事件循环执行,await 确保动画跑完再继续
         await asyncio.to_thread(self._mini.wake_up)
         self._head.switch_idle_mode("breathing")
-        self._perceiver.start()
-        await self._head_tracker.start()
+        if self._perceiver is not None:
+            self._perceiver.start()
+        if self._head_tracker is not None:
+            await self._head_tracker.start()
 
     async def on_close(self):
         self._head_tracker.set_target_track_id("")
 
     async def on_idle(self):
         self.logger.info("WakenState.on_idle Enter")
-        self._perceiver.exit_motion()
-        self._head_tracker.resume_track_lost()
+        if self._perceiver is not None:
+            self._perceiver.exit_motion()
+        if self._head_tracker is not None:
+            self._head_tracker.resume_track_lost()
         idle_start = time.time()
         head_task = asyncio.create_task(self._head.on_idle())
         try:
@@ -233,8 +237,10 @@ class WakenState(BaseReachyState):
         except asyncio.CancelledError:
             if not head_task.done():
                 head_task.cancel()
-            self._head_tracker.suppress_track_lost()
-            self._perceiver.enter_motion()
+            if self._head_tracker is not None:
+                self._head_tracker.suppress_track_lost()
+            if self._perceiver is not None:
+                self._perceiver.enter_motion()
             raise
         self.logger.info("WakenState.on_idle Exit")
 

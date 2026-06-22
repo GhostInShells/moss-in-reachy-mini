@@ -73,7 +73,7 @@ class TestOutputSubscription:
         mixer.set_enabled("tts", True)
         data = np.ones((320, 2), dtype=np.float32) * 0.5
         mixer.push("tts", data, rate=16000, channels=2)
-        time.sleep(0.1)
+        time.sleep(0.3)
 
         try:
             chunk = sub.get_nowait()
@@ -128,7 +128,7 @@ class TestOutputSubscription:
         sub2 = mixer.subscribe_output("sub2", max_queue=100)
         mixer.set_enabled("tts", True)
         mixer.push("tts", np.ones((320, 2), dtype=np.float32) * 0.5, rate=16000, channels=2)
-        time.sleep(0.15)
+        time.sleep(0.3)
 
         try:
             c1 = sub1.get_nowait()

@@ -81,7 +81,7 @@ class PyAudioSource(AudioSource):
         if self._stream is None:
             return b"\x00" * (frames * 2)
         try:
-            return self._stream.read(frames, exception_on_overflow=False)
+            return self._stream.read(frames)
         except Exception:
             return b"\x00" * (frames * 2)
 
