@@ -1,7 +1,8 @@
-"""Favorability channel — Ghost B's independent attraction tracking for Ghost A.
+"""Favorability channel — per-process attraction tracking toward the current
+interaction target.
 
-In-memory state (resets to 50% on restart). Provides ``get``, ``adjust`` commands
-and range-aware ``context_messages`` that inject style prompts into the LLM context.
+State resets to 50% on restart. Provides ``get``, ``adjust`` commands and
+range-aware ``context_messages`` that inject style prompts into the LLM context.
 """
 from datetime import datetime, timezone
 
@@ -59,7 +60,7 @@ class _FavorabilityState:
             last = "尚未有判定记录"
 
         return (
-            f"[系统状态] 你对铁头当前好感度: {v:.0f}%。{last}\n"
+            f"[系统状态] 当前好感度: {v:.0f}%。{last}\n"
             f"{style}"
         )
 

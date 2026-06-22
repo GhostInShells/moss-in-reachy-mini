@@ -1,5 +1,6 @@
 """Chatroom app — Zenoh P2P broadcast between two MOSS instances."""
 import asyncio
+import os
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,9 +21,7 @@ class ChatroomConfig(ConfigType):
         return "chatroom"
 
     room_id: str = Field(default="love_show", description="Zenoh 聊天室房间 ID，两端必须相同")
-    ghost_name: str = Field(default="", description="本端 Ghost 名称，用于消息中的 sender 标识；空则取 matrix.this.address")
     max_history: int = Field(default=20, description="context_messages 返回的最大消息条数")
-    exclude_senders: list[str] = Field(default_factory=list, description="额外需要过滤的 sender 列表，用于过滤本机 host-cell 发送的消息")
 
 
 async def main(matrix: Matrix) -> None:
@@ -30,7 +29,7 @@ async def main(matrix: Matrix) -> None:
     config = store.get_or_create(ChatroomConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 
-    sender_name = config.ghost_name or matrix.this.address
+    sender_name = os.environ.get("MOSS_GHOST_NAME", "") or os.environ.get("MOSS_MODE_NAME", "") or matrix.this.address
     topic = f"chatroom/{config.room_id}/messages"
     history: deque[dict] = deque(maxlen=config.max_history)
 
@@ -43,17 +42,23 @@ async def main(matrix: Matrix) -> None:
     )
 
     # 2. send(text) 命令 — Ghost 调用后广播到 Zenoh
-    @channel.build.command(doc="向聊天室广播一条消息，对端 Ghost 会收到")
-    async def send(text: str) -> str:
+    @channel.build.command()
+    async def send(text__: str) -> str:
+        """
+        向聊天室广播一条消息。
+        【强约束】这个command永远放到最后输出，放到say后面输出
+        :param text__: 发送到聊天室的信息
+        :return:
+        """
         msg = {
             "sender": sender_name,
-            "text": text,
+            "text": text__,
             "ts": datetime.now(timezone.utc).isoformat(),
         }
         z_session.put(topic, orjson.dumps(msg))
         history.append(msg)
-        logger.debug(f"[chatroom] sent: {text!r}")
-        return f"已发送: {text}"
+        logger.debug(f"[chatroom] sent: {text__!r}")
+        return f"已发送: {text__}"
 
     # 3. context_messages — 向 LLM 汇报当前聊天室状态
     @channel.build.context_messages
@@ -76,8 +81,8 @@ async def main(matrix: Matrix) -> None:
         except Exception:
             return
         msg_sender = msg.get("sender", "")
-        if msg_sender == sender_name or msg_sender in config.exclude_senders:
-            return  # 过滤自己发出的消息（包括本机 host-cell chatroom_reply）
+        if msg_sender == sender_name:
+            return  # 过滤自己发出的消息
         history.append(msg)
         signal_text = f"[chatroom] [{msg.get('sender', '?')}]: {msg.get('text', '')}"
         matrix.session.add_input_signal(

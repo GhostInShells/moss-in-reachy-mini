@@ -4,7 +4,7 @@ depends:
 - moss-upgrade
 description: 双 Reachy 机器人恋爱直播秀。两台电脑各运行独立 MOSS 实例 + 一台 Reachy Mini， 双 Ghost 通过通用 chatroom
   app（Zenoh P2P 广播）对等通信。Ghost A 接直播间弹幕军师团， Ghost B 本地独立判定好感度。
-updated: '2026-06-14'
+updated: '2026-06-21'
 priority: P1
 status: in-progress
 title: Dual Ghost Live Show
@@ -84,7 +84,7 @@ Zenoh 默认使用 UDP multicast 做 peer discovery，两台电脑在同一局�
 ```
 抖音 WebSocket → live/douyin app → add_input_signal(priority=normal)
   → Ghost A mindflow → LLM 决策（是否搭话、说什么、做什么动作）
-  → 执行动作 + TTS + 调用 chatroom_reply:send(text) 广播给 B
+  → 执行动作 + TTS + 调用 apps.chatroom_chatroom:send(text) 广播给 B
 ```
 
 军师团投票制（弹幕选项统计 + 30s 投票窗口）作为迭代。初期直接将弹幕文本注入 Ghost A 的 LLM prompt，验证整条链路。
@@ -122,50 +122,53 @@ Ghost B 通过独立的 `favorability` channel 管理对铁头的好感度：
 ## Implementation Notes
 
 - **Chatroom App** (`apps/chatroom/chatroom/main.py`) — 已实现：
-  - `ChatroomConfig(ConfigType)` 通过 YamlConfigStore 读取 `room_id`、`ghost_name`、`max_history`、`exclude_senders`
+  - `ChatroomConfig(ConfigType)` 通过 YamlConfigStore 读取 `room_id`、`max_history`
   - `send(text: str)` 命令：调用后 Zenoh pub 到 `chatroom/{room_id}/messages`，同时写入本地 history deque
-  - startup 时 `z_session.declare_subscriber(topic, on_remote_message)` 订阅远端消息；收到后过滤自己的 sender + `exclude_senders` 列表，通过 `matrix.session.add_input_signal()` 注入 Ghost
-  - `exclude_senders` 过滤本机 host-cell `chatroom_reply:send` 发出的回声（sender 为 `host/<ghost_name>`，与 app 自身的 sender `ghost_name` 不同路径）
+  - startup 时 `z_session.declare_subscriber(topic, on_remote_message)` 订阅远端消息；收到后通过 `msg_sender == sender_name` 过滤自己的消息，其余通过 `matrix.session.add_input_signal()` 注入 Ghost
+  - sender 由 `MOSS_GHOST_NAME`（优先）或 `MOSS_MODE_NAME`（fallback）决定，不写在配置文件中
   - context_messages 返回 room_id、sender、最近 N 条消息
   - **注意**：Zenoh session 通过 `matrix.container.force_fetch(zenoh.Session)` 复用，不另开 session
   - **跨机配置**：两端 `chatroom_config.yml` 配置相同的 `room_id` 即可互通；Zenoh 配置需改为 LAN 地址（非 127.0.0.1）
-- **Ghost A** (`src/MOSS/ghosts/ghost_a.py`) — 已实现：
-  - 基于 `LynnMeta`（接入 ConversationStore 持久化对话历史）
-  - Soul 文件：`souls/ghost_a.md`（铁头：恋爱小白、直男、赛博显眼包、依赖弹幕军师团）
-  - 输出格式（2026-06-13 soul + MODE.md 修正）：`<say>回复文本</say>` + `<chatroom_reply:send text="回复文本"/>`，两标签文本一致，无内部分析泄漏。`<say>` 只用 body 内容不加 `voice` 属性
-- **Ghost B** (`src/MOSS/ghosts/ghost_b.py`) — 已实现：
-  - 基于 `LynnMeta`
-  - Soul 文件：`souls/ghost_b.md`（清寒：高冷逻辑派、独立好感度判定、对土味情话免疫）
-  - 好感度加减分判定规则写入 soul（真诚度、逻辑性、套路识别等维度）
-  - 好感度状态管理和分段回应风格由 `favorability` channel 负责（内存状态，context_messages 按区间注入风格指令）
-  - 输出格式（2026-06-13 验证通过）：`<chatroom_reply:send text="..."/>` → `<say>...</say>` → `<favorability:adjust delta=N reason="..."/>`，三标签顺序执行，`say` 只用 body 内容不加 `voice` 属性，无内部分析泄漏
-- **Mode ghost_a** (`modes/ghost_a/`) — 已创建：
+- **Ghost tietou** (`src/MOSS/ghosts/tietou/__init__.py`) — 已实现：
+  - 基于 `LynnMeta`，soul 默认取 workspace `ghosts/tietou/soul.md`
+  - 基础人格：恋爱小白、直男、赛博显眼包、依赖军师团
+- **Ghost qinghan** (`src/MOSS/ghosts/qinghan/__init__.py`) — 已实现：
+  - 基于 `LynnMeta`，soul 默认取 workspace `ghosts/qinghan/soul.md`
+  - 基础人格：高冷逻辑派、独立好感度判定、对土味情话免疫
+- **输出格式**（由 MODE.md instruction 定义，不在 soul 中）：
+  - `<reachy_mini:动作/> <say>回复文本</say> <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`，动作在前、语音其次、发送最后
+  - 清寒额外追加 `<favorability:adjust delta=N reason="..."/>` 记录好感度变化
+  - Soul 只保留基础人格，love-show 专属 prompt（好感度、互动规则、输出格式）均在 MODE.md instruction 中
+- **Mode admirer** (`modes/admirer/`) — 追求者模式（原 tietou），Ghost 无关：
   - bringup: `live/douyin_loveshow`, `chatroom/chatroom`
   - Reachy Mini 作为 host-cell channel 注入（非 App），`MOSS_REACHY_MINI_ENABLED` 条件启用
   - 允许 app: `live/*`, `chatroom/*`, `body/*`
-- **Mode ghost_b** (`modes/ghost_b/`) — 已创建：
+  - instruction 不写死任何 Ghost 名，任何追求者 Ghost 均可使用
+- **Mode beloved** (`modes/beloved/`) — 被追求者模式（原 qinghan），Ghost 无关：
   - bringup: `chatroom/chatroom`
+  - 内置好感度系统（favorability channel），追踪对当前互动对象的好感度
   - Reachy Mini 同上（host-cell channel，按需启用）
   - 允许 app: `chatroom/*`, `body/*`
+  - instruction 不写死任何 Ghost 名，任何被追求者 Ghost 均可使用
 - **单机验证（2026-06-01）** — 已通过：
   - Ghost B 成功调用 `apps.chatroom_chatroom.send()`，COMMAND-RESULT 返回 `已发送: 铁头，我在听。开始吧。`
   - chatroom app 订阅 `chatroom/love_show/messages` 正常，Zenoh pub/sub 链路完整
-  - **启动命令**：`MOSS_MODE_NAME=ghost_b uv run moss-run-ghost ghost_b --mode ghost_b`（需要 MOSS_MODE_NAME 提前设置，否则 cell_address 计算为 `host/default` 而非 `host/ghost_b`，导致 channel_proxy 失败）
+  - **启动命令**：`MOSS_MODE_NAME=qinghan uv run moss-run-ghost qinghan --mode qinghan`（需要 MOSS_MODE_NAME 提前设置，否则 cell_address 计算为 `host/default` 而非 `host/qinghan`，导致 channel_proxy 失败）
   - Ghost B soul 人设验证：高冷语气符合设定，好感度逻辑待上线后观察
   - ~~已知小问题：Ghost B 偶发使用 `<voice>` 包裹语法~~ → 已修复（2026-06-02）：Ghost A/B soul 均已添加输出格式约束
   - ~~Ghost B `<say voice="...">` 无语音输出~~ → 已修复（2026-06-13）：根因 `SpeechChannel.say()` 不接受 `voice` 参数，改为 `<say>文本</say>` body 内容形式
   - ~~Ghost B soul 命令路径为短名 `chatroom.send`，与 Ghost A 的全限定路径不一致~~ → 已修复（2026-06-09）：统一路径；后续因 AppStore ChannelProxy 无法调用 app channel，改为 host-cell `chatroom_reply:send`
   - ~~Ghost A MODE.md bringup 使用 `live/douyin`（无 DanmuFilter，逐条原始弹幕）~~ → 已修复（2026-06-10）：改为 `live/douyin_loveshow`（内置 DanmuFilter ADVISOR 模式，去重聚合 + 军师团格式输出）。douyin_loveshow 使用 InputSignal，由全局 SafetyStopNucleus 处理，无需 LiveSignalNucleus
 - ~~Ghost A/B soul 躯体控制指令待定~~ → 已实现（2026-06-13）：
-  - Soul 层：ghost_a.md / ghost_b.md 各新增「身体语言」小节，描述躯体表达的性格风格（铁头：情绪外露、天线抖、动作幅度大；清寒：克制精准、天线微表情、不做大幅度动作），不列具体命令
-  - 行为层：参照 live_stream 模式，ghost_a / ghost_b 的 MODE.md 各新增 `instruction` 字段，包含动作-语音输出规范（动作在前话在后、每句≤25字、自闭合标签）、身体表达风格指南、命令速查表（emotion / head_move / antennas_move / head_reset）
+  - Soul 层：tietou.md / qinghan.md 各新增「身体语言」小节，描述躯体表达的性格风格（铁头：情绪外露、天线抖、动作幅度大；清寒：克制精准、天线微表情、不做大幅度动作），不列具体命令
+  - 行为层：参照 live_stream 模式，tietou / qinghan 的 MODE.md 各新增 `instruction` 字段，包含动作-语音输出规范（动作在前话在后、每句≤25字、自闭合标签）、身体表达风格指南、命令速查表（emotion / head_move / antennas_move / head_reset）
   - 差异性：铁头 12 个外露情绪 emoji + 多 head_move；清寒 8 个克制 emoji + 优先 antennas_move
   - 约束：dance 暂不对两个 ghost 开放
 - ~~TTS 与动作同步~~ → 已实现（2026-06-13）：
-  - 沿用 live_stream 同步模式：`<reachy_mini:动作/> <say>...</say> <chatroom_reply:send .../>`，动作在前语音在后，不同 channel 并行执行，动作 dispatch 后 TTS 播放同步进行
+  - 沿用 live_stream 同步模式：`<reachy_mini:动作/> <say>...</say> <apps.chatroom_chatroom:send .../>`，动作在前语音在后，不同 channel 并行执行，动作 dispatch 后 TTS 播放同步进行
   - `blocking=True` 不变——跨 channel 不互斥，并行天然成立
-  - 改动：ghost_a.md / ghost_b.md soul 输出格式补全 `<reachy_mini:动作/>`，消除 soul 与 MODE.md instruction 不一致
-- ~~直播流程脚本~~ → 已实现（2026-06-13）：注入 ghost_a MODE.md `instruction`，6 阶段（开播/互动循环/主动冒泡/挫折处理/高光时刻/下播），不硬编码到 soul。流程指引侧重节奏感和军师团互动，不写死台词
+  - 改动：tietou.md / qinghan.md soul 输出格式补全 `<reachy_mini:动作/>`，消除 soul 与 MODE.md instruction 不一致
+- ~~直播流程脚本~~ → 已实现（2026-06-13）：注入 tietou MODE.md `instruction`，6 阶段（开播/互动循环/主动冒泡/挫折处理/高光时刻/下播），不硬编码到 soul。流程指引侧重节奏感和军师团互动，不写死台词
 - 后续迭代：军师团投票制、第三台机器人联动、小黄车带货
 
 ## Ghost A Complete Signal Chain
@@ -178,7 +181,7 @@ Ghost A（铁头）的完整生命周期链路设计——从启动到输出的�
 +------------------+     +------------------+     +------------------+
 |   启动阶段       |     |    输入层        |     |  Mindflow 仲裁层 |
 |                  |     |                  |     |                  |
-| Mode: ghost_a    |     | 抖音 WebSocket   |     | InputSignalNucleus|
+| Mode: tietou    |     | 抖音 WebSocket   |     | InputSignalNucleus|
 |  ├── bringup:    |     |      ↓           |     |   ↑          ↑   |
 |  │   douyin_     |     | douyin_loveshow  |     | NOTICE    WARNING|
 |  │   loveshow    |     |      ↓           |     |   ↓          ↓   |
@@ -215,7 +218,7 @@ Ghost A（铁头）的完整生命周期链路设计——从启动到输出的�
 
 #### 1. 启动
 
-Mode `ghost_a` 的 `MODE.md` 声明：
+Mode `tietou` 的 `MODE.md` 声明：
 
 ```yaml
 bringup_apps: ['live/douyin_loveshow', 'chatroom/chatroom']
@@ -229,7 +232,7 @@ apps:
 - `live/douyin_loveshow`：弹幕军师团输入源
 - `chatroom/chatroom`：与 Ghost B 的 P2P 通讯
 
-**Reachy Mini 躯体**不再是独立 App，而是通过 `modes/ghost_a/channels.py` 注入 host cell 的 `reachy_mini_chan`：
+**Reachy Mini 躯体**不再是独立 App，而是通过 `modes/tietou/channels.py` 注入 host cell 的 `reachy_mini_chan`：
 
 ```python
 from moss_in_reachy_mini.channel import reachy_mini_chan
@@ -282,11 +285,11 @@ Ghost A 的每条回复同时触发三个输出：
 
 | 输出通道 | CTML 命令 | 受众 | 说明 |
 |---------|----------|------|------|
-| Chatroom | `chatroom_reply:send text="..."` | Ghost B | Zenoh P2P 广播（host-cell channel，绕过 app proxy） |
-| TTS | `say` (body content) | 观众 | 语音播报，与 chatroom_reply 文本一致 |
+| Chatroom | `apps.chatroom_chatroom:send text="..."` | Ghost B | Zenoh P2P 广播（app channel，CTML 直接调用） |
+| TTS | `say` (body content) | 观众 | 语音播报，与 send 文本一致 |
 | 躯体 | `reachy_mini:<动作>` | 观众 | 头部转动、天线、表情等（host cell channel 命令） |
 
-注意：Chatroom App 自身注册的 `send` 命令因 AppStore ChannelProxy 路径问题无法被 CTML 直接调用，因此输出走 host-cell 的 `chatroom_reply` channel。接收路径（Zenoh sub → input_signal）仍由 Chatroom App 负责。
+Chatroom App 注册的 `send` 命令通过 `apps.chatroom_chatroom:send` 路径被 CTML 直接调用。接收路径（Zenoh sub → input_signal）仍由 Chatroom App 负责，自消息由 `msg_sender == sender_name` 在代码层过滤。
 
 ### Signal 优先级总览
 
@@ -303,7 +306,7 @@ DEBUG(-1)    → 调试信息（不产生 Attention）
 
 | # | 验证项 | 通过标准 |
 |---|--------|---------|
-| 1 | 启动自动 bringup | `moss --mode ghost_a apps list` 显示 douyin_loveshow + chatroom 为 RUNNING；reachy_mini 作为 host cell channel 已挂载 |
+| 1 | 启动自动 bringup | `moss --mode admirer apps list` 显示 douyin_loveshow + chatroom 为 RUNNING；reachy_mini 作为 host cell channel 已挂载 |
 | 2 | 弹幕生成 InputSignal | Ghost A TUI 出现 `[douyin_loveshow]` 开头的 input signal，priority=NOTICE |
 | 3 | B 消息生成高优 InputSignal | Ghost A TUI 出现 `[chatroom]` 开头的 input signal，priority=WARNING |
 | 4 | 优先级抢占 | A 处理弹幕时 B 消息到达，A 立即切换为处理 B 消息 |
@@ -328,7 +331,7 @@ DEBUG(-1)    → 调试信息（不产生 Attention）
 |  Ghost B Mindflow                                   |
 |  1. context_messages 自动注入好感度状态              |
 |  2. LLM 决策回复内容                                 |
-|  3. 调用 chatroom_reply:send(text) 回复铁头         |
+|  3. 调用 apps.chatroom_chatroom:send(text) 回复铁头 |
 |  4. 调用 say 语音播报相同内容                        |
 |  5. 调用 favorability:adjust(delta, reason) 记录    |
 +--------------------------------------------------+
@@ -337,7 +340,7 @@ DEBUG(-1)    → 调试信息（不产生 Attention）
         |                               |
         v                               v
 +------------------+          +------------------+
-|  favorability    |          |  chatroom_reply  |
+|  favorability    |          |  chatroom app    |
 |  channel         |          |  channel         |
 |                  |          |                  |
 |  内存状态:        |          |  send(text)      |
@@ -418,13 +421,13 @@ Ghost B 处理每条铁头消息的完整时序：
 ```
 1. Mindflow 唤起 → context_messages 自动注入当前好感度区间 prompt
 2. LLM 生成回复内容
-3. LLM 调用 chatroom_reply:send(text) 把回复发给铁头
-4. LLM 调用 say 语音播报相同内容
+3. LLM 调用 say 语音播报
+4. LLM 调用 apps.chatroom_chatroom:send(text) 把回复发给铁头
 5. LLM 调用 favorability:adjust(delta, reason) 更新好感度
    → 返回 "好感度已调整: 50% → 55% (变化: +5)。判定: 表达真诚且具体"
 ```
 
-注意：chatroom_reply:send 最先执行（确保回复必定发出），say 其次（语音），favorability:adjust 最后（记录判定）。无好感度变化时跳过 adjust。
+注意：say 和 send 文本一致，send 放在最后（确保语音先播出）。favorability:adjust 最后（记录判定）。无好感度变化时跳过 adjust。
 
 ### 验证清单
 
@@ -443,7 +446,7 @@ Ghost B 处理每条铁头消息的完整时序：
 
 ### A 的输出统一为自然说话，不切模式
 
-A 对 B 说的话：`<say>` 播出（观众听到）+ 同步 `<chatroom_reply:send>` 发给 B
+A 对 B 说的话：`<say>` 播出（观众听到）+ 同步 `<apps.chatroom_chatroom:send>` 发给 B
 A 对观众的读白 / 弹幕反应：只 `<say>` 播出，不发给 B
 
 两种输出形式在 soul 里通过语气和语境自然区分，LLM 不需要切换模式。
@@ -504,7 +507,7 @@ LLM 本身对噪声有判断力，soul 明确授权「可以不听」比纯代�
 │   │   └── zenoh_config_main.json5  # listen 20772
 │   ├── runtime/               # A 的锁、会话、记忆
 │   ├── apps/                  # chatroom, douyin 等
-│   ├── souls/                 # ghost_a.md, ghost_b.md
+│   ├── ghosts/                # tietou/soul.md, qinghan/soul.md（基础人格）
 │   └── src/                   # MOSS 核心 + modes
 │
 └── .moss_ws_ghost_b/          # Ghost B 的 workspace
@@ -513,20 +516,23 @@ LLM 本身对噪声有判断力，soul 明确授权「可以不听」比纯代�
     │   └── zenoh_config_main.json5  # listen 20773 + connect 20772
     ├── runtime/               # B 的锁、会话、记忆（独立）
     ├── apps/ → symlink        # 共享
-    ├── souls/ → symlink       # 共享
+    ├── ghosts/ → symlink      # 共享（soul.md 在此）
     └── src/ → symlink         # 共享
 ```
 
-**启动命令：**
+**启动命令（新 — Ghost/Mode 正交）：**
 
 ```
-# 终端 A — Ghost A（默认 workspace，连 Reachy Mini，Zenoh listen 20772）
-MOSS_MODE_NAME=ghost_a uv run moss-run-ghost ghost_a --mode ghost_a
+# 终端 A — 铁头（默认 workspace，连 Reachy Mini，Zenoh listen 20772）
+uv run moss-run-ghost tietou --mode admirer
 
-# 终端 B — Ghost B（独立 workspace，MOSS_REACHY_MINI_ENABLED=0，Zenoh listen 20773 → connect 20772）
-MOSS_WORKSPACE=.moss_ws_ghost_b MOSS_MODE_NAME=ghost_b MOSS_REACHY_MINI_ENABLED=0 \
-  uv run moss-run-ghost ghost_b --mode ghost_b
+# 终端 B — 清寒（独立 workspace，MOSS_REACHY_MINI_ENABLED=0，Zenoh listen 20773 → connect 20772）
+MOSS_WORKSPACE=.moss_ws_ghost_b MOSS_REACHY_MINI_ENABLED=0 \
+  uv run moss-run-ghost qinghan --mode beloved
 ```
+
+chatroom sender 自动使用 Ghost 名（`tietou`/`qinghan`），无需再设 `MOSS_MODE_NAME`。
+换 Ghost 组合只需改 ghost 名，Mode 不动：`moss-run-ghost tietou2 --mode admirer`。
 
 **Reachy Mini 互换：** USB 从 A 拔下插到 B 端，B 端去 `MOSS_REACHY_MINI_ENABLED` 重启即可。A 端加上 `MOSS_REACHY_MINI_ENABLED=0`。
 
@@ -548,11 +554,11 @@ MOSS_WORKSPACE=.moss_ws_ghost_b MOSS_MODE_NAME=ghost_b MOSS_REACHY_MINI_ENABLED=
 **使用方式：**
 
 ```
-# 终端 A — 启动一个 MOSS 实例（如 Ghost B 测试 favorability）
-uv run moss-run-ghost ghost_b --mode ghost_b
+# 终端 A — 启动一个 MOSS 实例（如清寒测试 favorability）
+uv run moss-run-ghost qinghan --mode beloved
 
 # 终端 B — 运行模拟器，扮演铁头发消息
-uv run python tests/dual_ghost/chatroom_sim.py --as ghost_a --room love_show
+uv run python tests/dual_ghost/chatroom_sim.py --as tietou --room love_show
 ```
 
 ### 分阶段验证
@@ -684,8 +690,48 @@ connect: { endpoints: ["tcp/192.168.1.100:20772"] }
 
 当前验证进度：Phase 1 + Phase 2 + Phase 3 全部完成，Phase 4 跳过（对称场景）。后续待办：
 
-- 双机部署验证（Zenoh LAN 配置 + 两台 Reachy Mini 同时互动）
+- ~~双机部署验证（Zenoh LAN 配置 + 两台 Reachy Mini 同时互动）~~ — ✅ 已完成（2026-06-21）
 - 无人值守稳定性：screen 会话中 Ghost B 出现的 EOFError 和未处理异常会触发 prompt_toolkit 的 `_handle_exception` → `_do_wait_for_enter("Press ENTER to continue...")`，阻塞事件循环后续渲染，需排查根异常并处理
+- 双机部署中发现的优化项（见下方「Optimization Backlog」）
+
+### Optimization Backlog（2026-06-21，双机部署后复盘）
+
+#### ✅ 已完成清理（2026-06-21）
+
+双机部署后发现的残留问题，已修复：
+
+- **命令路径统一**：MODE.md instruction 中所有 `chatroom_reply:send`（不存在的 channel）改为 `apps.chatroom_chatroom:send`
+- **输出顺序统一**：qinghan soul 和 MODE.md 的 send/say 顺序改为 say 在前、send 在后，与 tietou 一致
+- **sender 格式统一**：两端 soul 统一为不带 `host/` 前缀的格式（`tietou` / `qinghan`），与 chatroom 实际发出的 sender 一致
+- **soul 自过滤规则移除**：chatroom app 代码层已过滤自消息，soul 中的过滤规则是死代码
+- **`exclude_senders` 移除**：ChatroomConfig 模型、过滤逻辑、yml 中全部移除（`msg_sender == sender_name` 已足够）
+- **`ghost_name` 配置移除**：sender 由 `MOSS_MODE_NAME` 环境变量直接决定（如 `tietou` / `qinghan`），无需在配置文件中手动维护
+
+#### ✅ 已完成优化（2026-06-21 / 2026-06-22）
+
+##### 1. Ghost 独立定义 + Soul 解耦
+
+- `ghost_a.py` → 两个独立 ghost 包：`ghosts/tietou/__init__.py` + `ghosts/qinghan/__init__.py`
+- 各自不设 `soul_path`，默认取 workspace `ghosts/{name}/soul.md`
+- Soul 移至 `ghosts/tietou/soul.md`、`ghosts/qinghan/soul.md`（原 `souls/` 目录已清理）
+- Soul 只保留基础人格（性格、语言风格、身体语言），love-show 专属内容解耦到 MODE.md instruction
+- Ghost 不再依赖 `MOSS_MODE_NAME` — 两个完全独立的 ghost
+
+##### 2. MODE 重命名
+
+- 目录：`modes/ghost_a/` → `modes/tietou/`，`modes/ghost_b/` → `modes/qinghan/`
+- MODE.md `name` 字段：`tietou` / `qinghan`
+- Soul sender 引用：`ghost_a` → `tietou`，`ghost_b` → `qinghan`
+
+##### 3. MODE.md instruction 吸收 love-show prompt
+
+- 铁头 MODE.md：新增场景身份、行为规则、输出格式、与清寒互动
+- 清寒 MODE.md：新增场景身份、好感度系统（完整）、行为规则、输出格式、与铁头互动
+
+##### 4. Prompt 表现优化
+
+- 铁头身体语言：新增 4 个场景（被夸奖、长时间等待、被军师团起哄、恍然大悟）
+- 清寒身体语言：新增天线差值语义、弹幕套路反应、好感度-反应速度关联
 
 ### Phase 3 关键发现（2026-06-14）
 
