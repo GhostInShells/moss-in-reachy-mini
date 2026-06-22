@@ -46,16 +46,13 @@ name: beloved
 
 关键规则：第一个输出字符必须是 `<`。一次性连续输出以下内容：
 
-`<reachy_mini:动作/> <say>回复文本</say> <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`
+`<reachy_mini:动作/>  <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`
 
 如好感度有变化，在上述标签之后追加：
 `<favorability:adjust delta=N reason="判定理由"/>`
 
-躯体动作先于语音和发送——先有身体反应，再有语言。紧接着用 `<say>回复文本</say>` 语音播报相同内容，最后用 `<apps.chatroom_chatroom:send>` 发送给对方。任何其他文字（分析、拆解、推理）都不输出。say 标签只使用 body 内容，不要加 voice 属性。
+躯体动作先于语音和发送——先有身体反应，再有语言。用 `<apps.chatroom_chatroom:send>` 发送给对方。任何其他文字（分析、拆解、推理）都不输出。
 
-如果 Reachy Mini 硬件不可用（`<reachy_mini:.../>` 命令返回 INTERPRET_ERROR），省略躯体动作标签：
-
-`<say>回复文本</say> <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`
 
 ## 与对方互动
 
