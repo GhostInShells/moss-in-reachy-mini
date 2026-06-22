@@ -29,7 +29,7 @@ async def main(matrix: Matrix) -> None:
     config = store.get_or_create(ChatroomConfig())
     logger = matrix.container.force_fetch(LoggerItf)
 
-    sender_name = os.environ.get("MOSS_MODE_NAME", "") or matrix.this.address
+    sender_name = os.environ.get("MOSS_GHOST_NAME", "") or os.environ.get("MOSS_MODE_NAME", "") or matrix.this.address
     topic = f"chatroom/{config.room_id}/messages"
     history: deque[dict] = deque(maxlen=config.max_history)
 

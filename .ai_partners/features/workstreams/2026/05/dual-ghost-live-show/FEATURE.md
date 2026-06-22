@@ -125,7 +125,7 @@ Ghost B 通过独立的 `favorability` channel 管理对铁头的好感度：
   - `ChatroomConfig(ConfigType)` 通过 YamlConfigStore 读取 `room_id`、`max_history`
   - `send(text: str)` 命令：调用后 Zenoh pub 到 `chatroom/{room_id}/messages`，同时写入本地 history deque
   - startup 时 `z_session.declare_subscriber(topic, on_remote_message)` 订阅远端消息；收到后通过 `msg_sender == sender_name` 过滤自己的消息，其余通过 `matrix.session.add_input_signal()` 注入 Ghost
-  - sender 由 `MOSS_MODE_NAME` 环境变量决定（如 `tietou` / `qinghan`），不写在配置文件中
+  - sender 由 `MOSS_GHOST_NAME`（优先）或 `MOSS_MODE_NAME`（fallback）决定，不写在配置文件中
   - context_messages 返回 room_id、sender、最近 N 条消息
   - **注意**：Zenoh session 通过 `matrix.container.force_fetch(zenoh.Session)` 复用，不另开 session
   - **跨机配置**：两端 `chatroom_config.yml` 配置相同的 `room_id` 即可互通；Zenoh 配置需改为 LAN 地址（非 127.0.0.1）
@@ -139,14 +139,17 @@ Ghost B 通过独立的 `favorability` channel 管理对铁头的好感度：
   - `<reachy_mini:动作/> <say>回复文本</say> <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`，动作在前、语音其次、发送最后
   - 清寒额外追加 `<favorability:adjust delta=N reason="..."/>` 记录好感度变化
   - Soul 只保留基础人格，love-show 专属 prompt（好感度、互动规则、输出格式）均在 MODE.md instruction 中
-- **Mode tietou** (`modes/tietou/`) — 已创建：
+- **Mode admirer** (`modes/admirer/`) — 追求者模式（原 tietou），Ghost 无关：
   - bringup: `live/douyin_loveshow`, `chatroom/chatroom`
   - Reachy Mini 作为 host-cell channel 注入（非 App），`MOSS_REACHY_MINI_ENABLED` 条件启用
   - 允许 app: `live/*`, `chatroom/*`, `body/*`
-- **Mode qinghan** (`modes/qinghan/`) — 已创建：
+  - instruction 不写死任何 Ghost 名，任何追求者 Ghost 均可使用
+- **Mode beloved** (`modes/beloved/`) — 被追求者模式（原 qinghan），Ghost 无关：
   - bringup: `chatroom/chatroom`
+  - 内置好感度系统（favorability channel），追踪对当前互动对象的好感度
   - Reachy Mini 同上（host-cell channel，按需启用）
   - 允许 app: `chatroom/*`, `body/*`
+  - instruction 不写死任何 Ghost 名，任何被追求者 Ghost 均可使用
 - **单机验证（2026-06-01）** — 已通过：
   - Ghost B 成功调用 `apps.chatroom_chatroom.send()`，COMMAND-RESULT 返回 `已发送: 铁头，我在听。开始吧。`
   - chatroom app 订阅 `chatroom/love_show/messages` 正常，Zenoh pub/sub 链路完整
@@ -303,7 +306,7 @@ DEBUG(-1)    → 调试信息（不产生 Attention）
 
 | # | 验证项 | 通过标准 |
 |---|--------|---------|
-| 1 | 启动自动 bringup | `moss --mode tietou apps list` 显示 douyin_loveshow + chatroom 为 RUNNING；reachy_mini 作为 host cell channel 已挂载 |
+| 1 | 启动自动 bringup | `moss --mode admirer apps list` 显示 douyin_loveshow + chatroom 为 RUNNING；reachy_mini 作为 host cell channel 已挂载 |
 | 2 | 弹幕生成 InputSignal | Ghost A TUI 出现 `[douyin_loveshow]` 开头的 input signal，priority=NOTICE |
 | 3 | B 消息生成高优 InputSignal | Ghost A TUI 出现 `[chatroom]` 开头的 input signal，priority=WARNING |
 | 4 | 优先级抢占 | A 处理弹幕时 B 消息到达，A 立即切换为处理 B 消息 |
@@ -517,16 +520,19 @@ LLM 本身对噪声有判断力，soul 明确授权「可以不听」比纯代�
     └── src/ → symlink         # 共享
 ```
 
-**启动命令：**
+**启动命令（新 — Ghost/Mode 正交）：**
 
 ```
 # 终端 A — 铁头（默认 workspace，连 Reachy Mini，Zenoh listen 20772）
-MOSS_MODE_NAME=tietou uv run moss-run-ghost tietou --mode tietou
+uv run moss-run-ghost tietou --mode admirer
 
 # 终端 B — 清寒（独立 workspace，MOSS_REACHY_MINI_ENABLED=0，Zenoh listen 20773 → connect 20772）
-MOSS_WORKSPACE=.moss_ws_ghost_b MOSS_MODE_NAME=qinghan MOSS_REACHY_MINI_ENABLED=0 \
-  uv run moss-run-ghost qinghan --mode qinghan
+MOSS_WORKSPACE=.moss_ws_ghost_b MOSS_REACHY_MINI_ENABLED=0 \
+  uv run moss-run-ghost qinghan --mode beloved
 ```
+
+chatroom sender 自动使用 Ghost 名（`tietou`/`qinghan`），无需再设 `MOSS_MODE_NAME`。
+换 Ghost 组合只需改 ghost 名，Mode 不动：`moss-run-ghost tietou2 --mode admirer`。
 
 **Reachy Mini 互换：** USB 从 A 拔下插到 B 端，B 端去 `MOSS_REACHY_MINI_ENABLED` 重启即可。A 端加上 `MOSS_REACHY_MINI_ENABLED=0`。
 
@@ -549,7 +555,7 @@ MOSS_WORKSPACE=.moss_ws_ghost_b MOSS_MODE_NAME=qinghan MOSS_REACHY_MINI_ENABLED=
 
 ```
 # 终端 A — 启动一个 MOSS 实例（如清寒测试 favorability）
-uv run moss-run-ghost qinghan --mode qinghan
+uv run moss-run-ghost qinghan --mode beloved
 
 # 终端 B — 运行模拟器，扮演铁头发消息
 uv run python tests/dual_ghost/chatroom_sim.py --as tietou --room love_show
