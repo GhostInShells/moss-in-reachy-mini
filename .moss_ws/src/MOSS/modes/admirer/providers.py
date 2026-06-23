@@ -10,7 +10,7 @@ if os.environ.get("MOSS_REACHY_MINI_ENABLED", "1") != "0":
     from moss_in_reachy_mini.vision.providers import InsightFaceBackendProvider, MediaPipeWaveBackendProvider
 
     reachy_mini_provider = ReachyMiniProvider()
-    player_service_provider = ReachyMiniStreamPlayerProvider()
+    # player_service_provider = ReachyMiniStreamPlayerProvider()
     audio_mixer_provider = AudioMixerProvider()
     frame_source_provider = ReachyMiniFrameSourceProvider()
     video_recorder_worker_provider = VideoRecorderWorkerProvider()

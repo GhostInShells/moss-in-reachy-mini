@@ -56,6 +56,11 @@ class WakenState(BaseReachyState):
                 doc=self._body.emotion_docstring,
                 blocking=True,
             ),
+            "set_idle": PyCommand(
+                self._head.set_idle,
+                name="set_idle",
+                blocking=False,
+            ),
             "head_move": PyCommand(
                 self._head.move,
                 name="head_move",

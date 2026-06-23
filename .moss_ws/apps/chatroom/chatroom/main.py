@@ -39,7 +39,7 @@ async def main(matrix: Matrix) -> None:
 
     channel = new_channel(
         name="chatroom",
-        description=f"跨机聊天室（room={config.room_id}）：向对端 Ghost 广播消息，接收对端消息",
+        description=f"跨机聊天室（room={config.room_id}）。发送消息时自动 TTS 语音播报，不需要额外使用 <say>",
     )
 
     speech = matrix.container.force_fetch(Speech)
@@ -48,9 +48,8 @@ async def main(matrix: Matrix) -> None:
     @channel.build.command()
     async def send(chunks__):
         """
-        向聊天室广播一条消息。
-        【强约束】这个command永远放到最后输出，放到say后面输出
-        :param chunks__: 发送到聊天室的信息
+        向聊天室广播一条消息。消息会自动通过 TTS 语音播报，无需也不要在 send 前后额外使用 <say>。
+        :param chunks__: 发送的消息文本
         """
         stream = speech.new_stream()
         await stream.start_synthesis()

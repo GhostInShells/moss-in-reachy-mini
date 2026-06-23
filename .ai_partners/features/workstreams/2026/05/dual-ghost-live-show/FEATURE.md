@@ -136,7 +136,9 @@ Ghost B 通过独立的 `favorability` channel 管理对铁头的好感度：
   - 基于 `LynnMeta`，soul 默认取 workspace `ghosts/qinghan/soul.md`
   - 基础人格：高冷逻辑派、独立好感度判定、对土味情话免疫
 - **输出格式**（由 MODE.md instruction 定义，不在 soul 中）：
-  - `<reachy_mini:动作/> <say>回复文本</say> <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`，动作在前、语音其次、发送最后
+  - 铁头：`<reachy_mini:动作/> <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`（对对方）或 `<reachy_mini:动作/> <say>说话内容</say>`（对军师/自言自语），**二选一不能混用**
+  - 清寒：`<reachy_mini:动作/> <apps.chatroom_chatroom:send>回复文本</apps.chatroom_chatroom:send>`（只对对方），无 `<say>`
+  - ⚠️ chatroom 自带 TTS 播报，因此不要同时使用 `<say>` 和 `<apps.chatroom_chatroom:send>` 发同一句话——会导致播出两遍
   - 清寒额外追加 `<favorability:adjust delta=N reason="..."/>` 记录好感度变化
   - Soul 只保留基础人格，love-show 专属 prompt（好感度、互动规则、输出格式）均在 MODE.md instruction 中
 - **Mode admirer** (`modes/admirer/`) — 追求者模式（原 tietou），Ghost 无关：
@@ -165,7 +167,7 @@ Ghost B 通过独立的 `favorability` channel 管理对铁头的好感度：
   - 差异性：铁头 12 个外露情绪 emoji + 多 head_move；清寒 8 个克制 emoji + 优先 antennas_move
   - 约束：dance 暂不对两个 ghost 开放
 - ~~TTS 与动作同步~~ → 已实现（2026-06-13）：
-  - 沿用 live_stream 同步模式：`<reachy_mini:动作/> <say>...</say> <apps.chatroom_chatroom:send .../>`，动作在前语音在后，不同 channel 并行执行，动作 dispatch 后 TTS 播放同步进行
+  - 沿用 live_stream 同步模式，动作为先、语音在后，不同 channel 并行执行。注意：chatroom 自带 TTS 播报，对对方说话只用 `<apps.chatroom_chatroom:send>`，不再同时使用 `<say>`（避免播出两遍）；对军师/自言自语才用 `<say>`
   - `blocking=True` 不变——跨 channel 不互斥，并行天然成立
   - 改动：tietou.md / qinghan.md soul 输出格式补全 `<reachy_mini:动作/>`，消除 soul 与 MODE.md instruction 不一致
 - ~~直播流程脚本~~ → 已实现（2026-06-13）：注入 tietou MODE.md `instruction`，6 阶段（开播/互动循环/主动冒泡/挫折处理/高光时刻/下播），不硬编码到 soul。流程指引侧重节奏感和军师团互动，不写死台词
@@ -285,8 +287,8 @@ Ghost A 的每条回复同时触发三个输出：
 
 | 输出通道 | CTML 命令 | 受众 | 说明 |
 |---------|----------|------|------|
-| Chatroom | `apps.chatroom_chatroom:send text="..."` | Ghost B | Zenoh P2P 广播（app channel，CTML 直接调用） |
-| TTS | `say` (body content) | 观众 | 语音播报，与 send 文本一致 |
+| Chatroom | `apps.chatroom_chatroom:send text="..."` | Ghost B | Zenoh P2P 广播（app channel，CTML 直接调用）。chatroom 自带 TTS 播报，观众也能听到 |
+| TTS | `say` (body content) | 观众 | 仅对军师团/自言自语时使用。对对方说话时不使用 `<say>`，避免与 chatroom TTS 重复播报 |
 | 躯体 | `reachy_mini:<动作>` | 观众 | 头部转动、天线、表情等（host cell channel 命令） |
 
 Chatroom App 注册的 `send` 命令通过 `apps.chatroom_chatroom:send` 路径被 CTML 直接调用。接收路径（Zenoh sub → input_signal）仍由 Chatroom App 负责，自消息由 `msg_sender == sender_name` 在代码层过滤。
@@ -331,9 +333,8 @@ DEBUG(-1)    → 调试信息（不产生 Attention）
 |  Ghost B Mindflow                                   |
 |  1. context_messages 自动注入好感度状态              |
 |  2. LLM 决策回复内容                                 |
-|  3. 调用 apps.chatroom_chatroom:send(text) 回复铁头 |
-|  4. 调用 say 语音播报相同内容                        |
-|  5. 调用 favorability:adjust(delta, reason) 记录    |
+|  3. 调用 apps.chatroom_chatroom:send(text) 回复铁头（chatroom 自带 TTS） |
+|  4. 调用 favorability:adjust(delta, reason) 记录    |
 +--------------------------------------------------+
                         |
         +---------------+---------------+
@@ -421,13 +422,12 @@ Ghost B 处理每条铁头消息的完整时序：
 ```
 1. Mindflow 唤起 → context_messages 自动注入当前好感度区间 prompt
 2. LLM 生成回复内容
-3. LLM 调用 say 语音播报
-4. LLM 调用 apps.chatroom_chatroom:send(text) 把回复发给铁头
-5. LLM 调用 favorability:adjust(delta, reason) 更新好感度
+3. LLM 调用 apps.chatroom_chatroom:send(text) 把回复发给铁头（chatroom 自带 TTS 播报，观众同时听到）
+4. LLM 调用 favorability:adjust(delta, reason) 更新好感度
    → 返回 "好感度已调整: 50% → 55% (变化: +5)。判定: 表达真诚且具体"
 ```
 
-注意：say 和 send 文本一致，send 放在最后（确保语音先播出）。favorability:adjust 最后（记录判定）。无好感度变化时跳过 adjust。
+注意：清寒只使用 `<apps.chatroom_chatroom:send>` 发回复，不再单独 `<say>`（chatroom 自带 TTS，避免同一句话播出两遍）。favorability:adjust 最后（记录判定）。无好感度变化时跳过 adjust。
 
 ### 验证清单
 
@@ -446,7 +446,7 @@ Ghost B 处理每条铁头消息的完整时序：
 
 ### A 的输出统一为自然说话，不切模式
 
-A 对 B 说的话：`<say>` 播出（观众听到）+ 同步 `<apps.chatroom_chatroom:send>` 发给 B
+A 对 B 说的话：直接通过 `<apps.chatroom_chatroom:send>` 发给 B（chatroom 自带 TTS 播报，观众同时听到）
 A 对观众的读白 / 弹幕反应：只 `<say>` 播出，不发给 B
 
 两种输出形式在 soul 里通过语气和语境自然区分，LLM 不需要切换模式。

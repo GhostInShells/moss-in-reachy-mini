@@ -75,6 +75,12 @@ class Head:
         self._last_idle_mode = self._idle_mode
         self._idle_mode = mode
 
+    async def set_idle(self, mode: str):
+        """
+        设置空闲模式。hold=静止锁定当前姿态, breathing=呼吸动画, head_tracking=人脸追踪
+        """
+        self.switch_idle_mode(mode)
+
     async def reset(self, idle_mode: str, duration: float = 0.5):
         """
         Reset the head, watching forward
