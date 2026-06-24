@@ -50,6 +50,20 @@ def _load_emotions(ws: Workspace) -> dict:
     return emotions
 
 
+# per-mode 视觉追踪阈值（visual-track-foundation Key Decision #7）。
+# (face_lost_timeout, disappear_threshold)。具体数值实机调节。
+_VISION_THRESHOLDS_BY_MODE: dict[str, tuple[float, float]] = {
+    "home": (2.0, 8.0),       # 人少停留久，宽容遮挡
+    "show": (0.8, 3.0),       # 人多流动快，避免长 ID 拖尾
+    "live_stream": (1.5, 5.0),
+    "default": (1.5, 5.0),
+}
+
+
+def _vision_thresholds(mode_name: str) -> tuple[float, float]:
+    return _VISION_THRESHOLDS_BY_MODE.get(mode_name, _VISION_THRESHOLDS_BY_MODE["default"])
+
+
 def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     """Initialise all ReachyMini components and wire them into *channel*."""
     ws = container.force_fetch(Workspace)
@@ -79,11 +93,14 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
         # and provides the ~10s window for ReachyMini WiFi to stabilise
         # before WakenState calls enable_motors() / wake_up().
         face_backend.prepare_async()
+        face_lost_timeout, disappear_threshold = _vision_thresholds(mode_name)
         face_perceiver = Perceiver(
             source=frame_source,
             recognizer=face_recognizer,
             face_backend=face_backend,
             gesture_backend=gesture_backend,
+            face_lost_timeout=face_lost_timeout,
+            disappear_threshold=disappear_threshold,
             logger=log,
         )
         face_perceiver.start()
