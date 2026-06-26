@@ -6,23 +6,27 @@ license = { text = "Apache License 2.0" }
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "ghoshell-moss",
+    "ghoshell-moss[zmq,host,ghost]",
+    "pydantic-ai-backend==0.1.14",
+    "pydantic-deep==0.2.2",
+    "pynput==1.8.1",
+    "aiohttp",
+]
+
+[project.optional-dependencies]
+reachy_mini = [
     "reachy-mini==1.8.0",
     "reachy-mini-dances-library==0.2.1",
     "streamlit>=1.54.0",
     "insightface==0.7.3",
     "onnxruntime>=1.23.0",
-    "ghoshell-moss",
-    "ghoshell-moss[zmq,host,ghost]",
-    "pydantic-ai-backend==0.1.14",
-    "pydantic-deep==0.2.2",
+    "mediapipe>=0.10.0",
     "av>=14.0.0",
     "librosa>=0.10.2",
-    "pynput==1.8.1",
-    "mediapipe>=0.10.0",
     "scipy==1.17.1",
 ]
 
-[project.optional-dependencies]
 douyin_live = [
     "requests>=2.33.0",
     "betterproto==2.0.0b6",
@@ -41,6 +45,11 @@ rgb = [
     "pyserial-asyncio==0.6"
 ]
 
+qwen_asr = [
+    "qwen-asr==0.0.6",
+    "torch==2.12.1"
+]
+
 [tool.uv.sources]
 blivedm = { git = "https://github.com/xfgryujk/blivedm", branch = "master" }
 ghoshell-moss = { path = "./dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" }
@@ -49,8 +58,12 @@ ghoshell-moss = { path = "./dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl"
 packages = ["src"]
 
 [tool.uv]
-resolution = "lowest-direct"
-override-dependencies = [ "huggingface-hub==1.3.4"]
+override-dependencies = [ "huggingface-hub>=0.34.0,<1.0" ]
+
+[[tool.uv.index]]
+name = "aliyun"  # 可选，为源起一个名字[reference:2]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true   # 将阿里云设为默认源，替换PyPI[reference:3][reference:4]
 
 [tool.pdm.build]
 includes = []
