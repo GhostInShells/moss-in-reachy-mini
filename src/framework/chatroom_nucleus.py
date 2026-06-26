@@ -20,7 +20,9 @@ from ghoshell_moss.core.blueprint.mindflow import (
     Priority,
     Signal,
     SignalMeta,
+    InputSignal,
 )
+from MOSS.manifests.nuclei import SafetyStopNucleus
 from typing_extensions import Self
 
 
@@ -305,3 +307,39 @@ class ChatroomAggregationNucleusMeta(NucleusMeta):
             merge_window=self._merge_window,
             logger=logger,
         )
+
+
+# ==================================================================
+# DebateInputNucleus — shared by aff/neg modes
+# ==================================================================
+
+
+class DebateInputNucleus(SafetyStopNucleus):
+    """Extends SafetyStopNucleus — filters chatroom signals to avoid duplicates.
+
+    Chatroom body messages arrive as BOTH InputSignal (backward compat path)
+    AND ChatroomSignal (aggregation path). The ChatroomAggregationNucleus
+    handles the aggregation path; this nucleus suppresses the InputSignal
+    path for chatroom messages so the ghost sees only the merged impulse.
+    """
+
+    def _process_signal(self, signal: Signal) -> None:
+        if signal.description and signal.description.startswith("chatroom:"):
+            return
+        super()._process_signal(signal)
+
+
+class DebateInputNucleusMeta(NucleusMeta):
+    """Overrides global input_signal_nucleus for debate modes."""
+
+    def name(self) -> str:
+        return "input_signal_nucleus"
+
+    def description(self) -> str:
+        return "Debate input nucleus: filters chatroom signals, delegates to SafetyStopNucleus"
+
+    def signals(self) -> list[type[SignalMeta]]:
+        return [InputSignal]
+
+    def factory(self, container: IoCContainer) -> Nucleus:
+        return DebateInputNucleus()
