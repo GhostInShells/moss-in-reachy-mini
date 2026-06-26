@@ -1,5 +1,4 @@
 """Chatroom app — Zenoh P2P broadcast between two MOSS instances."""
-import asyncio
 import os
 from collections import deque
 from datetime import datetime, timezone
@@ -9,10 +8,11 @@ import orjson
 import zenoh
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts import ConfigType, LocalStorage, YamlConfigStore
-from ghoshell_moss.contracts.speech import Speech, TTSSpeech
-from ghoshell_moss.core.blueprint.channel_builder import new_channel, CommandUtil
+from ghoshell_moss.contracts.speech import Speech
+from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import Priority
+from moss_in_reachy_mini.mindflow.chatroom_nucleus import ChatroomSignal
 from pydantic import Field
 
 
@@ -34,12 +34,11 @@ async def main(matrix: Matrix) -> None:
     topic = f"chatroom/{config.room_id}/messages"
     history: deque[dict] = deque(maxlen=config.max_history)
 
-    # 1. 从容器复用 Matrix 已有的 Zenoh session，不另开
     z_session = matrix.container.force_fetch(zenoh.Session)
 
     channel = new_channel(
         name="chatroom",
-        description=f"跨机聊天室（room={config.room_id}）。发送消息时自动 TTS 语音播报，不需要额外使用 <say>",
+        description=f"跨机聊天室（room={config.room_id}）。send TTS 播报 + 发送，flush 标记完成",
     )
 
     speech = matrix.container.force_fetch(Speech)
@@ -48,9 +47,16 @@ async def main(matrix: Matrix) -> None:
     @channel.build.command()
     async def send(chunks__):
         """
-        向聊天室广播一条消息。消息会自动通过 TTS 语音播报，无需也不要在 send 前后额外使用 <say>。
+        发送消息到聊天室。先发 head 包（通知接收方 nucleus 准备接收），
+        再 TTS 播报，最后发 body 包（文本内容）。
         :param chunks__: 发送的消息文本
         """
+        # head 包 — 告诉接收方 nucleus 有消息来了，取消旧 timer
+        z_session.put(topic, orjson.dumps({
+            "type": "head",
+            "sender": sender_name,
+        }))
+
         stream = speech.new_stream()
         await stream.start_synthesis()
         await stream.start_play()
@@ -68,17 +74,28 @@ async def main(matrix: Matrix) -> None:
             await stream.fail(e)
         finally:
             await stream.close()
+            # body 包 — 文本内容
             msg = {
+                "type": "body",
                 "sender": sender_name,
                 "text": content,
                 "ts": datetime.now(timezone.utc).isoformat(),
             }
             z_session.put(topic, orjson.dumps(msg))
             history.append(msg)
-            logger.debug(f"[chatroom] sent: {content!r}")
             return f"已发送: {content}"
 
-    # 3. context_messages — 向 LLM 汇报当前聊天室状态
+    @channel.build.command()
+    async def flush():
+        """
+        标记发送完成。接收方 nucleus 收到后合并 buffer 中所有文本为一条消息推送。
+        """
+        z_session.put(topic, orjson.dumps({
+            "type": "flush",
+            "sender": sender_name,
+        }))
+        return "已标记完成"
+
     @channel.build.context_messages
     async def context_messages() -> list[str]:
         lines = [f"聊天室 room_id={config.room_id!r}，本端 sender={sender_name!r}"]
@@ -90,7 +107,7 @@ async def main(matrix: Matrix) -> None:
             lines.append("（暂无消息记录）")
         return lines
 
-    # 4. 后台订阅任务 — 收到远端消息时推送 input_signal 给本机 Ghost
+    # 后台订阅 — 收到远端消息时构造 ChatroomSignal 推给 nucleus
     sub_holder: list[zenoh.Subscriber] = []
 
     def on_remote_message(sample: zenoh.Sample):
@@ -100,13 +117,45 @@ async def main(matrix: Matrix) -> None:
             return
         msg_sender = msg.get("sender", "")
         if msg_sender == sender_name:
-            return  # 过滤自己发出的消息
+            return
+
+        msg_type = msg.get("type", "body")
+
+        if msg_type == "flush":
+            signal = ChatroomSignal(
+                sender=msg_sender,
+                message_type="flush",
+                text="",
+            ).to_signal(description="chatroom:flush")
+            matrix.session.add_signal(signal)
+            return
+
+        if msg_type == "head":
+            signal = ChatroomSignal(
+                sender=msg_sender,
+                message_type="head",
+                text="",
+            ).to_signal(description="chatroom:head")
+            matrix.session.add_signal(signal)
+            return
+
+        # body
         history.append(msg)
-        signal_text = f"[chatroom] [{msg.get('sender', '?')}]: {msg.get('text', '')}"
+        text = msg.get("text", "")
+        signal_text = f"[chatroom] [{msg_sender}]: {text}"
+        # 旧路径 (InputSignal): 兼容无 ChatroomAggregationNucleus 的 mode
         matrix.session.add_input_signal(
             signal_text,
             description="chatroom:remote_message",
-            priority=Priority.WARNING,  # > NOTICE(1), B 消息抢占弹幕处理
+            priority=Priority.WARNING,
+        )
+        # 新路径 (ChatroomSignal): 供 ChatroomAggregationNucleus 聚合
+        matrix.session.add_signal(
+            ChatroomSignal(
+                sender=msg_sender,
+                message_type="body",
+                text=text,
+            ).to_signal(text, description="chatroom:body", priority=Priority.WARNING)
         )
 
     async def _startup():
