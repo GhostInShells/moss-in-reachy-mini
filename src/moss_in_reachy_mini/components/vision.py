@@ -1,14 +1,39 @@
 import asyncio
 import logging
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from ghoshell_moss import Message, Base64Image, Text, PyChannel
 from ghoshell_moss.contracts import Storage, LoggerItf
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
+from framework.vision.models import Perception, Position
 from framework.vision.perceiver import Perceiver
+
+
+# 已知人绿框、陌生人黄框。名字直接画在框上，让多模态大模型看到"哪张脸是谁"。
+_COLOR_KNOWN = (0, 255, 0)
+_COLOR_STRANGER = (255, 200, 0)
+
+# 常见 TTF 候选：macOS Arial / Linux DejaVu。加载失败回退 PIL 默认字体。
+_FONT_CANDIDATES = (
+    "Arial Bold.ttf",
+    "Arial.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "DejaVuSans-Bold.ttf",
+)
+
+
+def _load_font(size: int) -> ImageFont.ImageFont:
+    for path in _FONT_CANDIDATES:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
 
 
 class Vision:
@@ -25,6 +50,50 @@ class Vision:
         self.vision_storage = storage
         self.appearance_img = appearance_img
         self.logger = logger or logging.getLogger("Vision")
+        self._font: Optional[ImageFont.ImageFont] = None  # 懒加载，按首帧尺寸定字号
+
+    def _annotated_pil_image(self, perception: Perception) -> Image.Image:
+        """在感知图上画 bbox + display_label（已知绿框/陌生人黄框），返回 PIL Image。
+
+        标注依赖 visual-track-foundation 的稳定 track_id：display_label 变化或
+        强身份识别成功时同一张脸的框位置稳定，多模态大模型可据此"看到谁是谁"。
+        """
+        img = Image.fromarray(perception.image)
+        draw = ImageDraw.Draw(img)
+        w = img.width
+        if self._font is None:
+            self._font = _load_font(max(16, w // 28))
+        font = self._font
+        line_w = max(2, w // 220)
+        for pos in perception.positions:
+            self._draw_position(draw, pos, font, line_w)
+        return img
+
+    @staticmethod
+    def _draw_position(
+        draw: ImageDraw.ImageDraw,
+        pos: Position,
+        font: ImageFont.ImageFont,
+        line_w: int,
+    ) -> None:
+        x1, y1, x2, y2 = [float(v) for v in pos.bbox]
+        label = pos.display_label or pos.name or pos.track_id or "?"
+        color = _COLOR_KNOWN if pos.is_strong_identity else _COLOR_STRANGER
+        draw.rectangle([x1, y1, x2, y2], outline=color, width=line_w)
+        # 标签放框上方；放不下则放框内顶部
+        try:
+            tw, th = font.getbbox(label)[2:]
+        except Exception:
+            tw, th = (len(label) * 7, 12)
+        ty = y1 - th - 2 if y1 - th - 2 >= 0 else y1 + 2
+        # 文字底色条，保证可读
+        draw.rectangle([x1, ty, x1 + tw + 4, ty + th + 2], fill=color)
+        draw.text((x1 + 2, ty), label, fill=(0, 0, 0), font=font)
+
+    def _annotated_base64_image(self, perception: Perception) -> Base64Image:
+        img = self._annotated_pil_image(perception)
+        img = img.resize((512, 512))
+        return Base64Image.from_pil_image(img)
 
     async def look(self, about: str = '', fps: int = 1, n: int = 1):
         """
@@ -52,7 +121,7 @@ class Vision:
         for i in range(total_frames):
             perception = self.perceiver.get_latest()
             if perception is not None and perception.image is not None:
-                frames.append(perception.to_base64_image())
+                frames.append(self._annotated_base64_image(perception))
             if total_frames == 1:
                 break
             await asyncio.sleep(interval)
@@ -111,22 +180,30 @@ class Vision:
         )
         perception = self.perceiver.get_latest()
         if perception is not None and perception.image is not None:
-            recognized_names = [
-                pos.name for pos in perception.positions
-                if pos.is_recognized and pos.name
+            known_names = [
+                pos.display_label or pos.name
+                for pos in perception.positions
+                if pos.is_strong_identity and (pos.display_label or pos.name)
             ]
-            if recognized_names:
-                text = (
-                    f"This image is what you see. "
-                    f"已识别的用户（图中已标注绿框和名字）: {', '.join(recognized_names)}。"
-                    f"请用他们的名字来称呼他们。"
+            stranger_labels = [
+                pos.display_label or pos.track_id or "visitor"
+                for pos in perception.positions
+                if not pos.is_strong_identity
+            ]
+            parts = ["This image is what you see."]
+            if known_names:
+                parts.append(
+                    f"图中绿框标注的已识别用户: {', '.join(known_names)}，请用他们的名字称呼。"
                 )
-            else:
-                text = "This image is what you see"
+            if stranger_labels:
+                parts.append(
+                    f"图中黄框标注的是未识别的陌生人: {', '.join(stranger_labels)}，不要猜姓名。"
+                )
+            text = " ".join(parts)
             msg.with_content(
                 Text(text=text)
             ).with_content(
-                perception.to_base64_image()
+                self._annotated_base64_image(perception)
             )
         else:
             msg.with_content(
