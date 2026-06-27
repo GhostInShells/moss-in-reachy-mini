@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from framework.vision.base import BasePerceiver
 from framework.vision.face_backend import FaceBackend
 from framework.vision.frame_source import FrameSource
 from framework.vision.gesture_backend import GestureBackend
@@ -180,7 +181,7 @@ class FaceTracker:
         return 1.0 - float(np.dot(a, b) / (na * nb))
 
 
-class Perceiver:
+class Perceiver(BasePerceiver):
     """视觉感知核心。通过可插拔 backend 做人脸检测/识别/手势/存在感，产出 Perception 快照。"""
 
     def __init__(

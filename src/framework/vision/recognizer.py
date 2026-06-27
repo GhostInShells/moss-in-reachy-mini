@@ -7,12 +7,13 @@ import numpy as np
 from ghoshell_moss.contracts import Storage
 from numpy.typing import NDArray
 
+from framework.vision.base import BaseFaceRecognizer
 from framework.vision.models import KnownFace
 
 logger = logging.getLogger(__name__)
 
 
-class FaceRecognizer:
+class FaceRecognizer(BaseFaceRecognizer):
     """已知人脸库，Lock 保护并发读写。不持有 InsightFace 实例。"""
 
     def __init__(

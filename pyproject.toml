@@ -18,13 +18,19 @@ dependencies = [
 reachy_mini = [
     "reachy-mini==1.8.0",
     "reachy-mini-dances-library==0.2.1",
-    "streamlit>=1.54.0",
-    "insightface==0.7.3",
-    "onnxruntime>=1.23.0",
-    "mediapipe>=0.10.0",
+    "opencv-python>=4.10.0",
     "av>=14.0.0",
     "librosa>=0.10.2",
     "scipy==1.17.1",
+    "pyserial-asyncio==0.6" # rgb
+]
+
+# 视觉模型重依赖(人脸识别 insightface / 手势识别 mediapipe)。
+# 在缺少 ARM wheel 的开发板上可不安装,运行时设 MOSS_VISION_MODELS_ENABLED=0 关闭。
+vision_model = [
+    "insightface==0.7.3",
+    "onnxruntime>=1.23.0",
+    "mediapipe>=0.10.0",
 ]
 
 douyin_live = [
@@ -39,10 +45,6 @@ bilibili_live = [
     "blivedm",
     "pure-protobuf>=3.1.2",
     "python-dotenv>=1.0.0",
-]
-
-rgb = [
-    "pyserial-asyncio==0.6"
 ]
 
 qwen_asr = [
