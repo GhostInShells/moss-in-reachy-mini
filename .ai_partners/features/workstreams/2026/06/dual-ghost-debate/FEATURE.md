@@ -95,11 +95,11 @@ pee 不再禁止——辩论场景中撒尿表达蔑视是合理肢体语言。
 | 6 | `modes/neg/channels.py` | reachy_mini + xgo ZMQ |
 | 7 | `modes/neg/MODE.md` | 清寒辩论行为层 |
 | 8 | `modes/neg/nuclei.py` | 注册 ChatroomAggregationNucleusMeta |
-| 9 | `src/moss_in_reachy_mini/mindflow/chatroom_nucleus.py` | ChatroomSignal + ChatroomAggregationNucleus + Meta |
+| 9 | `src/framework/chatroom_nucleus.py` | ChatroomSignal + ChatroomAggregationNucleus + Meta（无 MOSS 依赖，chatroom subprocess 可直接 import） |
 
 ### ChatroomAggregationNucleus 设计（已实现）
 
-实现：`src/moss_in_reachy_mini/mindflow/chatroom_nucleus.py`
+实现：`src/framework/chatroom_nucleus.py`
 
 ```
 发送方 chatroom.send:
@@ -131,13 +131,9 @@ head/body 之间的间隙是 TTS 时长（3-4s），但 head→body 间隙只有
 
 ### 向后兼容
 
-chatroom body 消息走双路径：
-- **InputSignal**（旧路径）：兼容 admirer/beloved 等无 ChatroomAggregationNucleus 的 mode
-- **ChatroomSignal**（新路径）：供 ChatroomAggregationNucleus 聚合
+chatroom body 消息到达后，`on_remote_message` 在 Zenoh subscriber 层过滤自己发出的消息（`msg_sender == sender_name → return`），不进入 nucleus 层。
 
-aff/neg 的 `DebateInputNucleus`（继承 SafetyStopNucleus）覆盖 `input_signal_nucleus`，
-过滤 description 以 "chatroom:" 开头的 InputSignal，避免重复 impulse。
-admirer/beloved 不受影响——它们没有 ChatroomAggregationNucleus，ChatroomSignal 被忽略。
+admirer/beloved 不受影响——它们没有 `ChatroomAggregationNucleus`，`ChatroomSignal` 被忽略。
 
 ### 启动方式
 
