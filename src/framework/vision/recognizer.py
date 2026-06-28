@@ -20,13 +20,14 @@ class FaceRecognizer(BaseFaceRecognizer):
         self,
         recognition_threshold: float = 0.45,
         known_faces_storage: Optional[Storage] = None,
+        known_faces_filename: str = "known_faces.json",
     ):
         self.recognition_threshold = recognition_threshold
         self.known_faces_storage = known_faces_storage
 
         self._lock = threading.Lock()
         self.known_faces: Dict[str, KnownFace] = {}
-        self.known_faces_filename = "known_faces.json"
+        self.known_faces_filename = known_faces_filename
         self.load()
 
     def match(self, embedding: NDArray[np.float32]) -> Tuple[Optional[str], float]:

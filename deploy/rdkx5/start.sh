@@ -9,7 +9,7 @@
 #
 #   deploy/rdkx5/start.sh                # ghost=lynn(带记忆), mode=default
 #   GHOST=echo deploy/rdkx5/start.sh     # 无记忆
-#   MOSS_VISION_MODELS_ENABLED=1 deploy/rdkx5/start.sh   # 临时开启视觉模型(需已装 vision_model)
+#   MOSS_VISION_MODELS_ENABLED=1 deploy/rdkx5/start.sh   # 临时开启视觉模型(板上需已装 vision_bpu + 系统自带 hobot_dnn)
 #
 # 可调环境变量:
 #   GHOST=lynn          要启动的 ghost 名(lynn 带本地记忆 / echo 无记忆)

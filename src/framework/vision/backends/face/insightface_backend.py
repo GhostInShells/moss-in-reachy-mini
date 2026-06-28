@@ -7,10 +7,10 @@ from insightface.app import FaceAnalysis
 from insightface.data import image as insight_image
 from numpy.typing import NDArray
 
-from framework.vision.face_backend import FaceDetectionResult
+from framework.vision.face_backend import FaceBackend, FaceDetectionResult
 
 
-class InsightFaceBackend:
+class InsightFaceBackend(FaceBackend):
     """InsightFace-based face detection and embedding extraction."""
 
     def __init__(

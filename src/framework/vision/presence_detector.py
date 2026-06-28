@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 @dataclass
 class PresenceEvent:
-    type: str  # "person_appeared" | "person_left" | "person_not_found"
+    type: str  # "person_appeared" | "person_left" | "person_not_found" | "gesture_<shape>"
     name: str
     timestamp: float
     is_known: bool = True  # 是否认识

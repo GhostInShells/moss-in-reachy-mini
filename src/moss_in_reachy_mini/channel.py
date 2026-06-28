@@ -86,22 +86,28 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     face_recognizer = None
     if _vision_models_enabled():
         try:
+            from framework.vision.backends.face import create_face_backend
+            from framework.vision.backends.gesture import create_gesture_backend
+            from framework.vision.frame_source import FrameSource
             from framework.vision.perceiver import Perceiver
             from framework.vision.recognizer import FaceRecognizer
-            from framework.vision.frame_source import FrameSource
-            from framework.vision.backends import InsightFaceBackend, MediaPipeWaveBackend
 
-            face_recognizer = FaceRecognizer(
-                known_faces_storage=ws.configs().sub_storage("face_recognizer"),
-            )
             frame_source = container.force_fetch(FrameSource)
-            face_backend = InsightFaceBackend(
-                model_name="buffalo_m",
-                det_thresh=0.5,
-                det_size=(480, 480),
+
+            # -- face backend selection (env: MOSS_FACE_BACKEND) --
+            # 判断逻辑收敛在工厂里;这里只拿结果,backend 与对应 known_faces 文件配套返回。
+            face_backend, known_faces_filename = create_face_backend(
+                model_dir=ws.assets().sub_storage("vision_models").abspath(),
                 logger=log,
             )
-            gesture_backend = MediaPipeWaveBackend(logger=log)
+            face_recognizer = FaceRecognizer(
+                known_faces_storage=ws.configs().sub_storage("face_recognizer"),
+                known_faces_filename=known_faces_filename,
+            )
+            gesture_backend = create_gesture_backend(
+                model_dir=ws.assets().sub_storage("vision_models").abspath(),
+                logger=log,
+            )
             # Trigger synchronous model loading now. This mirrors the old
             # FaceAnalysis.prepare() call that used to live in Perceiver.__init__
             # and provides the ~10s window for ReachyMini WiFi to stabilise

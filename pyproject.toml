@@ -25,12 +25,20 @@ reachy_mini = [
     "pyserial-asyncio==0.6" # rgb
 ]
 
-# 视觉模型重依赖(人脸识别 insightface / 手势识别 mediapipe)。
-# 在缺少 ARM wheel 的开发板上可不安装,运行时设 MOSS_VISION_MODELS_ENABLED=0 关闭。
-vision_model = [
+# 开发机的视觉模型重依赖(人脸 insightface / 手势 mediapipe / onnxruntime CPU/CoreML)。
+# 适用 Mac/Windows/Linux 开发机。板上不装这套(insightface/mediapipe 无 ARM wheel),改用 vision_bpu。
+vision_dev = [
     "insightface==0.7.3",
     "onnxruntime>=1.23.0",
     "mediapipe>=0.10.0",
+]
+
+# 开发板(RDK X5)视觉依赖:检测/手势走地瓜 BPU(hobot_dnn),人脸识别留 CPU onnxruntime。
+# 注:hobot_dnn 不在 PyPI,随 RDK 系统镜像预装,uv 无法从索引解析——板上用系统自带的即可,
+# 此处登记仅作版本/依赖意图记录。设 MOSS_VISION_MODEL_FORMAT=bin 启用 BPU。
+vision_bpu = [
+    "hobot_dnn",
+    "onnxruntime>=1.23.0",
 ]
 
 douyin_live = [
