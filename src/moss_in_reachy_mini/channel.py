@@ -223,12 +223,45 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
             log.warning("ReachyMini vision component unavailable: %s", e)
 
     # -- video recorder (optional, disabled in live_stream to avoid ffmpeg/douyin conflict) --
+    # Constructed directly like vision backends — no IoC provider needed.
     video_recorder = None
     if mode_name != "live_stream":
         try:
             from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorker
+            from moss_in_reachy_mini.video.settings import VideoRecordSettings
+            from framework.vision.frame_source import FrameSource
+            from ghoshell_moss.contracts.configs import ConfigStore
 
-            recorder_worker = container.force_fetch(VideoRecorderWorker)
+            _vr_config_store = container.force_fetch(ConfigStore)
+            _vr_cfg = _vr_config_store.get_or_create(VideoRecordSettings())
+
+            # FrameSource lives in IoC (needed by vision pipeline too); fetch it
+            # outside the vision block so the recorder works even without vision.
+            _vr_frame_source = container.force_fetch(FrameSource)
+            _vr_storage = ws.runtime().sub_storage("video_records")
+            _vr_matrix = container.force_fetch(Matrix)
+            _vr_output_sub = mixer.subscribe_output("video_recorder")
+
+            recorder_worker = VideoRecorderWorker(
+                mini=mini,
+                frame_source=_vr_frame_source,
+                storage=_vr_storage,
+                fps=_vr_cfg.video_record_fps,
+                mic_enabled=_vr_cfg.video_record_mic_enabled,
+                mic_rate=_vr_cfg.video_record_mic_rate,
+                mic_channels=_vr_cfg.video_record_mic_channels,
+                mic_delay_ms=_vr_cfg.video_record_mic_delay_ms,
+                x264_crf=_vr_cfg.video_record_x264_crf,
+                x264_preset=_vr_cfg.video_record_x264_preset,
+                audio_bitrate_kbps=_vr_cfg.video_record_audio_bitrate_kbps,
+                scale=_vr_cfg.video_record_scale,
+                max_width=_vr_cfg.video_record_max_width,
+                max_height=_vr_cfg.video_record_max_height,
+                keep_tmp=_vr_cfg.video_record_keep_tmp,
+                output_audio_sub=_vr_output_sub,
+                container=container,
+                matrix=_vr_matrix,
+            )
             video_recorder = VideoRecorder(recorder_worker)
         except Exception as e:
             log.warning("ReachyMini video recorder unavailable: %s", e)

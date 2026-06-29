@@ -14,7 +14,7 @@ from typing import Optional
 import numpy as np
 from ghoshell_moss.contracts import Workspace, Storage
 from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_container import Container, IoCContainer, Provider
+from ghoshell_container import Container, IoCContainer
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.mixer import OutputSubscription
@@ -868,52 +868,20 @@ class VideoRecorderWorker:
             time.sleep(0.005)
 
 
-class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> VideoRecorderWorker:
-        mini = con.force_fetch(ReachyMini)
-        frame_source = con.force_fetch(FrameSource)
-        ws = con.force_fetch(Workspace)
-        storage = ws.runtime().sub_storage("video_records")
-        if not hasattr(storage, "abspath"):
-            raise TypeError("workspace runtime storage does not support abspath()")
-
-        # Subscribe to mixer output audio instead of having Player push directly.
-        from moss_in_reachy_mini.audio.mixer import AudioMixer
-
-        try:
-            mixer = con.force_fetch(AudioMixer)
-            output_audio_sub = mixer.subscribe_output("video_recorder")
-        except Exception:
-            output_audio_sub = None
-
-        # Get Matrix for Zenoh audio/pcm mic subscription (same source used by ASR)
-        try:
-            matrix = con.force_fetch(Matrix)
-        except Exception:
-            matrix = None
-
-        cfg = VideoRecordSettings()
-
-        return VideoRecorderWorker(
-            mini=mini,
-            frame_source=frame_source,
-            storage=storage,
-            fps=cfg.video_record_fps,
-            mic_enabled=cfg.video_record_mic_enabled,
-            mic_rate=cfg.video_record_mic_rate,
-            mic_channels=cfg.video_record_mic_channels,
-            mic_delay_ms=cfg.video_record_mic_delay_ms,
-            x264_crf=cfg.video_record_x264_crf,
-            x264_preset=cfg.video_record_x264_preset,
-            audio_bitrate_kbps=cfg.video_record_audio_bitrate_kbps,
-            scale=cfg.video_record_scale,
-            max_width=cfg.video_record_max_width,
-            max_height=cfg.video_record_max_height,
-            keep_tmp=cfg.video_record_keep_tmp,
-            output_audio_sub=output_audio_sub,
-            container=con,
-            matrix=matrix,
-        )
+# ══════════════════════════════════════════════════════════════════════════════
+# VideoRecorderWorkerProvider REMOVED (2026-06-29, feat/recording-arch).
+#
+# VideoRecorderWorker is now constructed directly in
+#   src/moss_in_reachy_mini/channel.py : _bootstrap_reachy_mini()
+# alongside the vision backends (same pattern: direct construction, no IoC).
+#
+# If your mode's providers.py imports VideoRecorderWorkerProvider:
+#   1. Remove the import + instance from your providers.py
+#   2. If your mode imports reachy_mini_chan → no further changes needed,
+#      the worker is created inside _bootstrap_reachy_mini.
+#   3. If your mode does NOT import reachy_mini_chan, construct the
+#      worker directly using the same pattern as channel.py L220-258.
+#
+# Affected modes (still referencing the deleted class):
+#   beloved, admirer, neg, show, live_stream, aff
+# ══════════════════════════════════════════════════════════════════════════════
