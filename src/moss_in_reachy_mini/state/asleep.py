@@ -20,8 +20,7 @@ class AsleepState(BaseReachyState):
         self._mini.set_target_body_yaw(0.0)
         self._mini.goto_sleep()
         self._mini.disable_motors()
-        if self._perceiver is not None:
-            self._perceiver.stop()
+        self._perceiver.stop()
 
     async def on_close(self):
         pass

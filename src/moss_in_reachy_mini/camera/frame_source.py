@@ -16,9 +16,6 @@ class ReachyFrameSource:
         self._logger = logger or logging.getLogger(__name__)
 
     def get_frame(self) -> NDArray:
-        # 只在 camera 已初始化时才调 SDK，避免无摄像头时反复 warning 刷屏
-        if getattr(self._mini.media, "camera", None) is None:
-            return None
         return self._mini.media.get_frame()
 
     def close(self) -> None:

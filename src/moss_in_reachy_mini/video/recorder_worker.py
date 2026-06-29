@@ -78,6 +78,7 @@ class VideoRecorderWorker:
         mic_enabled: bool = True,
         mic_rate: int = 48000,
         mic_channels: int = 1,
+        mic_delay_ms: int = 0,
         x264_crf: int = 18,
         x264_preset: str = "fast",
         audio_bitrate_kbps: int = 256,
@@ -94,6 +95,7 @@ class VideoRecorderWorker:
         self._storage = storage
         self._fps = max(1, int(fps))
         self._mic_enabled = mic_enabled
+        self._mic_delay_s = max(0, int(mic_delay_ms)) / 1000.0
         self._x264_crf = int(x264_crf)
         self._x264_preset = (x264_preset or "fast").strip()
         self._audio_bitrate_kbps = int(audio_bitrate_kbps)
@@ -145,6 +147,12 @@ class VideoRecorderWorker:
         self._audio_in_cursor_s: float = 0.0
         self._audio_out_cursor_s: float = 0.0
         self._audio_in_format_locked: bool = False
+
+        # Set when the first mic chunk arrives. When mic is enabled, video
+        # frames are not written until this fires — ensures A/V start from
+        # the exact same moment instead of video starting before the mic
+        # subscription is ready.
+        self._mic_ready = threading.Event()
 
         # Start requests are executed in the worker loop to avoid blocking the agent thread.
         self._start_q: queue.Queue[_StartRequest] = queue.Queue(maxsize=1)
@@ -402,12 +410,17 @@ class VideoRecorderWorker:
         self._ffmpeg_err_thread.start()
 
         self._video_stdin = self._ffmpeg.stdin
-        # Define A/V timebase at the moment the encoder pipeline is ready.
-        self._av_start_mono = time.monotonic()
         self._audio_in_cursor_s = 0.0
         self._audio_out_cursor_s = 0.0
         self._audio_in_format_locked = False
-        self._logger.info("recording started: %s", os.path.join(self._storage.abspath(), file_name))
+        self._mic_ready.clear()
+
+        # When mic is enabled, defer _av_start_mono until the first mic chunk
+        # lands so video & audio share the same time-zero.
+        if not self._mic_enabled:
+            self._av_start_mono = time.monotonic()
+            self._mic_ready.set()
+        self._logger.info("recording started: %s (mic=%s)", os.path.join(self._storage.abspath(), file_name), self._mic_enabled)
 
     def _ensure_audio_in_writer(self) -> None:
         if self._audio_in_wav is not None:
@@ -709,7 +722,18 @@ class VideoRecorderWorker:
                     chunk = unpack_chunk(raw)
                     import numpy as np
                     gained = (chunk.samples.astype(np.float64) * 9.0).clip(-32767, 32767).astype(np.int16)
-                    zenoh_q.put_nowait((time.monotonic(), gained.tobytes()))
+                    # Latch A/V time-zero on first mic chunk so video and mic
+                    # audio share the exact same starting point.
+                    if not self._mic_ready.is_set():
+                        self._av_start_mono = time.monotonic()
+                        # Flush stale mixer-output chunks that arrived before the
+                        # mic was ready, otherwise they pile up at position 0.
+                        if self._output_audio_sub is not None:
+                            self._output_audio_sub.drain()
+                        self._mic_ready.set()
+                        self._logger.info("mic ready: A/V time-zero latched at %s", self._av_start_mono)
+                    ts = time.monotonic() - self._mic_delay_s
+                    zenoh_q.put_nowait((ts, gained.tobytes()))
                     _chunk_count += 1
                     if _chunk_count % 50 == 1:
                         self._logger.debug("zenoh mic: %d chunks, last pcm=%d bytes", _chunk_count, len(chunk.samples))
@@ -794,8 +818,8 @@ class VideoRecorderWorker:
                     pass
                 last_heartbeat_at = now
 
-            # ---- Video ----
-            if now - last_frame_at >= frame_interval:
+            # ---- Video (gated on mic-ready when mic is enabled) ----
+            if self._mic_ready.is_set() and now - last_frame_at >= frame_interval:
                 frame = self._get_latest_video_frame()
                 if frame is not None and self._video_stdin is not None:
                     try:
@@ -811,8 +835,8 @@ class VideoRecorderWorker:
                 if now - last_frame_at > frame_interval:
                     last_frame_at = now
 
-            # ---- Audio output (Mixer subscription) ----
-            if self._audio_out_wav is not None and self._output_audio_sub is not None:
+            # ---- Audio output (Mixer subscription, gated like video) ----
+            if self._mic_ready.is_set() and self._audio_out_wav is not None and self._output_audio_sub is not None:
                 try:
                     chunk = self._output_audio_sub.get_nowait()
                     self._output_audio_sub.task_done()
@@ -823,15 +847,23 @@ class VideoRecorderWorker:
                     self._logger.warning("audio-out write failed: %s", e)
 
             # ---- Audio input (mic) ----
+            # Drain ALL available chunks per iteration — processing only one
+            # causes queue buildup when the loop is busy encoding video frames.
             if self._audio_in_wav_path is not None:
-                try:
-                    ts_mono, pcm = self._audio_in_q.get_nowait()
-                    self._audio_in_q.task_done()
-                    self._write_input_audio_event(ts_mono, pcm)
-                except queue.Empty:
-                    pass
-                except Exception as e:
-                    self._logger.warning("audio-in write failed: %s", e)
+                drained = 0
+                while True:
+                    try:
+                        ts_mono, pcm = self._audio_in_q.get_nowait()
+                        self._audio_in_q.task_done()
+                        self._write_input_audio_event(ts_mono, pcm)
+                        drained += 1
+                    except queue.Empty:
+                        break
+                    except Exception as e:
+                        self._logger.warning("audio-in write failed: %s", e)
+                        break
+                if drained > 2:
+                    self._logger.debug("audio-in drained %d chunks in one tick", drained)
 
             time.sleep(0.005)
 
@@ -873,6 +905,7 @@ class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
             mic_enabled=cfg.video_record_mic_enabled,
             mic_rate=cfg.video_record_mic_rate,
             mic_channels=cfg.video_record_mic_channels,
+            mic_delay_ms=cfg.video_record_mic_delay_ms,
             x264_crf=cfg.video_record_x264_crf,
             x264_preset=cfg.video_record_x264_preset,
             audio_bitrate_kbps=cfg.video_record_audio_bitrate_kbps,

@@ -325,10 +325,7 @@ class AudioMixer:
             self._mini.media.push_audio_sample(mixed)
 
     def _audio_backend(self):  # type: ignore[no-untyped-def]
-        try:
-            return getattr(self._mini.media, "audio", None)
-        except AttributeError:
-            return None
+        return self._mini.media.audio
 
     def _output_buffer_len(self) -> int:
         audio = self._audio_backend()

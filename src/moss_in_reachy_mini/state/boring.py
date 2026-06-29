@@ -22,9 +22,8 @@ class BoringState(BaseReachyState):
     async def on_startup(self):
         self.logger.info("BoringState.on_startup Enter")
         self._mini.enable_motors()
-        if self._perceiver is not None:
-            self._perceiver.start()
-            self._perceiver.exit_motion()
+        self._perceiver.start()
+        self._perceiver.exit_motion()
 
     async def on_close(self):
         pass
@@ -36,8 +35,7 @@ class BoringState(BaseReachyState):
             while time.time() - start < 30:
                 await asyncio.sleep(0.1)
                 # drain vision events to prevent queue buildup
-                if self._perceiver is not None:
-                    self._perceiver.drain_events()
+                self._perceiver.drain_events()
             self.logger.info("BoringState idle 30s, switching to asleep")
             runtime = ChannelCtx.runtime()
             if runtime is not None:

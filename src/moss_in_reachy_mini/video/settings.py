@@ -25,6 +25,10 @@ class VideoRecordSettings(BaseSettings):
     video_record_mic_enabled: bool = Field(description="Whether microphone recording is enabled", default=True)
     video_record_mic_rate: int = Field(description="Microphone sample rate in Hz", default=48000)
     video_record_mic_channels: int = Field(description="Number of microphone channels", default=1)
+    video_record_mic_delay_ms: int = Field(
+        description="Fixed mic delay compensation in ms (positive = shift audio earlier)",
+        default=0,
+    )
 
     video_record_x264_crf: int = Field(description="x264 Constant Rate Factor (lower = higher quality)", default=18)
     video_record_x264_preset: str = Field(
