@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 from PIL import Image, ImageDraw, ImageFont
 from ghoshell_moss import Message, Base64Image, Text, PyChannel
@@ -16,8 +16,22 @@ from framework.vision.perceiver import Perceiver
 _COLOR_KNOWN = (0, 255, 0)
 _COLOR_STRANGER = (255, 200, 0)
 
-# 常见 TTF 候选：macOS Arial / Linux DejaVu。加载失败回退 PIL 默认字体。
+# 常见字体候选。CJK 字体排在最前——display_label 可能是中文名（如「王世奇」），
+# Arial/DejaVu 没有中文字形会渲染成豆腐块（口口口）。CJK 字体同时覆盖拉丁字符，
+# 故优先；都找不到时回退 Arial/DejaVu，最后 PIL 默认字体。
 _FONT_CANDIDATES = (
+    # macOS CJK
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/Library/Fonts/Arial Unicode.ttf",
+    # Linux CJK（板子 / 开发机，需装 fonts-noto-cjk 或 fonts-wqy-*）
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    # 拉丁兜底
     "Arial Bold.ttf",
     "Arial.ttf",
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -36,6 +50,54 @@ def _load_font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+_FONT_CACHE: dict[int, ImageFont.ImageFont] = {}
+
+
+def _get_font(size: int) -> ImageFont.ImageFont:
+    font = _FONT_CACHE.get(size)
+    if font is None:
+        font = _load_font(size)
+        _FONT_CACHE[size] = font
+    return font
+
+
+def _draw_position(
+    draw: ImageDraw.ImageDraw,
+    pos: Position,
+    font: ImageFont.ImageFont,
+    line_w: int,
+) -> None:
+    x1, y1, x2, y2 = [float(v) for v in pos.bbox]
+    label = pos.display_label or pos.name or pos.track_id or "?"
+    color = _COLOR_KNOWN if pos.is_strong_identity else _COLOR_STRANGER
+    draw.rectangle([x1, y1, x2, y2], outline=color, width=line_w)
+    # 标签放框上方；放不下则放框内顶部
+    try:
+        tw, th = font.getbbox(label)[2:]
+    except Exception:
+        tw, th = (len(label) * 7, 12)
+    ty = y1 - th - 2 if y1 - th - 2 >= 0 else y1 + 2
+    # 文字底色条，保证可读
+    draw.rectangle([x1, ty, x1 + tw + 4, ty + th + 2], fill=color)
+    draw.text((x1 + 2, ty), label, fill=(0, 0, 0), font=font)
+
+
+def annotate_perception(perception: Perception) -> Image.Image:
+    """在感知图上画 bbox + display_label（已知绿框/陌生人黄框），返回新 PIL Image。
+
+    标注依赖 visual-track-foundation 的稳定 track_id：display_label 变化或强身份
+    识别成功时同一张脸的框位置稳定。``.copy()`` 避免在 perception 的共享 numpy
+    缓冲上原地绘制（多消费者并发标注会互相污染）。
+    """
+    img = Image.fromarray(perception.image).copy()
+    draw = ImageDraw.Draw(img)
+    font = _get_font(max(16, img.width // 28))
+    line_w = max(2, img.width // 220)
+    for pos in perception.positions:
+        _draw_position(draw, pos, font, line_w)
+    return img
+
+
 class Vision:
 
     def __init__(
@@ -50,49 +112,9 @@ class Vision:
         self.vision_storage = storage
         self.appearance_img = appearance_img
         self.logger = logger or logging.getLogger("Vision")
-        self._font: Optional[ImageFont.ImageFont] = None  # 懒加载，按首帧尺寸定字号
-
-    def _annotated_pil_image(self, perception: Perception) -> Image.Image:
-        """在感知图上画 bbox + display_label（已知绿框/陌生人黄框），返回 PIL Image。
-
-        标注依赖 visual-track-foundation 的稳定 track_id：display_label 变化或
-        强身份识别成功时同一张脸的框位置稳定，多模态大模型可据此"看到谁是谁"。
-        """
-        img = Image.fromarray(perception.image)
-        draw = ImageDraw.Draw(img)
-        w = img.width
-        if self._font is None:
-            self._font = _load_font(max(16, w // 28))
-        font = self._font
-        line_w = max(2, w // 220)
-        for pos in perception.positions:
-            self._draw_position(draw, pos, font, line_w)
-        return img
-
-    @staticmethod
-    def _draw_position(
-        draw: ImageDraw.ImageDraw,
-        pos: Position,
-        font: ImageFont.ImageFont,
-        line_w: int,
-    ) -> None:
-        x1, y1, x2, y2 = [float(v) for v in pos.bbox]
-        label = pos.display_label or pos.name or pos.track_id or "?"
-        color = _COLOR_KNOWN if pos.is_strong_identity else _COLOR_STRANGER
-        draw.rectangle([x1, y1, x2, y2], outline=color, width=line_w)
-        # 标签放框上方；放不下则放框内顶部
-        try:
-            tw, th = font.getbbox(label)[2:]
-        except Exception:
-            tw, th = (len(label) * 7, 12)
-        ty = y1 - th - 2 if y1 - th - 2 >= 0 else y1 + 2
-        # 文字底色条，保证可读
-        draw.rectangle([x1, ty, x1 + tw + 4, ty + th + 2], fill=color)
-        draw.text((x1 + 2, ty), label, fill=(0, 0, 0), font=font)
 
     def _annotated_base64_image(self, perception: Perception) -> Base64Image:
-        img = self._annotated_pil_image(perception)
-        img = img.resize((512, 512))
+        img = annotate_perception(perception).resize((512, 512))
         return Base64Image.from_pil_image(img)
 
     async def look(self, about: str = '', fps: int = 1, n: int = 1):

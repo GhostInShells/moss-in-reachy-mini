@@ -73,6 +73,19 @@ def _vision_models_enabled() -> bool:
     return os.environ.get("MOSS_VISION_MODELS_ENABLED", "1").strip().lower() not in ("0", "false", "no", "")
 
 
+def _vision_debug_ui_enabled() -> bool:
+    """调试用 MJPEG 视频流开关。默认关闭;设 MOSS_VISION_DEBUG_UI=1 时,在守护线程
+    启动一个 HTTP server,浏览器打开即可看到带 bbox 标注的加工后视觉画面。"""
+    return os.environ.get("MOSS_VISION_DEBUG_UI", "0").strip().lower() in ("1", "true", "yes")
+
+
+def _vision_debug_port() -> int:
+    try:
+        return int(os.environ.get("MOSS_VISION_DEBUG_PORT", "8088"))
+    except ValueError:
+        return 8088
+
+
 def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     """Initialise all ReachyMini components and wire them into *channel*."""
     ws = container.force_fetch(Workspace)
@@ -125,6 +138,18 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
             )
             face_perceiver.start()
             head_tracker = HeadTracker(mini, face_perceiver, logger=log)
+
+            # 调试用 MJPEG 视频流(MOSS_VISION_DEBUG_UI=1)。独立 try,失败不影响视觉管线。
+            if _vision_debug_ui_enabled():
+                try:
+                    from moss_in_reachy_mini.debug.vision_debug_server import (
+                        start_vision_debug_server,
+                    )
+                    start_vision_debug_server(
+                        face_perceiver, port=_vision_debug_port(), logger=log
+                    )
+                except Exception as e:
+                    log.warning("ReachyMini vision debug UI unavailable: %s", e)
         except Exception as e:
             log.warning("ReachyMini vision pipeline unavailable: %s", e)
     else:

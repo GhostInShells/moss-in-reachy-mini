@@ -212,3 +212,100 @@ def test_lifecycle_snapshot_reflects_state():
     # 丢一帧 → temporarily_lost
     tracker.update([])
     assert tracker.lifecycle_snapshot()[tid]["state"] == "temporarily_lost"
+
+# -- Phase 2b: 外观救援（移动超出空间门时用 embedding 保号） -------------------
+
+def test_big_spatial_jump_same_embedding_keeps_track_id():
+    """人一动帧间位移超过 max_dist，但 embedding 相同 → 救回原 track_id，不跳号。"""
+    tracker = FaceTracker(max_match_distance=0.15)
+    emb = _emb(0)
+    # 0.8 的位移远超 max_dist=0.15；纯空间会判新人
+    frames = [[(-0.5, 0.0, None, emb)], [(0.3, 0.0, None, emb)]]
+    ids = _run_sequence(tracker, frames)
+    assert ids[0][0] == ids[1][0]
+
+
+def test_big_spatial_jump_different_embedding_gets_new_track_id():
+    """位移超出空间门且 embedding 不同 → 视为新人，分配新 track_id（不误救援）。"""
+    tracker = FaceTracker(max_match_distance=0.15)
+    frames = [[(-0.5, 0.0, None, _emb(0))], [(0.3, 0.0, None, _emb(1))]]
+    ids = _run_sequence(tracker, frames)
+    assert ids[0][0] != ids[1][0]
+
+
+# -- Phase 3a: 离场画廊（出画面几秒回来，embedding 认回原编号） ----------------
+
+def test_gallery_revives_track_id_after_leaving_frame(monkeypatch):
+    """陌生人出画面被剔除 → TTL 内回来 → 复活原 track_id（visitor 编号不跳）。"""
+    import framework.vision.perceiver as pv
+    t = {"now": 1000.0}
+    monkeypatch.setattr(pv.time, "monotonic", lambda: t["now"])
+    tracker = FaceTracker(lost_timeout=1.0, gallery_ttl=60.0)
+    emb = _emb(0)
+    _s, names0, ids0, _e0 = tracker.update([(0.3, 0.3, None, emb)])
+    tid = ids0[0]
+    name = names0[0]
+    # 出画面超过 lost_timeout → 被剔除（track_ended，但进画廊）
+    t["now"] += 2.0
+    _s1, _n1, _ids1, events1 = tracker.update([])
+    assert "track_ended" in _types(events1)
+    assert tid not in tracker.lifecycle_snapshot()
+    # 5 秒后回来（仍在 60s TTL 内）→ 同 embedding 认回
+    t["now"] += 5.0
+    _s2, names2, ids2, events2 = tracker.update([(0.7, 0.6, None, emb)])
+    assert ids2[0] == tid
+    assert names2[0] == name
+    assert "track_started" in _types(events2)
+
+
+def test_gallery_expires_after_ttl(monkeypatch):
+    """超过 gallery_ttl 才回来 → 彻底遗忘，分配新编号。"""
+    import framework.vision.perceiver as pv
+    t = {"now": 1000.0}
+    monkeypatch.setattr(pv.time, "monotonic", lambda: t["now"])
+    tracker = FaceTracker(lost_timeout=1.0, gallery_ttl=60.0)
+    emb = _emb(0)
+    _s, _n0, ids0, _e0 = tracker.update([(0.3, 0.3, None, emb)])
+    tid = ids0[0]
+    t["now"] += 2.0
+    tracker.update([])  # 剔除入画廊
+    # 超过 TTL 才回来
+    t["now"] += 100.0
+    _s2, _n2, ids2, _e2 = tracker.update([(0.3, 0.3, None, emb)])
+    assert ids2[0] != tid
+
+
+def test_gallery_different_person_gets_new_track_id(monkeypatch):
+    """离场后回来的是不同 embedding 的人 → 不误复活，给新 track_id。"""
+    import framework.vision.perceiver as pv
+    t = {"now": 1000.0}
+    monkeypatch.setattr(pv.time, "monotonic", lambda: t["now"])
+    tracker = FaceTracker(lost_timeout=1.0, gallery_ttl=60.0)
+    _s, _n0, ids0, _e0 = tracker.update([(0.3, 0.3, None, _emb(0))])
+    tid = ids0[0]
+    t["now"] += 2.0
+    tracker.update([])  # 剔除入画廊
+    t["now"] += 3.0
+    _s2, _n2, ids2, _e2 = tracker.update([(0.3, 0.3, None, _emb(1))])
+    assert ids2[0] != tid
+
+
+def test_gallery_revive_upgrades_to_known_name(monkeypatch):
+    """离场时是陌生人，回来时被识别出强身份名 → 复活原 track_id 且升级为 known 名。"""
+    import framework.vision.perceiver as pv
+    t = {"now": 1000.0}
+    monkeypatch.setattr(pv.time, "monotonic", lambda: t["now"])
+    tracker = FaceTracker(lost_timeout=1.0, gallery_ttl=60.0)
+    emb = _emb(0)
+    _s, names0, ids0, _e0 = tracker.update([(0.3, 0.3, None, emb)])
+    tid = ids0[0]
+    assert names0[0].startswith("visitor_")
+    t["now"] += 2.0
+    tracker.update([])  # 剔除入画廊
+    t["now"] += 3.0
+    _s2, names2, ids2, events2 = tracker.update([(0.5, 0.5, "Alice", emb)])
+    assert ids2[0] == tid
+    assert names2[0] == "Alice"
+    started = [e for e in events2 if e.type == "track_started"]
+    assert started and started[0].strong_identity_name == "Alice"
+

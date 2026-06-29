@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image
 
 from framework.vision.models import Perception, Position
-from moss_in_reachy_mini.components.vision import Vision, _load_font
+from moss_in_reachy_mini.components.vision import Vision, _load_font, annotate_perception
 
 
 class _FakePerceiver:
@@ -47,9 +47,8 @@ def test_annotate_draws_known_and_stranger_boxes():
         _pos("Alice", [50, 50, 120, 150], known=True),
         _pos("visitor_3", [200, 60, 260, 160], known=False),
     ])
-    vis = _vision(p)
     raw = Image.fromarray(p.image)
-    annotated = vis._annotated_pil_image(p)
+    annotated = annotate_perception(p)
     assert annotated.size == raw.size
     # 画了框/字 → 像素与原图不同
     assert not np.array_equal(np.asarray(raw), np.asarray(annotated))
@@ -57,8 +56,7 @@ def test_annotate_draws_known_and_stranger_boxes():
 
 def test_annotate_empty_positions_no_crash():
     p = _perception([])
-    vis = _vision(p)
-    annotated = vis._annotated_pil_image(p)
+    annotated = annotate_perception(p)
     assert annotated.size == (320, 240)
 
 
@@ -84,7 +82,6 @@ def test_label_falls_back_to_track_id_when_no_display_label():
         is_strong_identity=False,
     )
     p = _perception([pos])
-    vis = _vision(p)
-    annotated = vis._annotated_pil_image(p)  # 不应抛异常
+    annotated = annotate_perception(p)  # 不应抛异常
     raw = Image.fromarray(p.image)
     assert not np.array_equal(np.asarray(raw), np.asarray(annotated))

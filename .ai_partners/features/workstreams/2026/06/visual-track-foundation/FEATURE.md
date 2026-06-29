@@ -9,6 +9,8 @@ status: completed
 status_note: Phase 1+2+3 完成并实测通过。Phase 2 生命周期事件 + PresenceDetector 迁移
   track_id + 删除 replace_id + snapshot/query 接口；Phase 3 HeadTracker 全面按 track_id
   （删除 name 路径）、start_tracking_face 放开陌生人、Vision/Head context 按 metadata 出标签。
+  实测稳定性硬化：Phase 2b 外观救援（画面内移动跳号）+ Phase 3a 离场画廊（出画面几秒回来
+  跳号，TTL 内 embedding 认回原编号）。新增 MJPEG 调试画面 + CJK 字体修复。
   Spatial Listening / Encounter Identity 尚未存在，待其落地时直接基于 track_id 构建（不回迁）。
 title: Visual Track Foundation
 updated: '2026-06-29'
@@ -151,6 +153,29 @@ Key Decision #6 描述为「逐 entry 取最近邻、打平时用 embedding tieb
 
 本分支合入了 `feat/vision-context-annotation`：`Vision._annotated_base64_image` 在送给多模态大模型的图上画框写名（已知绿框 `is_strong_identity`、陌生人黄框），`look()` / context 文本区分「绿框已识别用户」与「黄框陌生人，不要猜姓名」。依赖本 feature 的 `display_label` / `is_strong_identity` 字段分离才能正确着色。属相邻能力，借本分支一起落地。
 
+### 10. 【实测硬化】Phase 2b 外观救援：画面内移动跳号
+
+实机发现「同一陌生人在画面里一动，visitor 编号就跳」。根因：Key Decision #8 的空间门 `max_dist=0.15` 对「移动中的同一个人」太紧——人转头/走动一帧位移即超门，Phase 2 落空、Phase 3 判成新人。
+
+新增 **Phase 2b**（在 Phase 2 之后、Phase 3 之前）：对「仍未匹配的 det × 仍存活未匹配的 entry」做**纯 embedding 关联**，`appeal_d = 1 - cosine_sim ≤ appeal_match_max`（默认 0.5）即救回原 track_id。
+
+- 只在空间匹配失败后兜底，**不削弱** Phase 2 的防交叉互换能力（Phase 2 仍空间优先）。
+- 同样用全局贪心（按 appeal_d 升序占用），多人同时移动也不会乱配。
+
+### 11. 【实测硬化】Phase 3a 离场画廊：出画面回来跳号（有界放宽 Key Decision #4）
+
+实机发现「人出画面几秒再回来，编号又跳」。根因不是匹配失败而是 **Phase 4 剔除**：entry 超 `lost_timeout` 被 `del`，embedding 一并丢失，回来时只能当新人。Phase 2b 救不了已删除的 entry。
+
+新增**离场画廊**：Phase 4 剔除带 embedding 的 entry 时，把 `(tid, track_id, display_name, embedding, departed_at)` 存进画廊（仍发 `track_ended`）。新增 **Phase 3a**（mint 新人前）：按 `gallery_ttl`（默认 60s）清过期，再用纯 embedding 把未匹配的新检测与离场 track 全局贪心关联，命中即**原位重建 entry（tid 单调不复用，复用原 track_id 与 visitor 编号）**；回来时若已识别出强身份名则升级显示名。
+
+> **有界放宽 Key Decision #4**：原决策不承诺「长时间离开回来同 ID」。Phase 3a 在**有界 TTL 窗口（默认 60s）内**提供短时重识别，超时仍彻底遗忘。这是实测驱动的小步放宽，不等于跨进程/跨摄像头重识别（那仍属更高层能力）。`gallery_ttl` 经 `Perceiver` 形参可配。
+
+层次：Phase 2b 治「画面内移动跳号」，Phase 3a 治「出画面再回来跳号」，二者都靠同一把尺子（`appeal_match_max` / 余弦相似度），区别只在作用的生命周期阶段。
+
+### 12. 【调试】MJPEG 加工后画面调试 UI
+
+为无显示器的板子（RDK X5）实机看「加工后视觉」（画了 bbox+display_label 的画面），新增 `debug/vision_debug_server.py`：复用正在运行的 `Perceiver`（不开第二个相机、不做额外推理），守护线程起 stdlib `ThreadingHTTPServer`，`multipart/x-mixed-replace` 推 MJPEG。env 门控 `MOSS_VISION_DEBUG_UI`（默认 0）/ `MOSS_VISION_DEBUG_PORT`（8088），失败不影响视觉管线。标注函数 `annotate_perception` 从 `components/vision.py` 抽成模块级复用；顺手修了中文渲染豆腐块（`_FONT_CANDIDATES` 把 CJK 字体排到 Arial 之前）。
+
 ## Proposed Architecture
 
 ```text
@@ -220,6 +245,15 @@ FaceBackend detections (含 embedding)
 - ✅ `NullHeadTracker` 同步 `set_target_track_id` / `track_id`；`waken.on_close` 改 `set_target_track_id("")`
 
 > **落地差异**：设计里的「Spatial Listening / Encounter Identity 使用 track_id」无法在本 feature 内完成——这两个能力在当前代码中尚不存在（属 spatial-listening / conversational-person-acquaintance）。它们将在各自 feature 落地时直接基于 `track_id` 构建，无需回迁。
+
+### Phase 4：实测稳定性硬化 ✅ 已落地
+
+实机跑起来后发现两类「编号跳变」，均为 embedding 利用不足，按生命周期阶段分别补：
+
+- ✅ **Phase 2b 外观救援**（Key Decision #10）：画面内移动超空间门时用 embedding 救回原 track_id。`FaceTracker` 新增 `appeal_match_max`。
+- ✅ **Phase 3a 离场画廊**（Key Decision #11）：出画面被剔除的 track 在 TTL 内可被 embedding 认回。`FaceTracker` 新增 `_gallery` / `gallery_ttl` 与 `_revive_from_gallery`，`Perceiver` 透传 `gallery_ttl`。
+- ✅ **MJPEG 调试 UI + CJK 字体**（Key Decision #12）：`debug/vision_debug_server.py`、`annotate_perception` 抽模块级、`.env.example` 增 `MOSS_VISION_DEBUG_UI` / `MOSS_VISION_DEBUG_PORT`。
+- 测试：`tests/vision/test_face_tracker_multi.py`（Phase 2b ×2、Phase 3a ×4）、`test_vision_annotation.py`。
 
 ## Acceptance Scenarios
 

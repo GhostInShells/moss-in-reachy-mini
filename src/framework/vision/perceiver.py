@@ -34,6 +34,8 @@ class FaceTracker:
         lost_timeout: float = 1.0,
         w_space: float = 0.7,
         swap_guard_margin: float = 0.03,
+        appeal_match_max: float = 0.5,
+        gallery_ttl: float = 60.0,
     ):
         self._max_dist = max_match_distance
         self._lost_timeout = lost_timeout
@@ -41,9 +43,19 @@ class FaceTracker:
         # 当某 (entry, det) 对的 spatial_d 小于此阈值时，空间信号已不可分辨，
         # 退化为纯 embedding 决断（防交叉互换）。
         self._swap_guard_margin = swap_guard_margin
+        # Phase 2b 外观救援阈值：空间门外的 (entry, det)，appeal_d(=1-cos_sim) 小于此值
+        # 即认定同一个人，救回原 track_id。insightface normed embedding 同人 cos 通常
+        # >0.5、异人 <0.3，故默认 0.5（cos>=0.5）兼顾召回与防误配。
+        self._appeal_match_max = appeal_match_max
+        # 离场画廊保留时长。entry 被 Phase 4 剔除后，其 (track_id, display_name, embedding)
+        # 在此窗口内仍可被新检测的 embedding 认回（复活原 track_id 与 visitor 编号），
+        # 解决"人出画面几秒再回来编号跳变"。超时才彻底遗忘。
+        self._gallery_ttl = gallery_ttl
         self._next_id = 0
         # tid -> {track_id, display_name, is_known, center_x, center_y, embedding, last_seen}
         self._entries: dict[int, dict] = {}
+        # 离场画廊：被剔除但仍在 TTL 内的 entry 快照（含 tid，复活时原位重建）。
+        self._gallery: list[dict] = []
 
     def update(
         self,
@@ -115,23 +127,59 @@ class FaceTracker:
                 continue
             if self._entries[tid]["last_seen"] == now:
                 continue  # 该 entry 已被更优的对占用
-            entry = self._entries[tid]
-            cx, cy, name, emb = detections[i]
-            matched_dets.add(i)
-            det_to_tid[i] = tid
-            entry["center_x"] = cx
-            entry["center_y"] = cy
-            if emb is not None:
-                entry["embedding"] = emb
-            self._mark_seen(entry, now, events)
-            if not entry["is_known"] and name is not None:
-                entry["display_name"] = name
-                entry["is_known"] = True
-                events.append(VisualTrackEvent(
-                    "track_identity_matched", entry["track_id"], now, strong_identity_name=name,
-                ))
+            self._assign_detection(tid, i, detections, now, events, matched_dets, det_to_tid)
 
-        # Phase 3: 未匹配的检测 → 新 entry
+        # Phase 2b: 外观救援。空间门(max_dist)对「移动的同一个人」太紧——人一转头/走动，
+        # 帧间位移超过 max_dist 就会在 Phase 2 落空、被 Phase 3 判成新人（visitor 号跳变）。
+        # 这里对「仍未匹配的 det × 仍存活且未匹配的 entry」做纯 embedding 关联：appeal_d 小于
+        # 阈值即救回原 track_id。只在空间匹配失败后兜底，不削弱 Phase 2 的防交叉能力。
+        appeal_pairs: list[tuple[float, int, int]] = []  # (appeal_d, tid, det_index)
+        for tid, entry in self._entries.items():
+            if entry["last_seen"] == now:
+                continue
+            entry_emb = entry.get("embedding")
+            if entry_emb is None:
+                continue
+            for i, (cx, cy, name, emb) in enumerate(detections):
+                if i in matched_dets or emb is None:
+                    continue
+                if entry["is_known"] and name is not None and name != entry["display_name"]:
+                    continue
+                appeal_d = self._appeal_distance(entry_emb, emb)
+                if appeal_d <= self._appeal_match_max:
+                    appeal_pairs.append((appeal_d, tid, i))
+
+        for appeal_d, tid, i in sorted(appeal_pairs, key=lambda p: p[0]):
+            if i in matched_dets:
+                continue
+            if self._entries[tid]["last_seen"] == now:
+                continue
+            self._assign_detection(tid, i, detections, now, events, matched_dets, det_to_tid)
+
+        # Phase 3a: 离场画廊复活。先按 TTL 清理过期快照，再用纯 embedding 把"仍未匹配的
+        # 新检测"与"近期离场的 track"全局贪心关联。命中即原位重建 entry（复活 track_id 与
+        # visitor 编号），解决"出画面几秒回来编号跳变"。未命中的 det 才进入 Phase 3b。
+        self._gallery = [g for g in self._gallery if now - g["departed_at"] <= self._gallery_ttl]
+        revive_pairs: list[tuple[float, int, int]] = []  # (appeal_d, gallery_index, det_index)
+        for gi, g in enumerate(self._gallery):
+            for i, (cx, cy, name, emb) in enumerate(detections):
+                if i in matched_dets or emb is None:
+                    continue
+                if g["is_known"] and name is not None and name != g["display_name"]:
+                    continue
+                appeal_d = self._appeal_distance(g["embedding"], emb)
+                if appeal_d <= self._appeal_match_max:
+                    revive_pairs.append((appeal_d, gi, i))
+        revived_gis: set[int] = set()
+        for appeal_d, gi, i in sorted(revive_pairs, key=lambda p: p[0]):
+            if i in matched_dets or gi in revived_gis:
+                continue
+            revived_gis.add(gi)
+            self._revive_from_gallery(self._gallery[gi], i, detections, now, events, matched_dets, det_to_tid)
+        if revived_gis:
+            self._gallery = [g for gi, g in enumerate(self._gallery) if gi not in revived_gis]
+
+        # Phase 3b: 未匹配且未复活的检测 → 新 entry
         for i, (cx, cy, name, emb) in enumerate(detections):
             if i in matched_dets:
                 continue
@@ -157,10 +205,21 @@ class FaceTracker:
                 strong_identity_name=display_name if is_known else None,
             ))
 
-        # Phase 4: 清理超时 entry → track_ended
+        # Phase 4: 清理超时 entry → track_ended。带 embedding 的存进离场画廊，
+        # 供 Phase 3a 在 TTL 窗口内复活（编号不跳）；无 embedding 的无法认回，直接丢弃。
         lost = [tid for tid, e in self._entries.items() if now - e["last_seen"] > self._lost_timeout]
         for tid in lost:
-            events.append(VisualTrackEvent("track_ended", self._entries[tid]["track_id"], now))
+            entry = self._entries[tid]
+            events.append(VisualTrackEvent("track_ended", entry["track_id"], now))
+            if entry.get("embedding") is not None:
+                self._gallery.append({
+                    "tid": tid,
+                    "track_id": entry["track_id"],
+                    "display_name": entry["display_name"],
+                    "is_known": entry["is_known"],
+                    "embedding": entry["embedding"],
+                    "departed_at": now,
+                })
             del self._entries[tid]
 
         # Phase 5: 存活但本帧未见且仍 visible → temporarily_lost（仅转换时发一次）
@@ -186,6 +245,69 @@ class FaceTracker:
                 track_ids.append(None)
 
         return summary, display_names, track_ids, events
+
+    def _assign_detection(
+        self,
+        tid: int,
+        i: int,
+        detections: list,
+        now: float,
+        events: list[VisualTrackEvent],
+        matched_dets: set[int],
+        det_to_tid: dict[int, int],
+    ) -> None:
+        """把 det i 关联到 entry tid：更新中心/embedding、标记本帧可见；陌生人被识别
+        出强身份名时改显示名并发 track_identity_matched（track_id 不变）。"""
+        entry = self._entries[tid]
+        cx, cy, name, emb = detections[i]
+        matched_dets.add(i)
+        det_to_tid[i] = tid
+        entry["center_x"] = cx
+        entry["center_y"] = cy
+        if emb is not None:
+            entry["embedding"] = emb
+        self._mark_seen(entry, now, events)
+        if not entry["is_known"] and name is not None:
+            entry["display_name"] = name
+            entry["is_known"] = True
+            events.append(VisualTrackEvent(
+                "track_identity_matched", entry["track_id"], now, strong_identity_name=name,
+            ))
+
+    def _revive_from_gallery(
+        self,
+        g: dict,
+        i: int,
+        detections: list,
+        now: float,
+        events: list[VisualTrackEvent],
+        matched_dets: set[int],
+        det_to_tid: dict[int, int],
+    ) -> None:
+        """把 det i 关联到离场画廊快照 g：原位(tid 不变)重建 entry，复用原 track_id 与
+        display_name（visitor 编号不跳）。若回来时已被识别出强身份名则升级显示名。
+        发 track_started（同一 track_id 的再次出现）。tid 单调不复用，重建无冲突。"""
+        cx, cy, name, emb = detections[i]
+        tid = g["tid"]
+        is_known = g["is_known"] or (name is not None)
+        display_name = name if name is not None else g["display_name"]
+        self._entries[tid] = {
+            "track_id": g["track_id"],
+            "display_name": display_name,
+            "is_known": is_known,
+            "center_x": cx,
+            "center_y": cy,
+            "embedding": emb if emb is not None else g["embedding"],
+            "first_seen": now,
+            "last_seen": now,
+            "state": "visible",
+        }
+        matched_dets.add(i)
+        det_to_tid[i] = tid
+        events.append(VisualTrackEvent(
+            "track_started", g["track_id"], now,
+            strong_identity_name=display_name if is_known else None,
+        ))
 
     @staticmethod
     def _mark_seen(entry: dict, now: float, events: list[VisualTrackEvent]) -> None:
@@ -237,6 +359,8 @@ class Perceiver(BasePerceiver):
         disappear_threshold: float = 3.0,
         w_space: float = 0.7,
         swap_guard_margin: float = 0.03,
+        appeal_match_max: float = 0.5,
+        gallery_ttl: float = 60.0,
         logger = None,
     ):
         self.logger = logger or logging.getLogger("Perceiver")
@@ -256,6 +380,8 @@ class Perceiver(BasePerceiver):
             lost_timeout=face_lost_timeout,
             w_space=w_space,
             swap_guard_margin=swap_guard_margin,
+            appeal_match_max=appeal_match_max,
+            gallery_ttl=gallery_ttl,
         )
 
         # -- event queue (thread-safe) --
