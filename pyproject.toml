@@ -37,7 +37,7 @@ vision_dev = [
 # 注:hobot_dnn 不在 PyPI,随 RDK 系统镜像预装,uv 无法从索引解析——板上用系统自带的即可,
 # 此处登记仅作版本/依赖意图记录。设 MOSS_VISION_MODEL_FORMAT=bin 启用 BPU。
 vision_bpu = [
-    "hobot_dnn",
+#    "hobot_dnn",
     "onnxruntime>=1.23.0",
 ]
 

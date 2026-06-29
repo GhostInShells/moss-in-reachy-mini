@@ -8,7 +8,7 @@ status: in-progress
 status_note: '视觉三链路代码就绪,待端到端实测: ①Mac insightface+mediapipe 老链路(防回归) ②Mac yolo 系列 onnx
   新链路 ③转 bin 后 RDK X5 BPU 新链路'
 title: Deploy Dev Board
-updated: '2026-06-28'
+updated: '2026-06-29'
 ---
 
 # Deploy Dev Board
@@ -97,6 +97,56 @@ Reachy Mini Lite 版本默认需要通过官方 control app 启动机器人控�
 1. **Mac 老链路(insightface + mediapipe)** — `MOSS_FACE_BACKEND=insightface` + `MOSS_GESTURE_BACKEND=mediapipe`(均为默认)。验证改动未回归现状:人脸识别 + 静态手型识别正常。
 2. **Mac 新链路(YOLO 系列,onnx)** — `MOSS_FACE_BACKEND=yolo_mobileface` + `MOSS_GESTURE_BACKEND=yolo` + `MOSS_VISION_MODEL_FORMAT=onnx`(默认)。验证 YOLOv5-face + MobileFaceNet(w600k_mbf)+ HaGRID YOLOv10n 纯 onnxruntime 跑通端到端(识别已注册人 / 比手型发 signal)。
 3. **RDK X5 新链路(bin,BPU)** — 三个模型转 `.bin` 上传 TOS `/bin/` 后,板上设 `MOSS_VISION_MODEL_FORMAT=bin`(face/gesture backend 一行不改,仅 runner 切引擎)。需核对 `BpuRunner` 输入 layout/dtype 对齐 `hb_mapper` 编译配置;检测/手势走 BPU、人脸识别留 CPU onnxruntime。
+
+## 未来方向:视觉推理多进程化(跨 Python 版本) — 选型未定
+
+> 状态:问题已识别,方案选型与代价尚未梳理清楚。记录于 2026-06-29。
+
+### 背景 / 为什么需要
+
+待验证三链路里的「RDK X5 BPU(bin)」隐含一个当前架构跨不过去的坎:
+`MOSS_VISION_MODEL_FORMAT=bin` 假设 BPU 推理跑在 **Host 主进程内**,而 BPU 库
+`hobot_dnn` 是 **cp310-only 的 `.so`、ABI 锁死、不在 PyPI**,装不进本项目
+Python 3.12 的主进程。也就是说:env 变量「单进程内切 backend」最远只能到 Mac
+onnx 链路,**到不了板上 BPU**。
+
+要上板,BPU 推理必须从 Host 进程剥离,放进一个自带 Python 3.10 venv 的独立进程,
+与 3.12 主进程通过 MOSS Matrix topic 通信。
+
+### 大致设想(未锁定)
+
+- Host 拥有相机、发 `FrameTopic`;**按平台分的视觉 app**(开发机:insightface/
+  onnx/mediapipe,3.12;板上:BPU,3.10)订帧、跑推理、把检测结果发回 topic;
+  Host 侧一个 `TopicPerceiver` 实现现有 `BasePerceiver` 接口,下游
+  `HeadTracker`/`WakenState`/`look` 不动。
+- 平台用 **mode 的 `bringup_apps`** 选 app,取代 `MOSS_FACE_BACKEND` /
+  `MOSS_GESTURE_BACKEND` / `MOSS_VISION_MODEL_FORMAT` 这套 host 侧环境变量。
+- per-app `requires-python` 可独立(已验证 `uv run` 按 app 本地 pyproject 建 venv;
+  `ghoshell_moss` wheel 是 `py3-none-any`,可装 3.10)。
+
+### 尚未确定的选型
+
+- **app 粒度**:face / gesture 拆两个 app(两条 topic)还是合一个(一条 topic 两列表)。倾向拆两个,未锁。
+- **识别 + 人脸库放哪**:① 放 app(线上只传名字,但录入子系统要迁进 app,改动大)
+  ② 放 host(embedding 要每帧过线)③ host + 稀疏 embedding(靠 FaceTracker 名字粘滞,
+  线轻且录入基本不动)。倾向「放 app」,但录入迁移代价未评估。
+- **look 画框**(注:当前代码其实还没实现画框,`to_base64_image` 只 resize):
+  host 用帧环形缓冲按 `frame_id` 对齐画框 vs look 按需找 app 要标注帧。倾向 host 画框,未锁。
+
+### 尚未梳理清楚的代价
+
+- 录入子系统(`FaceEnrollmentService` / `State` / `FaceRecognizer` / 人脸库)迁进 app 的实际改动量。
+- topic 载荷带宽:每帧传 embedding(~2KB/脸)、或回传整图(往返双倍带宽、板上每帧多一次编解码)
+  是否可接受;冷热路径(图稀疏 / 位置高频)如何切分。
+- `frame_id` 对齐 + host 帧缓冲带来的复杂度。
+- 板上 3.10 app 内 `hobot_dnn`(系统预装、uv 解析不了)与 `ghoshell_moss` 共存的安装/venv 方案
+  (`--system-site-packages`?)。
+- 识别延迟(人出现到被命名)与现有同步链路的差异。
+
+### 与现状的关系
+
+不影响当前 Mac 单进程 env 切换链路(链路 ①② 仍有效)。多进程化是**为了链路 ③(板上 BPU)
+而必须做的结构改造**,会用 mode 选 app 取代 host 侧视觉环境变量。
 
 ## Key Decisions
 
