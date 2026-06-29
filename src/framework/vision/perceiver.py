@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+from framework.vision.base import BasePerceiver
 from framework.vision.face_backend import FaceBackend
 from framework.vision.frame_source import FrameSource
 from framework.vision.gesture_backend import GestureBackend
@@ -180,7 +181,7 @@ class FaceTracker:
         return 1.0 - float(np.dot(a, b) / (na * nb))
 
 
-class Perceiver:
+class Perceiver(BasePerceiver):
     """视觉感知核心。通过可插拔 backend 做人脸检测/识别/手势/存在感，产出 Perception 快照。"""
 
     def __init__(
@@ -390,11 +391,12 @@ class Perceiver:
                         self.logger.info("Perceiver event: %s name=%s is_known=%s", evt.type, evt.name, evt.is_known)
                         self.push_event(evt)
 
-                # -- wave detection (every frame for FFT sample density) --
+                # -- gesture detection (static hand-shape, every frame) --
                 try:
-                    if self._gesture_backend.detect(frame):
-                        self.logger.info("Perceiver event: user_waving")
-                        self.push_event(PresenceEvent("user_waving", "", time.monotonic()))
+                    gesture = self._gesture_backend.detect(frame)
+                    if gesture:
+                        self.logger.info("Perceiver event: gesture_%s", gesture)
+                        self.push_event(PresenceEvent(f"gesture_{gesture}", "", time.monotonic()))
                 except Exception:
                     self.logger.warning("gesture_backend.detect() crashed!")
                     self.logger.exception("GestureBackend crash in loop")

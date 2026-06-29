@@ -283,6 +283,32 @@ class HeadTracker:
         self._mini.set_target(head=target_pose)
 
 
+class NullHeadTracker:
+    """视觉关闭时的空头部追踪器:不读感知、不驱动电机,所有控制接口 no-op。
+
+    duck-types ``HeadTracker`` 中被 state/component 调用的接口。"""
+
+    def suppress_track_lost(self) -> None:
+        return None
+
+    def resume_track_lost(self) -> None:
+        return None
+
+    def set_target_track_name(self, track_name: str) -> None:
+        return None
+
+    @property
+    def track_name(self) -> str:
+        return ""
+
+    async def start(self) -> None:
+        return None
+
+    async def run(self) -> None:
+        # head_tracking 模式在无视觉时不会被进入;万一进入则永久挂起,避免空转。
+        await asyncio.Future()
+
+
 class SmoothFilter:
     """一阶指数移动平均滤波器。无速度预测，不 overshoot，适合抑制检测抖动。"""
 

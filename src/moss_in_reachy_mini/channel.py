@@ -8,6 +8,7 @@ container reference at import time.
 
 import io
 import json
+import os
 from pathlib import Path
 
 from ghoshell_common.contracts import LoggerItf
@@ -64,6 +65,14 @@ def _vision_thresholds(mode_name: str) -> tuple[float, float]:
     return _VISION_THRESHOLDS_BY_MODE.get(mode_name, _VISION_THRESHOLDS_BY_MODE["default"])
 
 
+def _vision_models_enabled() -> bool:
+    """视觉模型开关。控制是否加载人脸识别(insightface)与手势识别(mediapipe)两个模型。
+    原始摄像头图像(FrameSource)不受此开关影响,始终可获取。
+    默认开启(开发机/笔记本不受影响);板子上设 MOSS_VISION_MODELS_ENABLED=0 关闭,
+    以避免加载 insightface/onnxruntime/mediapipe 等缺少 ARM wheel 的重依赖。"""
+    return os.environ.get("MOSS_VISION_MODELS_ENABLED", "1").strip().lower() not in ("0", "false", "no", "")
+
+
 def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     """Initialise all ReachyMini components and wire them into *channel*."""
     ws = container.force_fetch(Workspace)
@@ -75,38 +84,60 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     face_perceiver = None
     head_tracker = None
     face_recognizer = None
-    try:
-        from framework.vision.perceiver import Perceiver
-        from framework.vision.recognizer import FaceRecognizer
-        from framework.vision.frame_source import FrameSource
-        from framework.vision.face_backend import FaceBackend
-        from framework.vision.gesture_backend import GestureBackend
+    if _vision_models_enabled():
+        try:
+            from framework.vision.backends.face import create_face_backend
+            from framework.vision.backends.gesture import create_gesture_backend
+            from framework.vision.frame_source import FrameSource
+            from framework.vision.perceiver import Perceiver
+            from framework.vision.recognizer import FaceRecognizer
 
-        face_recognizer = FaceRecognizer(
-            known_faces_storage=ws.configs().sub_storage("face_recognizer"),
-        )
-        frame_source = container.force_fetch(FrameSource)
-        face_backend = container.force_fetch(FaceBackend)
-        gesture_backend = container.force_fetch(GestureBackend)
-        # Trigger synchronous model loading now. This mirrors the old
-        # FaceAnalysis.prepare() call that used to live in Perceiver.__init__
-        # and provides the ~10s window for ReachyMini WiFi to stabilise
-        # before WakenState calls enable_motors() / wake_up().
-        face_backend.prepare_async()
-        face_lost_timeout, disappear_threshold = _vision_thresholds(mode_name)
-        face_perceiver = Perceiver(
-            source=frame_source,
-            recognizer=face_recognizer,
-            face_backend=face_backend,
-            gesture_backend=gesture_backend,
-            face_lost_timeout=face_lost_timeout,
-            disappear_threshold=disappear_threshold,
-            logger=log,
-        )
-        face_perceiver.start()
-        head_tracker = HeadTracker(mini, face_perceiver, logger=log)
-    except Exception as e:
-        log.warning("ReachyMini vision pipeline unavailable: %s", e)
+            frame_source = container.force_fetch(FrameSource)
+
+            # -- face backend selection (env: MOSS_FACE_BACKEND) --
+            # 判断逻辑收敛在工厂里;这里只拿结果,backend 与对应 known_faces 文件配套返回。
+            face_backend, known_faces_filename = create_face_backend(
+                model_dir=ws.assets().sub_storage("vision_models").abspath(),
+                logger=log,
+            )
+            face_recognizer = FaceRecognizer(
+                known_faces_storage=ws.configs().sub_storage("face_recognizer"),
+                known_faces_filename=known_faces_filename,
+            )
+            gesture_backend = create_gesture_backend(
+                model_dir=ws.assets().sub_storage("vision_models").abspath(),
+                logger=log,
+            )
+            # Trigger synchronous model loading now. This mirrors the old
+            # FaceAnalysis.prepare() call that used to live in Perceiver.__init__
+            # and provides the ~10s window for ReachyMini WiFi to stabilise
+            # before WakenState calls enable_motors() / wake_up().
+            face_backend.prepare_async()
+            face_lost_timeout, disappear_threshold = _vision_thresholds(mode_name)
+            face_perceiver = Perceiver(
+                source=frame_source,
+                recognizer=face_recognizer,
+                face_backend=face_backend,
+                gesture_backend=gesture_backend,
+                face_lost_timeout=face_lost_timeout,
+                disappear_threshold=disappear_threshold,
+                logger=log,
+            )
+            face_perceiver.start()
+            head_tracker = HeadTracker(mini, face_perceiver, logger=log)
+        except Exception as e:
+            log.warning("ReachyMini vision pipeline unavailable: %s", e)
+    else:
+        log.info("ReachyMini vision models disabled (MOSS_VISION_MODELS_ENABLED=0)")
+
+    # 视觉关闭(或 pipeline 构造失败)时注入空对象,让 state/component 无需 None 判断即可降级。
+    # face_recognizer 仍保持 None,使下方人脸录入(需真实模型)继续禁用。
+    if face_perceiver is None:
+        from framework.vision.null import NullPerceiver
+        from moss_in_reachy_mini.components.head_tracker import NullHeadTracker
+
+        face_perceiver = NullPerceiver()
+        head_tracker = NullHeadTracker()
 
     # -- emotions --
     emotions = _load_emotions(ws)

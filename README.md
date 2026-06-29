@@ -98,10 +98,3 @@ CC records decisions, rejected alternatives, and migration notes, then commits c
 
 CC will NOT push code. Push manually when ready.
 
-## Start Voice App
-
-Test the voice input channel:
-
-```bash
-moss apps test input/voice
-```
