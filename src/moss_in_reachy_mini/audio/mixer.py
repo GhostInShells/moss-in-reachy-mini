@@ -366,6 +366,10 @@ class AudioMixer:
         next_ts = time.monotonic()
         while not self._stop.is_set():
             try:
+                # backend 未就绪 / 退出时已被拆除：静默等待，别每 50ms 刷 warning。
+                if self._audio_backend() is None:
+                    time.sleep(0.1)
+                    continue
                 self._ensure_output_open()
                 sr = int(self._sr or 16000)
                 ch = int(self._ch or 2)

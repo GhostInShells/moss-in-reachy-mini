@@ -1,4 +1,6 @@
+import atexit
 import logging
+import os
 import threading
 import time
 import urllib.request
@@ -17,6 +19,25 @@ _MODEL_URL = (
     "gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task"
 )
 _DEFAULT_CACHE_DIR = Path.home() / ".cache" / "moss_in_reachy_mini"
+
+_fast_exit_registered = False
+
+
+def _register_fast_exit() -> None:
+    """退出时跳过 MediaPipe 的 clearcut 遥测，避免进程卡死。
+
+    MediaPipe 内置 Google clearcut 遥测，会在 C++ 静态析构（晚于 Python atexit）里
+    同步等待 play.googleapis.com 上报超时（每次 60~80s 重试），把进程退出拖到几十秒。
+    MediaPipe 没有关闭遥测的开关，故注册一个 atexit 钩子在 Python 收尾阶段直接
+    os._exit(0)：_exit 不触发 C++ 静态析构，clearcut flush 被整个跳过，秒退。
+    只在 MediaPipe 被实际加载时挂钩，视觉关闭时不影响正常退出。
+    """
+    global _fast_exit_registered
+    if _fast_exit_registered:
+        return
+    _fast_exit_registered = True
+    atexit.register(os._exit, 0)
+
 
 # MediaPipe 的 category_name → 我们对外的小写手型名。"None"/"" 视为无手型。
 _GESTURE_NAMES = {
@@ -69,6 +90,7 @@ class MediaPipeGestureBackend(GestureBackend):
         logger: logging.Logger | None = None,
     ):
         self._logger = logger or logging.getLogger("MediaPipeGestureBackend")
+        _register_fast_exit()
         self._min_score = min_score
         self._confirm_frames = confirm_frames
         self._cooldown_s = cooldown_s
@@ -166,6 +188,13 @@ class MediaPipeGestureBackend(GestureBackend):
         return best_name
 
     def close(self) -> None:
-        if self._recognizer is not None:
-            self._recognizer.close()
-            self._recognizer = None
+        recognizer = self._recognizer
+        self._recognizer = None
+        if recognizer is None:
+            return
+        # recognizer.close() 会同步等待 MediaPipe 内部 clearcut 遥测上报的网络
+        # 超时（play.googleapis.com，约 80s），拖死整个退出流程。丢到 daemon 线程
+        # 只短等，超时即放手；进程退出时该线程随之消亡，不阻塞 graceful close。
+        t = threading.Thread(target=recognizer.close, daemon=True)
+        t.start()
+        t.join(timeout=1.5)
