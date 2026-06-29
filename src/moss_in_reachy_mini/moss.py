@@ -1,4 +1,5 @@
 import logging
+import re
 
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import Provider, IoCContainer
@@ -18,6 +19,15 @@ from moss_in_reachy_mini.state.boring import BoringState
 from moss_in_reachy_mini.state.face_enrollment import FaceEnrollmentState
 from moss_in_reachy_mini.state.waken import WakenState
 from moss_in_reachy_mini.video.recorder_channel import VideoRecorder
+
+
+# 陌生人占位标签（FaceTracker 给未识别人脸的 display_label）。模型有时会把画面上下文里
+# 看到的这类标签误当成姓名传进 start_face_enrollment——录入必须用用户真实姓名，拦掉占位名。
+_PLACEHOLDER_NAME_RE = re.compile(r"^(visitor|track)(_\d+)?$|^unknown$", re.IGNORECASE)
+
+
+def _is_placeholder_name(name: str) -> bool:
+    return not name or not name.strip() or bool(_PLACEHOLDER_NAME_RE.match(name.strip()))
 
 
 class MossInReachyMini:
@@ -94,10 +104,17 @@ class MossInReachyMini:
             async def start_face_enrollment(name: str) -> str:
                 """开始人脸录入。调用后自动切换到人脸录入状态，由AI自主决定采集策略（角度数、角度名、何时训练验证）。
                 仅在用户明确说出「录入人脸」「注册人脸」「认识我」时调用一次。
-                :param name: 用户姓名
+                :param name: 用户真实姓名，必须先开口问用户「怎么称呼你」再填。
+                    严禁使用画面里的 visitor_0 / visitor_N / unknown 这类陌生人占位标签当姓名——
+                    那不是用户的名字。还不知道名字就先问，别调用本命令。
                 """
                 if self._face_enrollment.current_name:
                     return f"正在为 {self._face_enrollment.current_name} 录入人脸，请等待完成"
+                if _is_placeholder_name(name):
+                    return CommandUtil.observe(
+                        f"'{name}' 是画面里的陌生人占位标签，不是用户的真实姓名。"
+                        f"请先开口问用户「怎么称呼你」，拿到真实姓名后再调用 start_face_enrollment。"
+                    )
                 self._face_enrollment.set_name(name)
                 runtime = ChannelCtx.runtime()
                 if isinstance(runtime, StatefulChannelRuntime):
