@@ -5,9 +5,11 @@ depends:
 description: 为每个可见人物提供与姓名无关的稳定 track_id、生命周期和位置快照，作为空间听觉、现场认识和主动交互共享的视觉事实层。支持多人同框。
 milestone: null
 priority: P0
-status: in-progress
-status_note: Phase 1 完成（track_id 暴露 + embedding tiebreaker + HeadTracker isalpha 门移除
-  + per-mode 阈值），并合入图上 bbox/display_label 标注；Phase 2/3 待做
+status: completed
+status_note: Phase 1+2+3 完成并实测通过。Phase 2 生命周期事件 + PresenceDetector 迁移
+  track_id + 删除 replace_id + snapshot/query 接口；Phase 3 HeadTracker 全面按 track_id
+  （删除 name 路径）、start_tracking_face 放开陌生人、Vision/Head context 按 metadata 出标签。
+  Spatial Listening / Encounter Identity 尚未存在，待其落地时直接基于 track_id 构建（不回迁）。
 title: Visual Track Foundation
 updated: '2026-06-29'
 ---
@@ -202,18 +204,22 @@ FaceBackend detections (含 embedding)
 
 详见 `design/phase-1-implementation.md`。
 
-### Phase 2：生命周期事件
+### Phase 2：生命周期事件 ✅ 已落地
 
-- track started / temporarily_lost / reappeared / ended 事件
-- `PresenceDetector` 改为消费 `track_id`，删除 `replace_id` 迁移路径
-- 强身份匹配只更新 track metadata，不替换 track ID
-- 提供内部 snapshot/query 接口
+- ✅ track started / temporarily_lost / reappeared / ended 事件（`VisualTrackEvent`，含 `track_identity_matched`）
+- ✅ `PresenceDetector` 改为消费 `track_id`，删除 `replace_id` 迁移路径
+- ✅ 强身份匹配只更新 track metadata，不替换 track ID
+- ✅ 提供内部 snapshot/query 接口（`Perceiver.get_tracks()` / `drain_track_events()` / `FaceTracker.lifecycle_snapshot()`）
+- 测试：`tests/vision/test_face_tracker_multi.py`、`test_presence_detector.py`、`test_perceiver.py`
 
-### Phase 3：追踪消费者迁移
+### Phase 3：追踪消费者迁移 ✅ 已落地
 
-- `HeadTracker` 全面按 `track_id`（旧 name 路径废弃）
-- Spatial Listening / Encounter Identity 使用 `track_id`
-- Vision context 按 metadata 生成显示标签
+- ✅ `HeadTracker` 全面按 `track_id`：删除 `_track_name` / `set_target_track_name` / `track_name` 属性与 `run()` 的 name 回退分支
+- ✅ `head.py:start_tracking_face` 把 LLM 给的 display_label 解析为当前帧 `track_id` 再 `set_target_track_id`，**放开陌生人**（visitor_N 也可追踪），去掉「必须在人脸库」硬限制（保留 `unknown` 拒绝）
+- ✅ Vision / Head context 按 metadata（`display_label` / `is_strong_identity`）生成显示标签
+- ✅ `NullHeadTracker` 同步 `set_target_track_id` / `track_id`；`waken.on_close` 改 `set_target_track_id("")`
+
+> **落地差异**：设计里的「Spatial Listening / Encounter Identity 使用 track_id」无法在本 feature 内完成——这两个能力在当前代码中尚不存在（属 spatial-listening / conversational-person-acquaintance）。它们将在各自 feature 落地时直接基于 `track_id` 构建，无需回迁。
 
 ## Acceptance Scenarios
 

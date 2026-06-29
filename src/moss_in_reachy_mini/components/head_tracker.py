@@ -9,7 +9,7 @@ from reachy_mini.utils import create_head_pose
 from reachy_mini.utils.interpolation import linear_pose_interpolation
 from scipy.spatial.transform import Rotation as R
 
-from framework.vision.models import Perception, get_position_by_track_id, get_position_by_track_name
+from framework.vision.models import Perception, get_position_by_track_id
 from framework.vision.perceiver import Perceiver
 
 
@@ -21,8 +21,7 @@ class HeadTracker:
         self._perceiver = perceiver
         self.logger = logger or logging.getLogger("HeadTracker")
 
-        self._track_name = ""
-        self._track_id = ""  # 稳定视觉 track_id（visual-track-foundation），优先于 _track_name
+        self._track_id = ""  # 稳定视觉 track_id（visual-track-foundation）
         self._last_face_seen_at: float = 0.0
         self._interpolation_start_pose: np.ndarray | None = None
         self._face_lost_delay = 2.0        # 人脸丢失等待时间
@@ -50,34 +49,13 @@ class HeadTracker:
         """Resume track_lost alerts and reset timer."""
         self._track_lost_suppressed.clear()
 
-    def set_target_track_name(self, track_name: str):
-        """按显示名设置追踪目标（兼容旧调用方）。
-
-        visual-track-foundation 之后新代码应使用 ``set_target_track_id``。
-        不再用 isalpha() 拒绝 visitor_N / track_N——陌生人 track 也可追踪。
-        仅跳过空值与 "unknown" 哨兵。
-        """
-        if not track_name or track_name == "unknown":
-            self._track_name = ""
-            self._track_id = ""
-            return
-        self._track_name = track_name
-        self._track_id = ""  # 按名追踪时清空 track_id 通道
-        self._last_face_seen_at = time.monotonic()
-
     def set_target_track_id(self, track_id: str):
-        """按稳定 track_id 设置追踪目标（推荐）。track_id 可为陌生 track。"""
+        """按稳定 track_id 设置追踪目标。track_id 可为陌生 track。空串清除目标。"""
         if not track_id:
             self._track_id = ""
-            self._track_name = ""
             return
         self._track_id = track_id
-        self._track_name = ""  # 优先 track_id 通道
         self._last_face_seen_at = time.monotonic()
-
-    @property
-    def track_name(self) -> str:
-        return self._track_name
 
     @property
     def track_id(self) -> str:
@@ -98,9 +76,9 @@ class HeadTracker:
                     self.logger.info("loop #%d: perception is None or no image", loop_count)
                 continue
 
-            if not self._track_name and not self._track_id:
+            if not self._track_id:
                 if loop_count % 50 == 0:
-                    self.logger.info("loop #%d: no track_name/track_id", loop_count)
+                    self.logger.info("loop #%d: no track_id", loop_count)
                 continue
 
             # 版本门控：只在感知帧变化时更新目标（~8fps），避免重复计算
@@ -108,19 +86,15 @@ class HeadTracker:
             if new_perception:
                 self._last_perception_version = perception.version
 
-                # 优先按稳定 track_id 查找；回退到按显示名（兼容未迁移调用方）
-                if self._track_id:
-                    position = get_position_by_track_id(perception.positions, self._track_id)
-                else:
-                    position = get_position_by_track_name(perception.positions, self._track_name)
+                position = get_position_by_track_id(perception.positions, self._track_id)
 
                 if loop_count == 1 or loop_count % 25 == 0:
                     self.logger.info(
-                        "loop #%d: track_id=%s, track_name=%s, perception_version=%d, "
+                        "loop #%d: track_id=%s, perception_version=%d, "
                         "n_positions=%d, position_found=%s, recognized=%s",
-                        loop_count, self._track_id, self._track_name, perception.version,
+                        loop_count, self._track_id, perception.version,
                         len(perception.positions), position is not None,
-                        [p.name for p in perception.positions if p.is_recognized])
+                        [p.display_label for p in perception.positions if p.is_strong_identity])
 
                 if position:
                     # ---- 人脸在画面中：更新追踪目标 ----
@@ -175,7 +149,6 @@ class HeadTracker:
                 if self._track_lost_suppressed.is_set():
                     continue
                 self.logger.info("Track lost for > %ds, clearing target", self._clear_target_threshold)
-                self._track_name = ""
                 self._track_id = ""
                 self._interpolation_start_pose = None
                 self._tracking_lost = True
@@ -294,11 +267,11 @@ class NullHeadTracker:
     def resume_track_lost(self) -> None:
         return None
 
-    def set_target_track_name(self, track_name: str) -> None:
+    def set_target_track_id(self, track_id: str) -> None:
         return None
 
     @property
-    def track_name(self) -> str:
+    def track_id(self) -> str:
         return ""
 
     async def start(self) -> None:

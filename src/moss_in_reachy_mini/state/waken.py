@@ -132,7 +132,7 @@ class WakenState(BaseReachyState):
         await self._head_tracker.start()
 
     async def on_close(self):
-        self._head_tracker.set_target_track_name("")
+        self._head_tracker.set_target_track_id("")
 
     async def on_idle(self):
         self.logger.info("WakenState.on_idle Enter")

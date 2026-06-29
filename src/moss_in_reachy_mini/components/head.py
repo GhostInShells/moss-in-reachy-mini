@@ -8,6 +8,7 @@ from ghoshell_moss import PyChannel, Message, Text
 from reachy_mini import ReachyMini
 from reachy_mini.utils import create_head_pose
 
+from framework.vision.models import get_position_by_track_id, get_position_by_track_name
 from framework.vision.perceiver import Perceiver
 from moss_in_reachy_mini.moves.head_move import HeadMove, BreathingMove
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
@@ -100,25 +101,30 @@ class Head:
 
     async def start_tracking_face(self, name: str):
         """
-        启动人脸追踪，会在空闲时间一直看着指定name的用户。
+        启动人脸追踪，会在空闲时间一直看着指定的人。
 
         Args:
-            name: 根据你的视觉输入信息，选择你能看到的已注册name填写入参，只能跟随已注册的人脸
+            name: 画面里那个人的标签——已注册用户填名字（如 Alice），未注册的陌生人
+                填他在画面标注上的标签（如 visitor_0）。必须是你当前看得到的人。
         """
         if name == "unknown":
             raise ValueError("unknown表示当前用户未识别，不能作为追踪目标")
-        known_faces = self._perceiver.recognizer.get_names()
-        if name not in known_faces:
-            raise ValueError(f"'{name}'不在已知人脸库中，请先进行人脸录入后再开启跟随。")
+        perception = self._perceiver.get_latest()
+        pos = (
+            get_position_by_track_name(perception.positions, name)
+            if perception is not None else None
+        )
+        if pos is None or not pos.track_id:
+            raise ValueError(f"当前画面里没有看到 '{name}'，无法跟随。")
         self.switch_idle_mode(IdleMode.head_tracking.value)
-        self._head_tracker.set_target_track_name(name)
+        self._head_tracker.set_target_track_id(pos.track_id)
 
     async def stop_tracking_face(self):
         """
         停止人脸追踪
         """
         self.switch_idle_mode(self._last_idle_mode)
-        self._head_tracker.set_target_track_name("")
+        self._head_tracker.set_target_track_id("")
 
     async def _breathing(self):
         while True:
@@ -137,8 +143,8 @@ class Head:
         perception = self._perceiver.get_latest()
         if perception is not None:
             recognized_names = [
-                pos.name for pos in perception.positions
-                if pos.is_recognized and pos.name
+                pos.display_label for pos in perception.positions
+                if pos.is_strong_identity and pos.display_label
             ]
             if recognized_names:
                 msg.with_content(
@@ -149,10 +155,20 @@ class Head:
             msg.with_content(
                 Text(text="You are keep tracking user face"),
             )
-            if self._head_tracker.track_name:
-                msg.with_content(
-                    Text(text=f"Current tracking {self._head_tracker.track_name}")
+            track_id = self._head_tracker.track_id
+            if track_id:
+                pos = (
+                    get_position_by_track_id(perception.positions, track_id)
+                    if perception is not None else None
                 )
+                if pos is not None:
+                    msg.with_content(
+                        Text(text=f"Current tracking {pos.display_label or track_id}")
+                    )
+                else:
+                    msg.with_content(
+                        Text(text=f"Current tracking {track_id}（暂时丢失，正在等待重新出现）")
+                    )
 
         if msg.is_empty():
             return []
