@@ -8,14 +8,45 @@ from numpy.typing import NDArray
 
 @dataclass
 class Position:
-    """人脸位置信息"""
+    """人脸位置信息。
+
+    身份字段分离（visual-track-foundation）：
+    - ``track_id``: 与姓名无关的稳定视觉实体（"track_<n>"），下游一律用它建关联。
+    - ``display_label``: 给人看的显示名（"visitor_3" | "Alice"）。
+    - ``strong_identity_name``: 强身份匹配结果（"Alice" | None）。
+    兼容期 ``name`` / ``is_recognized`` 作为上述字段的别名保留，逐步迁移。
+    """
     bbox: np.ndarray
     center: NDArray[np.float32]
     roll: float = 0.0
     confidence: float = 1.0
-    name: Optional[str] = None
     embedding: Optional[NDArray[np.float32]] = None
+    track_id: Optional[str] = None
+    display_label: Optional[str] = None
+    strong_identity_name: Optional[str] = None
+    is_strong_identity: bool = False
+    # 旧字段（兼容期）：构造时由 display_label / is_strong_identity 派生
+    name: Optional[str] = None
     is_recognized: bool = False
+
+    def __post_init__(self):
+        # display_label 与 name 互为别名（display_label 为显示真值）
+        if self.display_label is None and self.name is not None:
+            self.display_label = self.name
+        if self.name is None:
+            self.name = self.display_label
+        # 强身份三字段 reconcile：strong_identity_name / is_strong_identity / is_recognized
+        if self.strong_identity_name is not None:
+            self.is_strong_identity = True
+            self.is_recognized = True
+        elif self.is_strong_identity:
+            self.is_recognized = True
+            if self.name is not None:
+                self.strong_identity_name = self.name
+        elif self.is_recognized and self.name is not None:
+            # 旧调用方只传 is_recognized=True + name
+            self.is_strong_identity = True
+            self.strong_identity_name = self.name
 
 
 @dataclass
@@ -63,6 +94,16 @@ def get_position_by_track_name(positions: List[Position], track_name: str) -> Po
         return None
     for p in positions:
         if p.name == track_name:
+            return p
+    return None
+
+
+def get_position_by_track_id(positions: List[Position], track_id: str) -> Position | None:
+    """按稳定 track_id 查找 Position。新代码应优先使用本函数。"""
+    if not track_id:
+        return None
+    for p in positions:
+        if p.track_id == track_id:
             return p
     return None
 

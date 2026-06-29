@@ -30,8 +30,14 @@ class FakeFaceDetector:
         self._latest: Perception | None = None
         self._extract_call_count = 0
         self._extract_should_fail = False
+        # 模拟真实 Perceiver：每帧 version 单调递增。
+        # capture_frame 用 version > min_version 拒绝重复帧，故多帧采集需要递增。
+        self._next_version = 0
 
     def set_perception(self, perception: Perception | None):
+        if perception is not None:
+            perception.version = self._next_version
+            self._next_version += 1
         self._latest = perception
 
     def get_latest(self) -> Perception | None:

@@ -3,6 +3,7 @@ import numpy as np
 
 from framework.vision.face_backend import FaceDetectionResult
 from framework.vision.frame_source import FrameSource
+from framework.vision.models import Position, get_position_by_track_id
 from framework.vision.perceiver import Perceiver
 from framework.vision.presence_detector import PresenceEvent
 from framework.vision.recognizer import FaceRecognizer
@@ -94,6 +95,12 @@ def test_loop_produces_perception_with_correct_positions():
     np.testing.assert_array_equal(pos.center, np.array([0.1, 0.2], dtype=np.float32))
     np.testing.assert_array_equal(pos.bbox, np.array([100.0, 100.0, 200.0, 200.0], dtype=np.float32))
     assert pos.confidence == 0.9
+    # visual-track-foundation: 每个人脸带稳定 track_id 与分离的显示/强身份字段
+    assert pos.track_id is not None
+    assert pos.track_id.startswith("track_")
+    assert pos.display_label is not None
+    # name/is_recognized 兼容属性仍可用
+    assert pos.name == pos.display_label
 
 
 def test_loop_generates_waving_event_when_gesture_detects():
@@ -105,5 +112,25 @@ def test_loop_generates_waving_event_when_gesture_detects():
     p.stop()
     waving_events = [e for e in events if e.type == "user_waving"]
     assert len(waving_events) >= 1
+
+
+def test_get_position_by_track_id_hit_and_miss():
+    positions = [
+        Position(bbox=np.array([0, 0, 10, 10], dtype=np.float32),
+                 center=np.array([0.0, 0.0], dtype=np.float32),
+                 track_id="track_0", display_label="visitor_0"),
+        Position(bbox=np.array([20, 20, 30, 30], dtype=np.float32),
+                 center=np.array([0.5, 0.5], dtype=np.float32),
+                 track_id="track_1", display_label="Alice",
+                 strong_identity_name="Alice", is_strong_identity=True),
+    ]
+    assert get_position_by_track_id(positions, "track_1").display_label == "Alice"
+    assert get_position_by_track_id(positions, "track_0") is positions[0]
+    assert get_position_by_track_id(positions, "track_9") is None
+    assert get_position_by_track_id(positions, "") is None
+    # 兼容属性：强身份 Position 的 name/is_recognized 正确派生
+    assert positions[1].name == "Alice"
+    assert positions[1].is_recognized is True
+    assert positions[0].is_recognized is False
 
 

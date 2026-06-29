@@ -1,14 +1,15 @@
 ---
-title: Visual Track Foundation
-status: draft
-priority: P0
 created: 2026-06-19
-updated: 2026-06-22
 depends:
 - vision-optimization
-milestone:
-description: >-
-  为每个可见人物提供与姓名无关的稳定 track_id、生命周期和位置快照，作为空间听觉、现场认识和主动交互共享的视觉事实层。支持多人同框。
+description: 为每个可见人物提供与姓名无关的稳定 track_id、生命周期和位置快照，作为空间听觉、现场认识和主动交互共享的视觉事实层。支持多人同框。
+milestone: null
+priority: P0
+status: in-progress
+status_note: Phase 1 完成（track_id 暴露 + embedding tiebreaker + HeadTracker isalpha 门移除
+  + per-mode 阈值），并合入图上 bbox/display_label 标注；Phase 2/3 待做
+title: Visual Track Foundation
+updated: '2026-06-29'
 ---
 
 # Visual Track Foundation
@@ -133,6 +134,21 @@ match_score = w_space * spatial_distance + (1 - w_space) * (1 - cosine_sim(embed
 
 具体数值由实机调节，feature 只提供注入通路与默认值。
 
+> **落地差异**：注入点在 `channel.py:_VISION_THRESHOLDS_BY_MODE`（不是设计里设想的 mode 配置文件），多出一个 `live_stream` 档（=default 数值）。`Perceiver` 新增 `face_lost_timeout` / `disappear_threshold` 形参承接。
+
+### 8. 【落地】空间×外观匹配用「全局贪心」，非逐 entry 最近邻
+
+Key Decision #6 描述为「逐 entry 取最近邻、打平时用 embedding tiebreak」。实际落地（`perceiver.py` FaceTracker.update Phase 2 段）改为更稳的**全局贪心**：
+
+- 先枚举所有 (剩余 entry × 剩余 det) 候选对，各算一个 `score`，再按 score 升序贪心占用，避免「先到先得」让次优 entry 抢走某 det。
+- `score` 三态：两侧 embedding 齐全且 `spatial_d < swap_guard_margin`（空间不可分辨）→ 纯外观 `1 - cosine_sim`；两侧齐全但空间可分辨 → `w_space*spatial_d + (1-w_space)*appeal_d`；任一 embedding 缺失 → 退化纯空间。
+- 已识别人的「按名直配」仍在 Phase 1 段先行（同 `display_name` 直接锁定），不进贪心池。
+- `_appeal_distance` 假设 insightface embedding 已 L2 归一化，但仍按 norm 兜底防零向量。
+
+### 9. 【落地】图上 bbox + display_label 标注（合入 vision-context-annotation）
+
+本分支合入了 `feat/vision-context-annotation`：`Vision._annotated_base64_image` 在送给多模态大模型的图上画框写名（已知绿框 `is_strong_identity`、陌生人黄框），`look()` / context 文本区分「绿框已识别用户」与「黄框陌生人，不要猜姓名」。依赖本 feature 的 `display_label` / `is_strong_identity` 字段分离才能正确着色。属相邻能力，借本分支一起落地。
+
 ## Proposed Architecture
 
 ```text
@@ -174,14 +190,15 @@ FaceBackend detections (含 embedding)
 
 ## Delivery Phases
 
-### Phase 1：模型、track_id 暴露与兼容迁移（可直接开发）
+### Phase 1：模型、track_id 暴露与兼容迁移 ✅ 已落地（feat/visual-track-foundation）
 
-- `Position` 增加 `track_id` / `display_label` / `strong_identity_name` / `is_strong_identity`
-- `FaceTracker.update()` 返回稳定 `track_id`，并引入 embedding tiebreaker
-- `HeadTracker` 移除 `isalpha()` 门，新增 `set_target_track_id()`（旧 `set_target_track_name` 保留兼容）
-- `get_position_by_track_id()` 加入 `models.py`
-- 阈值 per-mode 注入通路
-- 保持旧 `name` / `is_recognized` 兼容
+- ✅ `Position` 增加 `track_id` / `display_label` / `strong_identity_name` / `is_strong_identity`，`__post_init__` reconcile 旧 `name`/`is_recognized`
+- ✅ `FaceTracker.update()` 返回稳定 `track_id`（签名多一路 `track_ids`），引入 embedding tiebreak（落地为全局贪心，见 Key Decision #8）
+- ✅ `HeadTracker` 移除 `isalpha()` 门，新增 `set_target_track_id()` / `track_id` 属性，旧 `set_target_track_name` 保留兼容、查找优先 track_id 回退 name
+- ✅ `get_position_by_track_id()` 加入 `models.py`
+- ✅ 阈值 per-mode 注入通路（`channel.py:_vision_thresholds` + `Perceiver` 新形参）
+- ✅ 保持旧 `name` / `is_recognized` 兼容
+- 测试：`tests/vision/test_face_tracker_multi.py`、`test_perceiver.py`、`test_vision_annotation.py`
 
 详见 `design/phase-1-implementation.md`。
 
