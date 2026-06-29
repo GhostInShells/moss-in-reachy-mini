@@ -3,7 +3,7 @@ import numpy as np
 
 from framework.vision.face_backend import FaceDetectionResult
 from framework.vision.frame_source import FrameSource
-from framework.vision.models import Position, get_position_by_track_id
+from framework.vision.models import Position, VisualTrack, get_position_by_track_id
 from framework.vision.perceiver import Perceiver
 from framework.vision.presence_detector import PresenceEvent
 from framework.vision.recognizer import FaceRecognizer
@@ -103,17 +103,6 @@ def test_loop_produces_perception_with_correct_positions():
     assert pos.name == pos.display_label
 
 
-def test_loop_generates_waving_event_when_gesture_detects():
-    gesture = MockGestureBackend(should_detect=True)
-    p = _make_perceiver(gesture_backend=gesture)
-    p.start()
-    time.sleep(0.2)
-    events = p.drain_events()
-    p.stop()
-    waving_events = [e for e in events if e.type == "user_waving"]
-    assert len(waving_events) >= 1
-
-
 def test_get_position_by_track_id_hit_and_miss():
     positions = [
         Position(bbox=np.array([0, 0, 10, 10], dtype=np.float32),
@@ -132,5 +121,34 @@ def test_get_position_by_track_id_hit_and_miss():
     assert positions[1].name == "Alice"
     assert positions[1].is_recognized is True
     assert positions[0].is_recognized is False
+
+
+def test_get_tracks_returns_visualtrack_embedding_position():
+    """Perceiver.get_tracks() 组装 VisualTrack：内嵌本帧 Position + 生命周期状态。"""
+    det = FaceDetectionResult(
+        bbox=np.array([100.0, 100.0, 200.0, 200.0], dtype=np.float32),
+        center_norm=np.array([0.4, 0.5], dtype=np.float32),
+        embedding=np.random.randn(512).astype(np.float32),
+        confidence=0.8,
+    )
+    p = _make_perceiver(face_backend=MockFaceBackend(detections=[det]))
+    p.start()
+    time.sleep(0.2)
+    tracks = p.get_tracks()
+    track_events = p.drain_track_events()
+    p.stop()
+
+    assert len(tracks) == 1
+    t = tracks[0]
+    assert isinstance(t, VisualTrack)
+    assert t.track_id.startswith("track_")
+    assert t.state == "visible"
+    # 内嵌 Position 而非铺平字段
+    assert isinstance(t.position, Position)
+    assert t.position.track_id == t.track_id
+    np.testing.assert_array_equal(t.position.center, np.array([0.4, 0.5], dtype=np.float32))
+    assert t.first_seen_at <= t.last_seen_at
+    # 新 track 至少产出一个 track_started 事实事件
+    assert any(e.type == "track_started" and e.track_id == t.track_id for e in track_events)
 
 

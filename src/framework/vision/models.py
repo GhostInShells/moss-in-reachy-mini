@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 import numpy as np
 from PIL import Image
 from ghoshell_moss import Base64Image
@@ -87,6 +87,42 @@ class Perception:
         img_pil = Image.fromarray(self.image)
         img_pil = img_pil.resize((512, 512))
         return Base64Image.from_pil_image(img_pil)
+
+
+@dataclass(frozen=True)
+class VisualTrack:
+    """视觉 track 的 tracker 级快照（含生命周期状态），供需要 track 生死的服务查询。
+
+    ``position`` 是该 track 最后一次可见时的帧级快照（bbox/center/identity 等）；
+    即使本帧 ``temporarily_lost`` 没有新检测，仍保留上次的 position。生命周期字段
+    （first_seen/last_seen/state）是 tracker 级、跨帧持久的，Position 表达不了。
+    见 visual-track-foundation data-contracts.md。
+    """
+    track_id: str
+    position: Position
+    first_seen_at: float
+    last_seen_at: float
+    state: Literal["visible", "temporarily_lost"]
+
+
+@dataclass(frozen=True)
+class VisualTrackEvent:
+    """track 生命周期事实事件。是内部原始事实，不蕴含打招呼/寻找/记住等行为决策。
+
+    与 ``PresenceEvent`` 的区别：后者是带阈值防抖的行为层信号；本事件是 tracker
+    每个 tick 的裸事实，无防抖。``track_identity_matched`` 尤其重要——track_id 不变、
+    仅获得强身份，快照 diff 无法察觉，必须靠事件表达。
+    """
+    type: Literal[
+        "track_started",
+        "track_identity_matched",
+        "track_temporarily_lost",
+        "track_reappeared",
+        "track_ended",
+    ]
+    track_id: str
+    timestamp: float
+    strong_identity_name: Optional[str] = None
 
 
 def get_position_by_track_name(positions: List[Position], track_name: str) -> Position | None:

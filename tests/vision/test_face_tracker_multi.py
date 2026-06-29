@@ -25,7 +25,7 @@ def _run_sequence(tracker, frames):
     """对每帧运行 update，返回每帧 [track_id per det]。"""
     per_frame = []
     for frame in frames:
-        _summary, _names, track_ids, _merges = tracker.update(frame)
+        _summary, _names, track_ids, _events = tracker.update(frame)
         per_frame.append(list(track_ids))
     return per_frame
 
@@ -38,7 +38,7 @@ def test_every_face_gets_track_id():
         (0.3, 0.3, None, _emb(0)),
         (0.6, 0.4, None, _emb(1)),
     ]
-    _summary, _names, track_ids, _merges = tracker.update(dets)
+    _summary, _names, track_ids, _events = tracker.update(dets)
     assert all(tid is not None for tid in track_ids)
     assert track_ids[0] != track_ids[1]
 
@@ -72,15 +72,18 @@ def test_visitor_becoming_known_keeps_track_id():
     tracker = FaceTracker()
     emb = _emb(0)
     # 帧0：陌生人
-    _s0, names0, ids0, merges0 = tracker.update([(0.3, 0.3, None, emb)])
+    _s0, names0, ids0, events0 = tracker.update([(0.3, 0.3, None, emb)])
     assert names0[0].startswith("visitor_")
     tid_before = ids0[0]
+    assert [e.type for e in events0] == ["track_started"]
     # 帧1：同一位置同一外观，识别为 Alice
-    _s1, names1, ids1, merges1 = tracker.update([(0.3, 0.3, "Alice", emb)])
+    _s1, names1, ids1, events1 = tracker.update([(0.3, 0.3, "Alice", emb)])
     assert names1[0] == "Alice"
     assert ids1[0] == tid_before  # track_id 不变
-    assert len(merges1) == 1
-    assert merges1[0][1] == "Alice"
+    matched = [e for e in events1 if e.type == "track_identity_matched"]
+    assert len(matched) == 1
+    assert matched[0].track_id == tid_before
+    assert matched[0].strong_identity_name == "Alice"
 
 
 # -- 多人交叉：embedding tiebreak 防 swap ------------------------------------
@@ -136,3 +139,76 @@ def test_track_id_format():
     _s, _n, ids, _m = tracker.update([(0.3, 0.3, None, _emb(0))])
     assert ids[0] is not None
     assert ids[0].startswith("track_")
+
+
+# -- 生命周期事件（Phase 2）--------------------------------------------------
+
+def _types(events):
+    return [e.type for e in events]
+
+
+def test_track_started_on_new_entry():
+    tracker = FaceTracker()
+    _s, _n, ids, events = tracker.update([(0.3, 0.3, None, _emb(0))])
+    started = [e for e in events if e.type == "track_started"]
+    assert len(started) == 1
+    assert started[0].track_id == ids[0]
+    assert started[0].strong_identity_name is None  # 陌生人
+
+
+def test_track_started_known_carries_identity():
+    tracker = FaceTracker()
+    _s, _n, _ids, events = tracker.update([(0.3, 0.3, "Alice", _emb(0))])
+    started = [e for e in events if e.type == "track_started"]
+    assert len(started) == 1
+    assert started[0].strong_identity_name == "Alice"
+
+
+def test_temporarily_lost_then_reappeared():
+    tracker = FaceTracker(lost_timeout=10.0)
+    emb = _emb(0)
+    _s, _n, ids0, _e0 = tracker.update([(0.3, 0.3, None, emb)])
+    tid = ids0[0]
+    # 本帧没看到 → temporarily_lost（仅转换时一次）
+    _s1, _n1, _ids1, events1 = tracker.update([])
+    lost = [e for e in events1 if e.type == "track_temporarily_lost"]
+    assert len(lost) == 1 and lost[0].track_id == tid
+    # 再缺一帧不重复发
+    _s2, _n2, _ids2, events2 = tracker.update([])
+    assert "track_temporarily_lost" not in _types(events2)
+    # 回来 → reappeared，track_id 不变
+    _s3, _n3, ids3, events3 = tracker.update([(0.31, 0.30, None, emb)])
+    reapp = [e for e in events3 if e.type == "track_reappeared"]
+    assert len(reapp) == 1 and reapp[0].track_id == tid
+    assert ids3[0] == tid
+
+
+def test_track_ended_after_lost_timeout(monkeypatch):
+    import framework.vision.perceiver as pv
+    t = {"now": 1000.0}
+    monkeypatch.setattr(pv.time, "monotonic", lambda: t["now"])
+    tracker = FaceTracker(lost_timeout=1.0)
+    _s, _n, ids0, _e0 = tracker.update([(0.3, 0.3, None, _emb(0))])
+    tid = ids0[0]
+    # 超过 lost_timeout 后下一帧未见 → ended
+    t["now"] += 2.0
+    _s1, _n1, _ids1, events1 = tracker.update([])
+    ended = [e for e in events1 if e.type == "track_ended"]
+    assert len(ended) == 1 and ended[0].track_id == tid
+    # 已删除：不再出现在快照
+    assert tid not in tracker.lifecycle_snapshot()
+
+
+def test_lifecycle_snapshot_reflects_state():
+    tracker = FaceTracker(lost_timeout=10.0)
+    emb = _emb(0)
+    _s, _n, ids0, _e0 = tracker.update([(0.3, 0.3, "Alice", emb)])
+    tid = ids0[0]
+    snap = tracker.lifecycle_snapshot()
+    assert snap[tid]["state"] == "visible"
+    assert snap[tid]["display_label"] == "Alice"
+    assert snap[tid]["is_known"] is True
+    assert snap[tid]["first_seen"] == snap[tid]["last_seen"]
+    # 丢一帧 → temporarily_lost
+    tracker.update([])
+    assert tracker.lifecycle_snapshot()[tid]["state"] == "temporarily_lost"

@@ -148,7 +148,9 @@ class WakenState(BaseReachyState):
                 events = self._perceiver.drain_events()
                 seen: set[tuple[str, str]] = set()
                 for evt in events:
-                    key = (evt.type, evt.name)
+                    # 按稳定 track_id 去重（visual-track-foundation）；手势事件 track_id 为空，
+                    # 退回按 name 去重（行为不变）。
+                    key = (evt.type, evt.track_id or evt.name)
                     if key in seen:
                         continue
                     seen.add(key)

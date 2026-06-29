@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from framework.vision.base import BaseFaceRecognizer, BasePerceiver
-from framework.vision.models import Perception
+from framework.vision.models import Perception, VisualTrack, VisualTrackEvent
 from framework.vision.presence_detector import PresenceEvent
 
 
@@ -56,6 +56,12 @@ class NullPerceiver(BasePerceiver):
         return None
 
     def drain_events(self) -> List[PresenceEvent]:
+        return []
+
+    def get_tracks(self) -> List[VisualTrack]:
+        return []
+
+    def drain_track_events(self) -> List[VisualTrackEvent]:
         return []
 
     def enter_motion(self) -> None:

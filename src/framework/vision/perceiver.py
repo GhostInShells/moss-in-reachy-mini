@@ -12,7 +12,7 @@ from framework.vision.base import BasePerceiver
 from framework.vision.face_backend import FaceBackend
 from framework.vision.frame_source import FrameSource
 from framework.vision.gesture_backend import GestureBackend
-from framework.vision.models import Perception, Position
+from framework.vision.models import Perception, Position, VisualTrack, VisualTrackEvent
 from framework.vision.presence_detector import PresenceDetector, PresenceEvent
 from framework.vision.recognizer import FaceRecognizer
 
@@ -48,7 +48,7 @@ class FaceTracker:
     def update(
         self,
         detections: list[tuple[float, float, str | None, Optional[NDArray[np.float32]]]],
-    ) -> tuple[dict[str, bool], list[str | None], list[str | None], list[tuple[str, str, bool]]]:
+    ) -> tuple[dict[str, bool], list[str | None], list[str | None], list[VisualTrackEvent]]:
         """处理一帧检测结果。
 
         detections: [(center_x, center_y, name_or_none, embedding_or_none), ...]
@@ -56,12 +56,13 @@ class FaceTracker:
           - {display_name: is_known}            当前帧所有人的显示名和是否认识
           - [display_name_or_none]              与 detections 一一对应的跟踪显示名
           - [track_id_or_none]                  与 detections 一一对应的稳定 track_id
-          - [(old_name, new_name, is_known)]    合并事件（visitor 被识别为已知人时）
+          - [VisualTrackEvent]                  本帧生命周期事件（started/identity_matched/
+                                                temporarily_lost/reappeared/ended）
         """
         now = time.monotonic()
         matched_dets: set[int] = set()
         det_to_tid: dict[int, int] = {}  # det index → internal tid
-        merges: list[tuple[str, str, bool]] = []
+        events: list[VisualTrackEvent] = []
 
         # Phase 1: 已知人按名字精确匹配
         for tid, entry in self._entries.items():
@@ -77,7 +78,7 @@ class FaceTracker:
                     entry["center_y"] = cy
                     if emb is not None:
                         entry["embedding"] = emb
-                    entry["last_seen"] = now
+                    self._mark_seen(entry, now, events)
                     break
 
         # Phase 2: 剩余 entry × 剩余 det，全局贪心按 combined score 分配
@@ -122,12 +123,13 @@ class FaceTracker:
             entry["center_y"] = cy
             if emb is not None:
                 entry["embedding"] = emb
-            entry["last_seen"] = now
+            self._mark_seen(entry, now, events)
             if not entry["is_known"] and name is not None:
-                old_name = entry["display_name"]
                 entry["display_name"] = name
                 entry["is_known"] = True
-                merges.append((old_name, name, True))
+                events.append(VisualTrackEvent(
+                    "track_identity_matched", entry["track_id"], now, strong_identity_name=name,
+                ))
 
         # Phase 3: 未匹配的检测 → 新 entry
         for i, (cx, cy, name, emb) in enumerate(detections):
@@ -137,21 +139,35 @@ class FaceTracker:
             self._next_id += 1
             is_known = name is not None
             display_name = name if name is not None else f"visitor_{tid}"
+            track_id = f"track_{tid}"
             self._entries[tid] = {
-                "track_id": f"track_{tid}",
+                "track_id": track_id,
                 "display_name": display_name,
                 "is_known": is_known,
                 "center_x": cx,
                 "center_y": cy,
                 "embedding": emb,
+                "first_seen": now,
                 "last_seen": now,
+                "state": "visible",
             }
             det_to_tid[i] = tid
+            events.append(VisualTrackEvent(
+                "track_started", track_id, now,
+                strong_identity_name=display_name if is_known else None,
+            ))
 
-        # Phase 4: 清理超时 entry
+        # Phase 4: 清理超时 entry → track_ended
         lost = [tid for tid, e in self._entries.items() if now - e["last_seen"] > self._lost_timeout]
         for tid in lost:
+            events.append(VisualTrackEvent("track_ended", self._entries[tid]["track_id"], now))
             del self._entries[tid]
+
+        # Phase 5: 存活但本帧未见且仍 visible → temporarily_lost（仅转换时发一次）
+        for entry in self._entries.values():
+            if entry["last_seen"] != now and entry["state"] == "visible":
+                entry["state"] = "temporarily_lost"
+                events.append(VisualTrackEvent("track_temporarily_lost", entry["track_id"], now))
 
         # 构建返回
         summary: dict[str, bool] = {}
@@ -169,7 +185,32 @@ class FaceTracker:
                 display_names.append(None)
                 track_ids.append(None)
 
-        return summary, display_names, track_ids, merges
+        return summary, display_names, track_ids, events
+
+    @staticmethod
+    def _mark_seen(entry: dict, now: float, events: list[VisualTrackEvent]) -> None:
+        """标记 entry 本帧被看到；若此前处于 temporarily_lost 则发 reappeared。"""
+        if entry["state"] == "temporarily_lost":
+            events.append(VisualTrackEvent("track_reappeared", entry["track_id"], now))
+            entry["state"] = "visible"
+        entry["last_seen"] = now
+
+    def lifecycle_snapshot(self) -> dict[str, dict]:
+        """track_id → {display_label, is_known, first_seen, last_seen, state}。
+
+        供 Perceiver 组装 VisualTrack（join 帧级 Position）。返回当前所有存活 entry
+        （含 temporarily_lost）。
+        """
+        out: dict[str, dict] = {}
+        for entry in self._entries.values():
+            out[entry["track_id"]] = {
+                "display_label": entry["display_name"],
+                "is_known": entry["is_known"],
+                "first_seen": entry["first_seen"],
+                "last_seen": entry["last_seen"],
+                "state": entry["state"],
+            }
+        return out
 
     @staticmethod
     def _appeal_distance(a: NDArray[np.float32], b: NDArray[np.float32]) -> float:
@@ -221,6 +262,12 @@ class Perceiver(BasePerceiver):
         self._events: deque[PresenceEvent] = deque(maxlen=64)
         self._events_lock = threading.Lock()
 
+        # -- visual track lifecycle (visual-track-foundation Phase 2) --
+        # 最近一帧可见时的 Position（含 temporarily_lost 的 track），供 get_tracks 组装 VisualTrack。
+        self._last_pos_by_track: dict[str, Position] = {}
+        self._track_events: deque[VisualTrackEvent] = deque(maxlen=128)
+        self._track_lock = threading.Lock()
+
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -258,6 +305,36 @@ class Perceiver(BasePerceiver):
         with self._events_lock:
             events = list(self._events)
             self._events.clear()
+        return events
+
+    def get_tracks(self) -> list[VisualTrack]:
+        """当前所有存活 track 的快照（含 temporarily_lost），按最近可见的 Position 组装。
+
+        visual-track-foundation Phase 2 的查询接口：给需要 track 生死/实况的服务用
+        （空间听觉、现场认识等）。temporarily_lost 的 track 没有本帧检测，其
+        Position 为最后一次可见时的值。
+        """
+        snap = self._face_tracker.lifecycle_snapshot()
+        with self._track_lock:
+            tracks: list[VisualTrack] = []
+            for track_id, life in snap.items():
+                pos = self._last_pos_by_track.get(track_id)
+                if pos is None:
+                    continue
+                tracks.append(VisualTrack(
+                    track_id=track_id,
+                    position=pos,
+                    first_seen_at=life["first_seen"],
+                    last_seen_at=life["last_seen"],
+                    state=life["state"],
+                ))
+        return tracks
+
+    def drain_track_events(self) -> list[VisualTrackEvent]:
+        """消费 track 生命周期事件（原始事实流，无防抖）。一次性取出并清空。"""
+        with self._track_lock:
+            events = list(self._track_events)
+            self._track_events.clear()
         return events
 
     def enter_motion(self) -> None:
@@ -343,20 +420,16 @@ class Perceiver(BasePerceiver):
                     (d["center"][0], d["center"][1], d["name"], d["embedding"])
                     for d in face_dets
                 ]
-                _summary, display_names, track_ids, merges = self._face_tracker.update(detections)
-
-                # Handle merges (visitor → known): 迁移 PresenceDetector 状态。
-                # track_id 不变，仅显示名变化（Phase 2 起删除此迁移路径）。
-                for old_id, new_id, is_known in merges:
-                    self._presence_detector.replace_id(old_id, new_id, is_known)
+                _summary, display_names, track_ids, track_events = self._face_tracker.update(detections)
 
                 # Build positions with tracked track_id / display label / strong identity
                 positions = []
+                present_tracks: dict[str, tuple[str, bool]] = {}  # track_id → (display_label, is_known)
                 for i, d in enumerate(face_dets):
                     display_name = (display_names[i] if i < len(display_names) else None) or d["name"]
                     track_id = track_ids[i] if i < len(track_ids) else None
                     strong_name = d["name"]  # recognizer 命中的强身份
-                    positions.append(Position(
+                    pos = Position(
                         bbox=d["bbox"],
                         center=d["center"],
                         confidence=d["confidence"],
@@ -365,7 +438,25 @@ class Perceiver(BasePerceiver):
                         display_label=display_name,
                         strong_identity_name=strong_name,
                         is_strong_identity=strong_name is not None,
-                    ))
+                    )
+                    positions.append(pos)
+                    if track_id:
+                        present_tracks[track_id] = (display_name or track_id, strong_name is not None)
+
+                # -- track lifecycle (visual-track-foundation Phase 2) --
+                # 缓存本帧可见 track 的 Position（供 get_tracks 组装快照）；
+                # track 结束时从缓存剔除，避免泄漏。
+                with self._track_lock:
+                    for pos in positions:
+                        if pos.track_id:
+                            self._last_pos_by_track[pos.track_id] = pos
+                    for ev in track_events:
+                        if ev.type == "track_ended":
+                            self._last_pos_by_track.pop(ev.track_id, None)
+                        self._track_events.append(ev)
+                for ev in track_events:
+                    self.logger.debug("Perceiver track event: %s track_id=%s strong=%s",
+                                      ev.type, ev.track_id, ev.strong_identity_name)
 
                 frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 self._latest = Perception(
@@ -376,19 +467,19 @@ class Perceiver(BasePerceiver):
                 )
                 self._version += 1
 
-                # -- presence detection: all faces (known + unknown) --
-                all_ids = set(_summary.keys())
-                known_names = {name for name, k in _summary.items() if k}
-                unknown_count = len(all_ids) - len(known_names)
+                # -- presence detection: 按 track_id（known + unknown） --
+                known_count = sum(1 for _, is_known in present_tracks.values() if is_known)
+                unknown_count = len(present_tracks) - known_count
 
                 if frame_count % 50 == 0:
                     self.logger.info("Perceiver frame #%d, faces=%d, known=%d, unknown=%d, version=%d",
-                                     frame_count, len(all_ids), len(known_names), unknown_count, self._version)
+                                     frame_count, len(present_tracks), known_count, unknown_count, self._version)
                 if self._motion:
-                    self._presence_detector.update_silent(all_ids, known_names)
+                    self._presence_detector.update_silent(present_tracks)
                 else:
-                    for evt in self._presence_detector.update(all_ids, known_names):
-                        self.logger.info("Perceiver event: %s name=%s is_known=%s", evt.type, evt.name, evt.is_known)
+                    for evt in self._presence_detector.update(present_tracks):
+                        self.logger.info("Perceiver event: %s name=%s is_known=%s track_id=%s",
+                                         evt.type, evt.name, evt.is_known, evt.track_id)
                         self.push_event(evt)
 
                 # -- gesture detection (static hand-shape, every frame) --

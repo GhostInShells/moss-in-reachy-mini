@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.vision.models import Perception
+from framework.vision.models import Perception, VisualTrack, VisualTrackEvent
 from framework.vision.presence_detector import PresenceEvent
 
 
@@ -64,6 +64,14 @@ class BasePerceiver(ABC):
 
     @abstractmethod
     def drain_events(self) -> List[PresenceEvent]:
+        ...
+
+    @abstractmethod
+    def get_tracks(self) -> List[VisualTrack]:
+        ...
+
+    @abstractmethod
+    def drain_track_events(self) -> List[VisualTrackEvent]:
         ...
 
     @abstractmethod

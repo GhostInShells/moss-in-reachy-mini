@@ -49,17 +49,20 @@ def is_recognized(self) -> bool:
 @dataclass(frozen=True)
 class VisualTrack:
     track_id: str
-    display_label: str
-    strong_identity_name: Optional[str]
-    bbox: NDArray[np.float32]
-    center: NDArray[np.float32]
-    confidence: float
+    position: Position          # 落地差异：内嵌 Position，不再铺平 bbox/center/...
     first_seen_at: float
     last_seen_at: float
     state: Literal["visible", "temporarily_lost"]
 ```
 
 `Perception.positions` 仍是帧级表示；`VisualTrack` 是 tracker 级表示，给需要生命周期状态的服务用。
+
+**落地差异（vs 原设计的铺平字段）**：实现里 `VisualTrack` 直接内嵌一个
+`Position`，而非复制 `bbox/center/confidence/display_label/strong_identity_name`。
+原因：(1) 避免与 `Position` 字段重复、两处易漂移；(2) `Perceiver` 本就缓存每个
+track 最近一次可见的 `Position`（`_last_pos_by_track`），组装时直接复用。
+`temporarily_lost` 的 track 没有本帧检测，`position` 取最后一次可见时的值。
+显示名 / 强身份经 `track.position.display_label` / `.strong_identity_name` 读取。
 
 ## 查询函数
 
@@ -108,9 +111,15 @@ def update(
     dict[str, bool],            # {display_label: is_known}
     list[Optional[str]],        # 与 detections 对应的 display_label
     list[Optional[str]],        # 与 detections 对应的 track_id   ← 新增
-    list[tuple[str, str, bool]],# (old_label, new_label, is_known) merges
+    list[VisualTrackEvent],     # 本帧生命周期事件   ← 落地差异：原设计是 merges 元组
 ]:
 ```
+
+**落地差异（vs 原设计的 merges 元组）**：第 4 个返回值在 Phase 2 已不是
+`(old_label, new_label, is_known)` 的 merges 列表，而是 `list[VisualTrackEvent]`
+（started / identity_matched / temporarily_lost / reappeared / ended）。merges 当初
+只为驱动 `PresenceDetector.replace_id`；Phase 2 改以 `track_id` 为 key 后 `replace_id`
+被删除，merges 随之消失，visitor→known 只触发 `track_identity_matched` 事实事件。
 
 `detections` 每项增加 embedding（`perceiver.py:281` 已有 `d["embedding"]`，直接传入）。
 
