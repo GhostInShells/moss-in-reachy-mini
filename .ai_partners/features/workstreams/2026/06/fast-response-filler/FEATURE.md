@@ -73,6 +73,11 @@ the *same* explanation stream at t1. One utterance, two brains.
      or thinking stalls (`让我想想，`) — which is why the catch-all bucket can only
      be short. Length is carried by the motion + the streamed big-model logos, NOT
      by the filler text.
+  3. **No bare/directionless interjections, even when the bucket is right.**
+     `诶，`/`哦?`/`嗯哼，` read as "didn't catch that" or dismissive — e.g. "你好" was
+     correctly bucketed GREET but answered `诶，`, which feels like a non-response.
+     A right classification with a flat phrase still disappoints. Greetings must be
+     warm hellos (`嗨，`/`你好呀，`), not a noncommittal grunt.
 
 - **Misclassification harmlessness beats classifier accuracy.** A 1.5b model
   keyword-matches: "你今天出门注意天气哦" (a caring remark, no request) was bucketed
