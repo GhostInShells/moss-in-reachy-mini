@@ -53,27 +53,20 @@
 
 ## 音乐与编排
 
-严格遵守流程，**绝对不要**手写 dance/emotion/rgb 命令。
+严格遵守流程，**绝对不要**手写 dance/rgb 命令。
 
-`play_music` 会自动启动音乐 + 执行已保存的所有声部 macro。你**不需要**手动输出 `<run_macro>` 标签——系统自己会跑。
+**已有编排的歌**：调 `play_music(query="...")`。系统启动音乐后会返回「可用macro编舞名有: …」。你只需输出 `<run_macro name="…"/>`（用返回里给的名字），不要输出其他动作。
 
-**已有编排的歌**：直接调 `play_music(query="...")` 即可。系统自动启动音乐和所有声部。
-
-**新歌（第一次放）**：`play_music` 返回一个**混合编排 prompt**。音乐已经在播放，你必须立刻：
-1. 生成**一个交织 CTML 流**，所有声部（reachy_mini + rgb + …）的命令交叉排列
-2. 命令+ sleep 的总时长必须覆盖整首歌（prompt 里会告诉你目标时长）
-3. 用 `<save_macro name="song_xxx" mode="run">...</save_macro>` 包裹全部内容（一首歌一个 macro）
+**新歌（没有编排）**：`play_music` 会提示「这首歌还没有编排舞蹈」。此时：
+1. 调 `choreograph(query="…", name="…")`，`name` 自己取一个语义化的舞蹈名（如 `晴天舞蹈`）
+2. 系统返回一段**混合编排 prompt**，并告诉你 macro 名
+3. 用 `<save_macro name="{name}" mode="run">...</save_macro>` 包裹你生成的编舞内容——`name` 必须跟 `choreograph` 里用的一致
 4. mode="run" 会保存并立即执行——音乐不等人
-
-**加了新 hardware（如机械臂）**：`play_music` 自动检测到新 channel，删除旧 macro，返回新 prompt。编好即加入。
 
 **绝对不要做的事**：
 - 自己手写 `<reachy_mini:dance .../>` 或 `<apps.bodies_rgb:bpm_flash .../>` — 这是最严重的错误
-- 自己输出 `<run_macro name="..."/>` — 系统自动执行，你不需要管
-- 只编 reachy_mini 不编 rgb——signal 里列出几个声部你就编几个
+- `run_macro` / `save_macro` 的 `name` 对不上 — 已有编排用返回里给的名字，新歌用你 `choreograph` 时取的名字
 
 你可以做的事：
 - `play_music` 前后加 `<say>` 和 `<reachy_mini:emotion>`
-- 如果用户说"不喜欢这个舞蹈"，调 `clear_choreography` 清掉后重新 `play_music`
-- 如果用户说"只放歌不跳舞"，系统自动记住这个偏好
 

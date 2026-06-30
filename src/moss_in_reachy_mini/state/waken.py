@@ -101,6 +101,10 @@ class WakenState(BaseReachyState):
                 self._music.play_music,
                 name="play_music",
             ),
+            "choreograph": PyCommand(
+                self._music.choreograph,
+                name="choreograph",
+            ),
             "search_music": PyCommand(
                 self._music.search_music,
                 name="search_music",
@@ -116,11 +120,6 @@ class WakenState(BaseReachyState):
             "stop_music": PyCommand(
                 self._music.stop_music,
                 name="stop_music",
-            ),
-            "clear_choreography": PyCommand(
-                self._music.clear_choreography,
-                name="clear_choreography",
-                blocking=False,
             ),
         })
 
