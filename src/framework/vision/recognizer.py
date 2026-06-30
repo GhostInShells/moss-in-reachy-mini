@@ -1,153 +1,128 @@
 import json
 import logging
 import threading
-from typing import Dict, Optional, Tuple, Any, List
+from typing import Dict, Optional, List
 
 import numpy as np
 from ghoshell_moss.contracts import Storage
 from numpy.typing import NDArray
 
-from framework.vision.base import BaseFaceRecognizer
-from framework.vision.models import KnownFace
+from framework.identity import Recognizer
+from framework.identity.registry import PersonRegistry
 
 logger = logging.getLogger(__name__)
 
 
-class FaceRecognizer(BaseFaceRecognizer):
-    """已知人脸库，Lock 保护并发读写。不持有 InsightFace 实例。"""
+class FaceRecognizer(Recognizer):
+    """人脸识别器，按 person_id 存取 embedding。实现 identity.Recognizer 协议。
+
+    每个人的 embedding 落在 ``identity/{pid}/embeddings/{backend}.json``，启动时
+    遍历 ``persons.jsonl``(enabled)加载。同一 pid 多次 enroll 走增量平均。
+    """
+
+    modality = "face"
 
     def __init__(
         self,
+        identity_storage: Storage,
+        registry: PersonRegistry,
+        backend_filename: str = "known_faces.json",
         recognition_threshold: float = 0.45,
-        known_faces_storage: Optional[Storage] = None,
-        known_faces_filename: str = "known_faces.json",
     ):
+        self._root = identity_storage
+        self._registry = registry
+        self._backend_filename = backend_filename
         self.recognition_threshold = recognition_threshold
-        self.known_faces_storage = known_faces_storage
 
         self._lock = threading.Lock()
-        self.known_faces: Dict[str, KnownFace] = {}
-        self.known_faces_filename = known_faces_filename
+        # person_id -> {"embedding": NDArray, "sample_count": int}
+        self._embeddings: Dict[str, Dict] = {}
         self.load()
 
-    def match(self, embedding: NDArray[np.float32]) -> Tuple[Optional[str], float]:
-        """Lock 内遍历 known_faces，返回 (name, score)。"""
-        if not self.known_faces:
-            return None, 0.0
+    def _embeddings_storage(self, person_id: str) -> Storage:
+        return self._root.sub_storage(person_id).sub_storage("embeddings")
 
-        best_match = None
+    def enroll(self, person_id: str, sample: NDArray[np.float32]) -> None:
+        """录入一个样本到 person_id；同人增量平均。落 embeddings/{backend}.json。"""
+        with self._lock:
+            entry = self._embeddings.get(person_id)
+            if entry is None:
+                self._embeddings[person_id] = {
+                    "embedding": np.asarray(sample, dtype=np.float32),
+                    "sample_count": 1,
+                }
+                logger.info(f"Enrolled new face for person '{person_id}'")
+            else:
+                total = entry["sample_count"] + 1
+                entry["embedding"] = (entry["embedding"] * entry["sample_count"] + sample) / total
+                entry["sample_count"] = total
+                logger.info(f"Updated face for person '{person_id}' (samples: {total})")
+
+        self._save_person(person_id)
+
+    def match(self, sample: NDArray[np.float32]) -> Optional[str]:
+        """命中返回 person_id，否则 None。"""
+        if not self._embeddings:
+            return None
+
+        best_pid: Optional[str] = None
         best_score = 0.0
-
         with self._lock:
-            for name, known_face in self.known_faces.items():
-                similarity = self._cosine_similarity(embedding, known_face.embedding)
-                logger.debug(f"match {name} with similarity {similarity:.3f}")
-                if similarity > best_score and similarity >= self.recognition_threshold:
-                    best_score = similarity
-                    best_match = name
+            for pid, entry in self._embeddings.items():
+                score = self._cosine_similarity(sample, entry["embedding"])
+                logger.debug(f"match {pid} with similarity {score:.3f}")
+                if score > best_score and score >= self.recognition_threshold:
+                    best_score = score
+                    best_pid = pid
+        return best_pid
 
-        return best_match, best_score
-
-    def add(
-        self,
-        name: str,
-        embedding: NDArray[np.float32],
-        metadata: Optional[Dict[str, Any]] = None,
-        save: bool = True,
-    ) -> None:
-        """Lock 内写入 + 自动持久化。"""
+    def remove(self, person_id: str) -> bool:
+        """从内存移除并删除 embeddings 文件。注意：软删请走 registry.set_enabled。"""
         with self._lock:
-            if name in self.known_faces:
-                existing = self.known_faces[name]
-                total_samples = existing.sample_count + 1
-                existing.embedding = (existing.embedding * existing.sample_count + embedding) / total_samples
-                existing.sample_count = total_samples
-                if metadata:
-                    existing.metadata.update(metadata)
-                logger.info(f"Updated known face '{name}' (samples: {total_samples})")
-            else:
-                self.known_faces[name] = KnownFace(
-                    name=name,
-                    embedding=embedding,
-                    metadata=metadata or {},
-                    sample_count=1
-                )
-                logger.info(f"Added new known face '{name}'")
+            existed = person_id in self._embeddings
+            self._embeddings.pop(person_id, None)
+        storage = self._embeddings_storage(person_id)
+        if storage.exists(self._backend_filename):
+            storage.remove(self._backend_filename)
+        return existed
 
-        if save:
-            self.save()
-
-    def remove(self, name: str, save: bool = True) -> bool:
+    def get_person_ids(self) -> List[str]:
         with self._lock:
-            if name in self.known_faces:
-                del self.known_faces[name]
-                logger.info(f"Removed known face '{name}'")
-            else:
-                return False
-
-        if save:
-            self.save()
-        return True
-
-    def rename(self, old_name: str, new_name: str, save: bool = True) -> bool:
-        with self._lock:
-            if old_name not in self.known_faces:
-                return False
-            if new_name in self.known_faces:
-                raise ValueError(f"'{new_name}'已存在，请换一个名字")
-            face = self.known_faces.pop(old_name)
-            face.name = new_name
-            self.known_faces[new_name] = face
-            logger.info(f"Renamed known face '{old_name}' -> '{new_name}'")
-
-        if save:
-            self.save()
-        return True
-
-    def get_names(self) -> List[str]:
-        with self._lock:
-            return list(self.known_faces.keys())
+            return list(self._embeddings.keys())
 
     def load(self) -> None:
-        """从存储加载已知人脸数据库。"""
-        if not self.known_faces_storage:
-            return
-        if not self.known_faces_storage.exists(self.known_faces_filename):
-            return
-        try:
-            json_bytes = self.known_faces_storage.get(self.known_faces_filename)
-            data = json.loads(json_bytes)
-
-            self.known_faces.clear()
-            for name, face_data in data.get('known_faces', {}).items():
-                self.known_faces[name] = KnownFace.from_dict(face_data)
-
-            self.recognition_threshold = data.get('recognition_threshold', self.recognition_threshold)
-            logger.info(f"Loaded {len(self.known_faces)} known faces")
-        except Exception as e:
-            logger.error(f"Failed to load known faces: {e}")
-            raise
-
-    def save(self) -> None:
-        if not self.known_faces_storage:
-            return
-        try:
-            with self._lock:
-                data = {
-                    'known_faces': {name: face.to_dict() for name, face in self.known_faces.items()},
-                    'recognition_threshold': self.recognition_threshold
+        """遍历 registry(enabled)逐个读 embeddings/{backend}.json，缺则跳过。"""
+        self._embeddings.clear()
+        for ref in self._registry.list(enabled_only=True):
+            storage = self._embeddings_storage(ref.person_id)
+            if not storage.exists(self._backend_filename):
+                continue
+            try:
+                data = json.loads(storage.get(self._backend_filename))
+                self._embeddings[ref.person_id] = {
+                    "embedding": np.array(data["embedding"], dtype=np.float32),
+                    "sample_count": data.get("sample_count", 1),
                 }
-            json_bytes = json.dumps(data, indent=4)
-            self.known_faces_storage.put(self.known_faces_filename, json_bytes.encode())
-            logger.info(f"Saved {len(self.known_faces)} known faces")
-        except Exception as e:
-            logger.error(f"Failed to save known faces: {e}")
-            raise
+            except Exception as e:
+                logger.error(f"Failed to load embedding for '{ref.person_id}': {e}")
+        logger.info(f"Loaded {len(self._embeddings)} face embeddings ({self._backend_filename})")
+
+    def _save_person(self, person_id: str) -> None:
+        with self._lock:
+            entry = self._embeddings.get(person_id)
+            if entry is None:
+                return
+            data = {
+                "embedding": entry["embedding"].tolist(),
+                "sample_count": entry["sample_count"],
+            }
+        storage = self._embeddings_storage(person_id)
+        storage.put(self._backend_filename, json.dumps(data, indent=4).encode())
+        logger.info(f"Saved face embedding for '{person_id}' ({self._backend_filename})")
 
     def _cosine_similarity(self, a: NDArray[np.float32], b: NDArray[np.float32]) -> float:
-        dot_product = np.dot(a, b)
         norm_a = np.linalg.norm(a)
         norm_b = np.linalg.norm(b)
         if norm_a == 0 or norm_b == 0:
             return 0.0
-        return float(dot_product / (norm_a * norm_b))
+        return float(np.dot(a, b) / (norm_a * norm_b))

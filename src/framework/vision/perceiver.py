@@ -14,7 +14,7 @@ from framework.vision.frame_source import FrameSource
 from framework.vision.gesture_backend import GestureBackend
 from framework.vision.models import Perception, Position, VisualTrack, VisualTrackEvent
 from framework.vision.presence_detector import PresenceDetector, PresenceEvent
-from framework.vision.recognizer import FaceRecognizer
+from framework.identity import IdentityService, Recognizer
 
 
 class FaceTracker:
@@ -350,7 +350,8 @@ class Perceiver(BasePerceiver):
     def __init__(
         self,
         source: FrameSource,
-        recognizer: FaceRecognizer,
+        recognizer: Recognizer,
+        identity: IdentityService,
         *,
         face_backend: FaceBackend,
         gesture_backend: GestureBackend,
@@ -366,6 +367,7 @@ class Perceiver(BasePerceiver):
         self.logger = logger or logging.getLogger("Perceiver")
         self._source = source
         self.recognizer = recognizer
+        self.identity = identity
 
         self._face_backend = face_backend
         self._gesture_backend = gesture_backend
@@ -529,11 +531,13 @@ class Perceiver(BasePerceiver):
 
                 face_results = self._face_backend.detect_faces(frame.copy())
 
-                # -- extract face info: (name, bbox, embedding, confidence) --
+                # -- extract face info: (person_id, name, bbox, embedding, ...) --
                 face_dets: list[dict] = []
                 for face in face_results:
-                    name, _score = self.recognizer.match(face.embedding)
+                    pid = self.recognizer.match(face.embedding)
+                    name = self.identity.resolve_name(pid) if pid else None
                     face_dets.append({
+                        "person_id": pid,
                         "name": name,
                         "center": face.center_norm,
                         "bbox": face.bbox,
@@ -542,8 +546,9 @@ class Perceiver(BasePerceiver):
                     })
 
                 # -- face tracking: assign stable track_id + display name --
+                # tracker 的 identity 槽传 person_id（opaque 稳定键）。
                 detections = [
-                    (d["center"][0], d["center"][1], d["name"], d["embedding"])
+                    (d["center"][0], d["center"][1], d["person_id"], d["embedding"])
                     for d in face_dets
                 ]
                 _summary, display_names, track_ids, track_events = self._face_tracker.update(detections)
@@ -552,15 +557,18 @@ class Perceiver(BasePerceiver):
                 positions = []
                 present_tracks: dict[str, tuple[str, bool]] = {}  # track_id → (display_label, is_known)
                 for i, d in enumerate(face_dets):
-                    display_name = (display_names[i] if i < len(display_names) else None) or d["name"]
                     track_id = track_ids[i] if i < len(track_ids) else None
-                    strong_name = d["name"]  # recognizer 命中的强身份
+                    pid = d["person_id"]
+                    strong_name = d["name"]  # person_id → 解析出的显示名
+                    tracker_label = display_names[i] if i < len(display_names) else None
+                    display_name = strong_name or tracker_label or track_id
                     pos = Position(
                         bbox=d["bbox"],
                         center=d["center"],
                         confidence=d["confidence"],
                         embedding=d["embedding"],
                         track_id=track_id,
+                        person_id=pid,
                         display_label=display_name,
                         strong_identity_name=strong_name,
                         is_strong_identity=strong_name is not None,
@@ -579,6 +587,8 @@ class Perceiver(BasePerceiver):
                     for ev in track_events:
                         if ev.type == "track_ended":
                             self._last_pos_by_track.pop(ev.track_id, None)
+                            # track 离场即清临时 encounter(没录入的人不落盘)。
+                            self.identity.drop_encounter(ev.track_id)
                         self._track_events.append(ev)
                 for ev in track_events:
                     self.logger.debug("Perceiver track event: %s track_id=%s strong=%s",

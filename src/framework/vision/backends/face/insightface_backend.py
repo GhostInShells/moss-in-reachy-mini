@@ -20,6 +20,7 @@ class InsightFaceBackend(FaceBackend):
         det_thresh: float = 0.5,
         det_size: Tuple[int, int] = (480, 480),
         providers: List[str] | None = None,
+        model_root: str | None = None,
         logger: logging.Logger | None = None,
     ):
         self._logger = logger or logging.getLogger("InsightFaceBackend")
@@ -27,12 +28,18 @@ class InsightFaceBackend(FaceBackend):
         self._det_thresh = det_thresh
         self._det_size = det_size
         self._providers = providers or ['CoreMLExecutionProvider', 'CPUExecutionProvider']
+        # InsightFace 在 {model_root}/models/{model_name} 下找权重。None 时回落到
+        # 它自带的默认根(~/.insightface),保持向后兼容。
+        self._model_root = model_root
         self._app: FaceAnalysis | None = None
 
     def _ensure_loaded(self) -> None:
         if self._app is not None:
             return
-        self._app = FaceAnalysis(name=self._model_name, providers=self._providers)
+        kwargs = {"name": self._model_name, "providers": self._providers}
+        if self._model_root is not None:
+            kwargs["root"] = self._model_root
+        self._app = FaceAnalysis(**kwargs)
         self._app.prepare(ctx_id=-1, det_thresh=self._det_thresh, det_size=self._det_size)
         self._logger.info("InsightFace model '%s' loaded", self._model_name)
 

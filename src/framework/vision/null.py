@@ -5,39 +5,27 @@
 None 判断即可优雅降级。
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional
 
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.vision.base import BaseFaceRecognizer, BasePerceiver
+from framework.identity import Recognizer
+from framework.vision.base import BasePerceiver
 from framework.vision.models import Perception, VisualTrack, VisualTrackEvent
 from framework.vision.presence_detector import PresenceEvent
 
 
-class NullFaceRecognizer(BaseFaceRecognizer):
-    """空人脸库:无任何已知人脸。"""
+class NullFaceRecognizer(Recognizer):
+    """空识别器:无任何已知人脸,enroll no-op、match 永远 None。"""
 
-    def match(self, embedding: NDArray[np.float32]) -> Tuple[Optional[str], float]:
-        return None, 0.0
+    modality = "face"
 
-    def add(
-        self,
-        name: str,
-        embedding: NDArray[np.float32],
-        metadata: Optional[Dict[str, Any]] = None,
-        save: bool = True,
-    ) -> None:
+    def enroll(self, person_id: str, sample: NDArray[np.float32]) -> None:
         return None
 
-    def remove(self, name: str, save: bool = True) -> bool:
-        return False
-
-    def rename(self, old_name: str, new_name: str, save: bool = True) -> bool:
-        return False
-
-    def get_names(self) -> List[str]:
-        return []
+    def match(self, sample: NDArray[np.float32]) -> Optional[str]:
+        return None
 
 
 class NullPerceiver(BasePerceiver):

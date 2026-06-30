@@ -1,21 +1,16 @@
 import time
 import numpy as np
 
+from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.vision.face_backend import FaceDetectionResult
 from framework.vision.frame_source import FrameSource
 from framework.vision.models import Position, VisualTrack, get_position_by_track_id
+from framework.vision.null import NullFaceRecognizer
 from framework.vision.perceiver import Perceiver
 from framework.vision.presence_detector import PresenceEvent
-from framework.vision.recognizer import FaceRecognizer
 
+from tests.identity.conftest import MemStorage
 from tests.vision.mock_backends import MockFaceBackend, MockGestureBackend
-
-
-class _DummyConfigStorage:
-    def get(self, key: str, default=None):
-        return default or "[]"
-    def exists(self, key: str) -> bool:
-        return False
 
 
 class _DummyFrameSource(FrameSource):
@@ -30,13 +25,19 @@ class _DummyFrameSource(FrameSource):
         self.close_called = True
 
 
+def _make_identity() -> IdentityService:
+    storage = MemStorage()
+    return IdentityService(ProfileStore(storage), [NullFaceRecognizer()], PersonRegistry(storage))
+
+
 def _make_perceiver(face_backend=None, gesture_backend=None, recognizer=None):
     source = _DummyFrameSource()
     if recognizer is None:
-        recognizer = FaceRecognizer(known_faces_storage=_DummyConfigStorage())
+        recognizer = NullFaceRecognizer()
     return Perceiver(
         source=source,
         recognizer=recognizer,
+        identity=_make_identity(),
         face_backend=face_backend or MockFaceBackend(),
         gesture_backend=gesture_backend or MockGestureBackend(),
         fps=30.0,

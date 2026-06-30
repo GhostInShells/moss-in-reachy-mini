@@ -22,6 +22,7 @@ class Position:
     confidence: float = 1.0
     embedding: Optional[NDArray[np.float32]] = None
     track_id: Optional[str] = None
+    person_id: Optional[str] = None
     display_label: Optional[str] = None
     strong_identity_name: Optional[str] = None
     is_strong_identity: bool = False

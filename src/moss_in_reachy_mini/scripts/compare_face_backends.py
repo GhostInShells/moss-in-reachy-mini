@@ -177,7 +177,7 @@ def main() -> int:
             from ghoshell_moss.contracts import LocalWorkspace
             ws_dir = Path(__file__).resolve().parents[1] / ".workspace"
             ws = LocalWorkspace(str(ws_dir))
-            model_dir = ws.assets().sub_storage("vision_models").abspath()
+            model_dir = ws.runtime().sub_storage("models").sub_storage("vision").abspath()
         except Exception:
             model_dir = str(Path.cwd())
     print(f"\n[candidate] extracting with YoloMobileFaceBackend (model_dir={model_dir})...")

@@ -1,15 +1,21 @@
 import asyncio
 import logging
-from pathlib import Path
+import re
 from typing import List
 
 from PIL import Image, ImageDraw, ImageFont
 from ghoshell_moss import Message, Base64Image, Text, PyChannel
-from ghoshell_moss.contracts import Storage, LoggerItf
+from ghoshell_moss.contracts import LoggerItf
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
-from framework.vision.models import Perception, Position
+from framework.identity import IdentityService
+from framework.vision.models import Perception, Position, get_closest_position
 from framework.vision.perceiver import Perceiver
+
+
+# 陌生人占位标签（FaceTracker 给未识别人脸的 display_label）。模型有时会把画面上下文里看到的
+# 这类标签误当成姓名传进 remember——录入必须用用户真实姓名，拦掉占位名。
+_PLACEHOLDER_NAME_RE = re.compile(r"^(visitor|track)(_\d+)?$|^unknown$", re.IGNORECASE)
 
 
 # 已知人绿框、陌生人黄框。名字直接画在框上，让多模态大模型看到"哪张脸是谁"。
@@ -103,13 +109,12 @@ class Vision:
     def __init__(
         self,
         perceiver: Perceiver,
-        storage: Storage,
+        identity: IdentityService,
         appearance_img: Image.Image,
         logger: LoggerItf = None,
     ):
         self.perceiver = perceiver
-        self.face_recognizer = perceiver.recognizer
-        self.vision_storage = storage
+        self.identity = identity
         self.appearance_img = appearance_img
         self.logger = logger or logging.getLogger("Vision")
 
@@ -161,19 +166,43 @@ class Vision:
             )]
         )
 
+    async def remember(self, name: str):
+        """对话中记住眼前这个人。当用户说'记住我叫XX'、'他是XX'、'记住他/她'时调用。
+
+        抓取画面里最近(最大)那张脸现成的特征向量，毫秒级落盘成持久身份，
+        下次进画面即被强识别。无需引导式多帧拍照流程。
+
+        :param name: 这个人的真实姓名
+        """
+        if not name or not name.strip():
+            raise ValueError("记住一个人需要真实姓名")
+        if _PLACEHOLDER_NAME_RE.match(name.strip()):
+            raise ValueError(
+                f"'{name}' 是画面里的陌生人占位标签，不是用户的真实姓名。"
+                "请先开口问用户「怎么称呼你」，拿到真实姓名后再调用 remember。"
+            )
+        perception = self.perceiver.get_latest()
+        if perception is None or not perception.positions:
+            raise ValueError("画面里现在没有人，无法记住")
+        pos = get_closest_position(perception.positions)
+        if pos is None or pos.embedding is None:
+            raise ValueError("没拿到这张脸的特征，请正对镜头再试")
+        track_id = pos.track_id or "track_unknown"
+        pid = self.identity.enroll_from_track(track_id, name.strip(), pos.embedding)
+        self.logger.info("remember: enrolled %s as person_id=%s", name, pid)
+        return f"好的，记住了 {name}"
+
     async def unenroll(self, name: str):
         """
-        用途：删除人脸数据库中的一个用户。
+        用途：删除人脸数据库中的一个用户(软删，可恢复)。
         场景：仅用户主动要求删除.
         :param name: 录入的人名
         """
-        if not name.isascii():
-            raise ValueError("Enrollment name must be Pinyin name or English name")
-
-        if name not in self.face_recognizer.get_names():
+        pid = self.identity.find_by_name(name)
+        if pid is None:
             raise ValueError(f"User {name} is not known")
 
-        self.face_recognizer.remove(name, save=True)
+        self.identity.set_enabled(pid, False)
         return f"Successfully unenrolled {name}"
 
     async def rename(self, old_name: str, new_name: str):
@@ -182,30 +211,27 @@ class Vision:
         :param old_name: 用户当前在人脸库中的名字（必须是已注册的名字）
         :param new_name: 用户想要的新称呼
         """
-        recognizer = self.face_recognizer
-        if not recognizer.rename(old_name, new_name):
+        pid = self.identity.find_by_name(old_name)
+        if pid is None:
             raise ValueError(f"'{old_name}'不在人脸库中，无法改名")
-
-        try:
-            storage: Storage = self.vision_storage.sub_storage("faces")
-            old_dir = Path(storage.abspath()) / old_name
-            new_dir = Path(storage.abspath()) / new_name
-            if old_dir.exists():
-                old_dir.rename(new_dir)
-        except Exception as e:
-            self.logger.warning(f"Failed to rename face image folder: {e}")
+        self.identity.rename(pid, new_name)
+        return f"已将 {old_name} 改名为 {new_name}"
 
     async def context_messages(self):
         msg = Message.new(name="__reachy_mini_vision__").with_content(
             Text(text="This image shows your appearance"),
             Base64Image.from_pil_image(self.appearance_img),
         )
+        present_person_ids: List[str] = []
         perception = self.perceiver.get_latest()
         if perception is not None and perception.image is not None:
             known_names = [
                 pos.display_label or pos.name
                 for pos in perception.positions
                 if pos.is_strong_identity and (pos.display_label or pos.name)
+            ]
+            present_person_ids = [
+                pos.person_id for pos in perception.positions if pos.person_id
             ]
             stranger_labels = [
                 pos.display_label or pos.track_id or "visitor"
@@ -216,6 +242,7 @@ class Vision:
             if known_names:
                 parts.append(
                     f"图中绿框标注的已识别用户: {', '.join(known_names)}，请用他们的名字称呼。"
+                    "(若听觉转写出的名字与此处同音不同字，以此处视觉锁定的名字为准。)"
                 )
             if stranger_labels:
                 parts.append(
@@ -232,16 +259,24 @@ class Vision:
                 Text(text="No vision available")
             )
 
+        known_user_names = [name for _pid, name in self.identity.list_enabled()]
         face_known_user_msg = Message.new(name="__reachy_mini_face_known_user__").with_content(
-            Text(text=f"These are face known users: {', '.join(self.face_recognizer.get_names())}"),
+            Text(text=f"These are face known users: {', '.join(known_user_names)}"),
         )
 
-        return [msg, face_known_user_msg]
+        messages = [msg, face_known_user_msg]
+        # 在场已识别身份的认知注入（name + profile body）
+        messages.extend(
+            Message.new(name="__reachy_mini_person_profile__").with_content(Text(text=t))
+            for t in self.identity.context_messages(present_person_ids)
+        )
+        return messages
 
     def as_channel(self):
         chan = PyChannel(name="vision", description="use camera to look", blocking=True)
         chan.build.command()(self.look)
         chan.build.context_messages(self.context_messages)
+        chan.build.command()(self.remember)
         chan.build.command()(self.rename)
         chan.build.command()(self.unenroll)
         return chan

@@ -19,10 +19,18 @@ class _FakePerceiver:
         return self._p
 
 
+class _FakeIdentity:
+    def list_enabled(self):
+        return []
+
+    def context_messages(self, present_person_ids):
+        return []
+
+
 def _vision(perception):
     return Vision(
         perceiver=_FakePerceiver(perception),
-        storage=None,
+        identity=_FakeIdentity(),
         appearance_img=Image.new("RGB", (8, 8)),
     )
 

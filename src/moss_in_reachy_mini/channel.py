@@ -28,11 +28,9 @@ from moss_in_reachy_mini.components.head_tracker import HeadTracker
 from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.components.sound import Sound
 from moss_in_reachy_mini.components.vision import Vision
-from moss_in_reachy_mini.face_enrollment import FaceEnrollmentService
 from moss_in_reachy_mini.moss import MossInReachyMini
 from moss_in_reachy_mini.state.asleep import AsleepState
 from moss_in_reachy_mini.state.boring import BoringState
-from moss_in_reachy_mini.state.face_enrollment import FaceEnrollmentState
 from moss_in_reachy_mini.state.waken import WakenState
 from moss_in_reachy_mini.video.recorder_channel import VideoRecorder
 
@@ -97,6 +95,7 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     face_perceiver = None
     head_tracker = None
     face_recognizer = None
+    identity = None
     if _vision_models_enabled():
         try:
             from framework.vision.backends.face import create_face_backend
@@ -104,21 +103,28 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
             from framework.vision.frame_source import FrameSource
             from framework.vision.perceiver import Perceiver
             from framework.vision.recognizer import FaceRecognizer
+            from framework.identity import IdentityService, PersonRegistry, ProfileStore
 
             frame_source = container.force_fetch(FrameSource)
 
             # -- face backend selection (env: MOSS_FACE_BACKEND) --
-            # 判断逻辑收敛在工厂里;这里只拿结果,backend 与对应 known_faces 文件配套返回。
+            # 判断逻辑收敛在工厂里;这里只拿结果,backend 与对应 embeddings 文件配套返回。
             face_backend, known_faces_filename = create_face_backend(
-                model_dir=ws.assets().sub_storage("vision_models").abspath(),
+                model_dir=ws.runtime().sub_storage("models").sub_storage("vision").abspath(),
                 logger=log,
             )
+            # -- 统一身份栈(unified-identity):识别(person_id↔embedding)+ 认知(person_id↔name/facts) --
+            identity_storage = ws.runtime().sub_storage("identity")
+            person_registry = PersonRegistry(identity_storage)
+            profile_store = ProfileStore(identity_storage)
             face_recognizer = FaceRecognizer(
-                known_faces_storage=ws.configs().sub_storage("face_recognizer"),
-                known_faces_filename=known_faces_filename,
+                identity_storage=identity_storage,
+                registry=person_registry,
+                backend_filename=known_faces_filename,
             )
+            identity = IdentityService(profile_store, [face_recognizer], person_registry)
             gesture_backend = create_gesture_backend(
-                model_dir=ws.assets().sub_storage("vision_models").abspath(),
+                model_dir=ws.runtime().sub_storage("models").sub_storage("vision").abspath(),
                 logger=log,
             )
             # Trigger synchronous model loading now. This mirrors the old
@@ -130,6 +136,7 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
             face_perceiver = Perceiver(
                 source=frame_source,
                 recognizer=face_recognizer,
+                identity=identity,
                 face_backend=face_backend,
                 gesture_backend=gesture_backend,
                 face_lost_timeout=face_lost_timeout,
@@ -195,27 +202,14 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     boring = BoringState(mini, face_perceiver, logger=log)
     asleep = AsleepState(mini, face_perceiver, logger=log)
 
-    # -- face enrollment --
-    face_enrollment_state = None
-    if face_perceiver is not None and face_recognizer is not None:
-        face_storage = ws.runtime().sub_storage("vision").sub_storage("faces")
-        face_enrollment_service = FaceEnrollmentService(
-            perceiver=face_perceiver,
-            face_recognizer=face_recognizer,
-            storage=face_storage,
-            logger=log,
-        )
-        container.bind(FaceEnrollmentService, face_enrollment_service)
-        face_enrollment_state = FaceEnrollmentState(face_enrollment_service, logger=log)
-
     # -- vision --
     vision = None
-    try:
-        appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
-        vision_storage = ws.runtime().sub_storage("vision")
-        vision = Vision(face_perceiver, vision_storage, appearance_img, logger=log)
-    except Exception as e:
-        log.warning("ReachyMini vision component unavailable: %s", e)
+    if identity is not None:
+        try:
+            appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
+            vision = Vision(face_perceiver, identity, appearance_img, logger=log)
+        except Exception as e:
+            log.warning("ReachyMini vision component unavailable: %s", e)
 
     # -- video recorder (optional, disabled in live_stream to avoid ffmpeg/douyin conflict) --
     video_recorder = None
@@ -235,7 +229,6 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
         waken,
         boring,
         asleep,
-        face_enrollment=face_enrollment_state,
         sound=sound,
         vision=vision,
         music=music,

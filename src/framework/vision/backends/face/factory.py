@@ -28,6 +28,7 @@ def _build_insightface(model_dir: str, logger: logging.Logger) -> Tuple[FaceBack
         model_name="buffalo_m",
         det_thresh=0.5,
         det_size=(480, 480),
+        model_root=model_dir,
         logger=logger,
     )
     return backend, "known_faces.json"

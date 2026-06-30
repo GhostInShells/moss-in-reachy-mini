@@ -1,0 +1,336 @@
+---
+created: 2026-06-30
+depends:
+- visual-track-foundation
+description: identity 模块：把"认识一个人"抽象成识别（recognition）与认知（cognition）两层，由 person_id 连接。
+  一人一目录，聚合人脸、（将来）声纹等识别手段与认知 profiles。核心是让 Lynn 在对话中一句话记住一个人， 不打断对话、不走录入仪式。
+milestone: null
+priority: P1
+status: in-progress
+status_note: Phase 1 + 旧路径清理已交付:identity 模块/FaceRecognizer 迁 person_id/对话中记住/认知注入;删除重型在线录入链路与旧存储。Phase
+  2(关系/纠错)、Phase 3(声纹)未做。详见 FEATURE.md 交付进度与变更段。
+title: Unified Identity
+updated: '2026-06-30'
+---
+
+# Unified Identity
+
+> Use `moss features set-status unified-identity <status> -m "note"` to update state.
+
+## Motivation
+
+核心用户故事只有一句：
+
+> **有人跟 Lynn 说了自己是谁。Lynn 这次记住，下次还能认出来。**
+
+拆成两步：
+
+1. **这次记住**：对方出现 → 说"我是陈老师" → Lynn 当前对话里记住并用上。
+2. **下次认出来**：用户说"记住他" → 录入人脸 → 下次出现视觉层直接认出，带着上次的认知继续聊。
+
+### 为什么现在做
+
+"认识一个人"这件事现在散在多个互不相干的地方：
+
+- 人脸 embedding 在 `configs/face_recognizer/known_faces.json`，key 是姓名字符串。
+- 人脸训练图片在 `runtime/vision/faces/<人名>/`。
+- 录入有两条路径，但都很"重"（见下）。
+- 对这个人的认知（职位、擅长、聊过什么、和谁是什么关系）**根本没有地方存**。
+- 声纹识别还不存在。
+
+这些东西本应围绕"一个人"组织，却被拆成姓名字符串散落各处。缺一个统一的 identity 抽象，就回答不了"关于这个人我知道什么"，也没法把人脸、声纹、认知绑到同一个主体。
+
+## 模块抽象
+
+identity 模块把"认识一个人"分成两层，由 `person_id` 连接：
+
+```text
+              ┌─────────────── 识别层 (Recognition) ───────────────┐
+信号           │                                                    │
+人脸图  ──────▶│  FaceRecognizer   ─┐                               │
+声音    ──────▶│  VoiceRecognizer  ─┼──▶  person_id                 │
+（将来）  ─────▶│  ...               ─┘                               │
+              └────────────────────────────┬───────────────────────┘
+                                            │
+                                            ▼
+              ┌─────────────── 认知层 (Cognition) ─────────────────┐
+              │  Profile(person_id)                                │
+              │    identity/{person_id}/profiles/memory.md         │
+              │    name / aliases / relations / 自由文本认知        │
+              └────────────────────────────────────────────────────┘
+```
+
+**两层的职责边界**：
+
+| 层 | 回答的问题 | 内容 | 可插拔 |
+|----|-----------|------|--------|
+| 识别 Recognition | "画面/声音里这个是谁？" | 把生物信号映射到 `person_id` | 是（face / voice / …） |
+| 认知 Cognition | "关于这个 person 我知道什么？" | name、关系、聊过什么、背景 | 与识别手段无关 |
+
+**核心抽象不变量**：
+
+- `person_id` 是唯一主键。一切识别手段都收敛到它，认知都挂在它下面。
+- 识别手段是**可插拔的并列项**。人脸是第一个，声纹是第二个，它们共享同一个 `person_id` 命名空间——人脸认出 `chen_a3f8`、声纹也认出 `chen_a3f8`，指向同一个人。
+- 认知层**不关心**对方是靠脸还是靠声音认出来的。识别手段增减，认知层不变。
+
+### Recognizer 协议
+
+识别手段统一成一个协议，新增模态只需实现它：
+
+```text
+Recognizer
+  enroll(person_id, sample)      # 录入一个样本到某 person_id
+  match(sample) -> person_id?    # 识别，命中返回 person_id，否则 None
+```
+
+- `FaceRecognizer`：现有 `src/framework/vision/recognizer.py`，key 从姓名迁移到 `person_id`。
+- `VoiceRecognizer`：本期不做，预留协议位。
+
+### 一人一目录
+
+`person_id` 是**目录名**，把一个人的所有模态聚到一起：
+
+```text
+.moss_ws/runtime/identity/{person_id}/
+  profiles/                  # 认知层（独立子目录，便于扩展更多 md）
+    memory.md                #   YAML 头 + 正文认知
+    # 将来可加 relations.md / history.md ...
+  faces/                     # 识别层：人脸样本图
+    001.jpg
+    002.jpg
+  embeddings/                # 识别层：人脸特征向量，按 backend 隔离
+    insightface.json         #   该 backend 的平均 embedding + sample_count
+    # yolo_mobileface.json   #   不同维度（512d/128d）分文件，不互相污染
+  voice/                     # 识别层：声纹样本（预留，本期不做）
+```
+
+一人一目录是完整的：认知（profiles）、人脸图（faces）、人脸特征（embeddings）、声纹（voice）全部聚在这个人的文件夹下。删一个人 = 删一个目录。embedding 不再集中在全局 `known_faces.json`，而是落到各自目录——这才符合"一人一目录"的抽象。认知放 `profiles/` 子目录而非平铺，是为了将来扩展额外 md 时不和 `faces/`·`embeddings/`·`voice/` 混在一层。
+
+## 三条录入路径的定位
+
+录入人脸现在有两条路径，都很"重"。本 feature 新增第三条作为**默认**，并给前两条重新定位。
+
+| 路径 | 现状 | 定位 |
+|------|------|------|
+| 离线 `train_face.py` | 批量读图片目录提取 embedding | **保留**：批量/离线导入工具 |
+| 在线 `FaceEnrollmentState` | 切换对话状态 → 多步引导（正面/左/右）→ train → verify，打断对话 | **降级为"可选精录"**：用户想认真多角度录入时才走 |
+| **对话中记住（新增）** | 不存在 | **默认路径**：一句话，不切状态，用现成 embedding |
+
+### 为什么现有在线路径重
+
+`FaceEnrollmentState` + `FaceEnrollmentService` 的问题：
+
+1. 要**切换到独立对话状态**，正常聊天被打断，是一套"仪式"。
+2. 多轮强引导（一步一句话、禁止并发命令、正面→左→右→train→verify）。
+3. `capture_frame` 把帧存成 jpg → `train` 再 `cv2.imread` 回来 `extract_embedding`。**embedding 算了两遍，中间还落一次磁盘**——而视觉管线每帧本来就已经算好 embedding 了。
+
+### 对话中记住怎么做到轻
+
+关键事实：**embedding 是现成的**。`visual-track-foundation` 之后，每个存活 track 的 `Position.embedding` 一直在内存里（`Perceiver.get_tracks()` 可取），人脸模型在开机时已加载完毕。
+
+所以"对话中记住"不是一次"录入流程"，而是给一个已有向量贴名字：
+
+```text
+正常对话中（不切状态）：
+  用户："记住他"
+  → Ghost: enroll_from_track(track_id, name)
+       ├─ 取 track 当前帧现成的 embedding → FaceRecognizer.enroll()   # 纯内存，立即能认
+       ├─（可选）后台几秒多采几帧不同角度，异步 enroll 增强鲁棒性
+       └─ 异步：存 crop 到 faces/ + 写 profiles/memory.md
+  → Ghost："好，记住啦"   # 对话没断一下
+```
+
+把"重新拍照、重新加载模型、重新提取特征、切换状态"全删了。重的部分（模型加载）开机时一次性付清。`FaceEnrollmentState` 的多角度精录保留为想认真录时的可选路径。
+
+## Key Decisions
+
+### 1. person_id 是中心键，可读 + 防撞
+
+`person_id` = slug 化的 name + 短后缀，例如 `chen_laoshi_a3f8`。目录名扫一眼知道是谁，后缀防同名碰撞。所有 Recognizer 的 key 与 `person_id` 对齐，不再用裸姓名做主键。
+
+### 2. 对话中记住是默认路径，用现成 embedding
+
+不切对话状态，不走多步仪式。`enroll_from_track` 取当前 track 已算好的 embedding 直接 enroll，毫秒级，对话无感。多角度精录降级为可选。
+
+### 3. memory.md = YAML 头 + 正文
+
+```markdown
+---
+name: 陈老师
+aliases: [陈伟]
+role: 教授
+organization: XX大学
+relations:
+  - person_id: wang_a3f8
+    relation: 同事
+face: true
+voice: false
+updated: 2026-06-30
+---
+
+# 陈老师
+
+做机器人教育方向。上次聊过 R1 机器人的运动控制。
+对 RDK X5 板子很熟。喜欢直接聊技术细节。
+```
+
+- **YAML 头**只放需要结构化查询的字段：`name` / `aliases` / `relations` / `face`·`voice` 标记 / 时间戳。
+- **正文**是自由的自然语言认知，Ghost 直接读进 context，也直接往里 append。
+- 人能读能编辑，Ghost 也能读能写。不引入数据库。
+
+### 4. 识别层数据进各自 person 目录，不再全局集中
+
+人脸图（`faces/`）和人脸特征（`embeddings/`）都落到 `identity/{person_id}/` 下，废弃全局 `configs/face_recognizer/known_faces.json` 的集中存储：
+
+- **一人一目录的完整性**：删一个人就是删一个文件夹，认知和识别数据一起走。
+- **embedding 形态**沿用现有 `FaceRecognizer` 模型——每人每 backend 一个**平均 embedding + sample_count**（`add()` 对同一人做增量平均，不存多条）。
+- **backend 隔离**：`embeddings/{backend}.json`，不同维度（insightface 512d / yolo 128d）分文件，不互相污染（替代原来"每 backend 一个全局 json"的隔离方式）。
+- **人脸图可跨 backend 迁移**：换识别模型时从 `faces/` 重算 embedding，重新生成对应 `embeddings/{backend}.json`，无需重新采集。
+- `FaceRecognizer` 改为启动时扫描 `identity/*/embeddings/{backend}.json` 加载，`match` 命中后返回 `person_id`。
+
+### 5. 认知通过 context_messages 注入，不靠主动查询
+
+身份认知像视觉 context 一样每轮刷进 Ghost 上下文，而非让 Ghost 记得调查询命令。Ghost 自然读到"track_3 是陈老师（机器人教育）"。操作类命令（enroll / 记事实 / 纠错）保留为显式入口。
+
+### 6. 没录入的人纯内存，不进 identity 目录
+
+只有 enroll（录样本）才创建持久 `identity/{person_id}/` 目录。没录入的人：运行时内存里临时记 `{track_id: {name?, facts[]}}`，track 离开即清。不落盘、不建目录。
+
+## Proposed Architecture
+
+```text
+Perceiver (visual-track-foundation)
+  │ track_id + 现成 embedding + 人脸 crop + strong_identity_name
+  ▼
+IdentityService
+  ├─ recognizers: [FaceRecognizer, (VoiceRecognizer)]   # 识别层，可插拔
+  ├─ profile_store: identity/{person_id}/profiles/        # 认知层
+  │
+  ├─ enroll_from_track(track_id, name)   # 取现成 embedding → 识别层 enroll + 建认知
+  ├─ remember_fact(person_id, fact)      # 往 memory.md 正文 append
+  ├─ load_profile(person_id)             # 读认知
+  └─ context_messages()                  # 注入当前在场人物认知
+```
+
+## Delivery Phases
+
+### Phase 1：模块骨架 + 对话中记住 + 认知注入
+
+- 建 `src/framework/identity/` 模块：Recognizer 协议、Profile 读写、IdentityService。
+- `identity/{person_id}/profiles/memory.md` 读写（YAML 头 + 正文）。
+- `FaceRecognizer` key 迁移到 `person_id`，纳入 Recognizer 协议。
+- **`enroll_from_track`：对话中一句话记住**——取 track 现成 embedding 直接 enroll，异步存 crop + 写 memory.md，不切状态。
+- 视觉认出 → 加载 memory.md → `context_messages()` 注入。
+- `remember_fact` 往正文追加认知。
+- 没录入的人 encounter 内存表（临时姓名/事实，纯内存）。
+- 理顺/迁移现有 `runtime/vision/faces/` 与 `known_faces.json` 到 person_id 对齐。
+- `FaceEnrollmentState` 重定位为可选精录（保留，不再是唯一在线入口）。
+
+### Phase 2：关系与认知增强
+
+- `relations` 的写入与顺藤摸瓜（"陈老师的同事王总"）。
+- 认知纠错（编辑而非覆盖正文）。
+- 从对话识别"记住他"意图（轻量）。
+- 后台多帧增强 enroll（说"记住"后几秒采多角度异步累积）。
+
+### Phase 3：声纹接入
+
+> **交接自 `speaker-identity-fusion`(声纹能力已跑通,只差接进 identity)。**
+> ECAPA backend、utterance 采集、session 聚类已在 listener 里实跑、真机麦克风验证过。
+> 本 Phase = 把「持久识别」这半边接进 identity,和人脸**完全对称**。
+
+**1. 照 `FaceRecognizer` 抄一个 `VoiceRecognizer`(实现 `identity/recognizer.py` 的 Recognizer 协议):**
+- `modality = "voice"`,落 `identity/{pid}/embeddings/voice_ecapa.json`(192 维平均 embedding
+  + sample_count,增量平均,启动按 registry 加载,`match` 返回 person_id)。
+- 逻辑和 `FaceRecognizer` 一模一样,差别只有维度(192,人脸 insightface 是 512)和文件名。
+  embedding 已 L2 归一化,余弦 = 点积。
+
+**2. `IdentityService` 补 voice enroll 路径:**
+- `enroll_person` / `enroll_from_track` 现在只喂 `_recognizers.get("face")`(service.py:156、184),
+  补一条 voice 槽(拿到 voice embedding 时也 enroll)。
+
+**3. 声纹特征哪来(speaker 侧已现成,别重造):**
+- `from framework.speaker.ecapa_backend import EcapaEmbeddingBackend`
+  (顶层 `framework.speaker` 故意不导出它,避免 import 拉起 torch)。
+- `EcapaEmbeddingBackend(model_dir=<runtime/models/speaker>).embed(UtteranceAudio(pcm_f32, 16000))`
+  → `Optional[NDArray[float32]]`:192 维、L2 归一化、已做静音裁剪;过短/噪声返回 `None`。
+- listener(`.moss_ws/apps/sensors/listener/main.py`)在 SPEECH_FINAL 那刻已算好整句 embedding。
+
+**4. 让 listener 出 `person:` —— 接缝已留好,不用改 speaker:**
+- `SpeakerIdentityService(backend, repo=...)` 的 `repo` 就是注入点。identity 提供一个
+  `VoiceprintRepository` 适配器(接口在 `framework/speaker/voiceprint_repo.py`:
+  `match(embedding) -> (person_id?, display_name?, score)` / `enroll` / `remove` / `list_profiles`),
+  内部转调 `VoiceRecognizer.match` + `IdentityService.resolve_name`。注入后 `attribute()`
+  直接出 `person:<id>` + 名字;现在默认 `NullVoiceprintRepository` 所以只出 `cluster:`。
+
+**5. 唯一的新活——跨进程绑定(fusion 命门):**
+listener 是独立音频进程,有声纹但不知 person_id;vision 知 person_id 但没声纹。要让
+"同一个人的脸和声音绑同一 id",需 vision 把"当前在场/在说话的 person_id"经 Matrix topic
+发出,listener 订阅;某句话期间在场只有一个被人脸认出的人时,自动把这段声纹 enroll 到该
+person_id(无需"请说名字"仪式,正好对上 Key Decision #2「一句话记住」)。consent/删除沿用
+registry 软删(`set_enabled`)。
+
+`identity/{pid}/voice/` 留作原始声纹样本目录(可选,换模型时从样本重算 embedding 用,
+类比人脸的 `faces/`)。
+
+## Acceptance Scenarios
+
+1. 对话中陌生人说"我是陈老师，做机器人教育"，用户说"记住他"，Lynn 不切状态、一句话完成记忆，下次自动认出并提及机器人教育。
+2. 已录入的人再次出现，Lynn 带着 memory.md 认知自然交流，不重新问"你是谁"。
+3. 没录入的陌生人聊完离开，不留任何持久化痕迹。
+4. 用户手动编辑某人 memory.md 正文，Lynn 下次读到更新后的认知。
+5. 换人脸 backend 后，从 `faces/` 图片重算 embedding，无需重新采集。
+6. 用户想认真录入时仍可走 `FaceEnrollmentState` 多角度精录。
+7. （Phase 3）人脸与声纹分别认出同一人，都指向同一 `person_id` 与同一份认知。
+
+## Implementation Notes
+
+- 现有 `FaceRecognizer`（`src/framework/vision/recognizer.py`）以姓名为 key，`known_faces: Dict[str, KnownFace]`，embedding 集中存 `configs/face_recognizer/known_faces.json`，`add()` 对同一人做**增量平均**（`recognizer.py:62-64`，一人一个平均向量 + sample_count，非多条）。本 feature 把 key 迁到 `person_id`，存储从全局单文件改为扫描 `identity/*/embeddings/{backend}.json`。注意保留增量平均语义和 backend 维度隔离（现有靠文件名 `known_faces.json` / `known_faces_yolo_mobileface.json` 隔离，迁移后靠 `embeddings/` 下的 backend 文件名隔离）。
+- 现有在线录入：`FaceEnrollmentState`（`src/moss_in_reachy_mini/state/face_enrollment.py`）+ `FaceEnrollmentService`（`src/moss_in_reachy_mini/face_enrollment/service.py`）。`capture_frame` 存 jpg、`train` 再 `cv2.imread` 重算 embedding——对话中记住路径绕开这套，直接用 `Perceiver.get_tracks()` 里 track 的现成 `Position.embedding`。
+- `Perceiver` 当前缓存的是 `_last_pos_by_track`（含 embedding），但不缓存人脸 crop 图。异步存 crop 需即时从当前帧按 bbox 裁剪，或给 FaceTracker 加每 track 小型图 ring buffer。
+- `visual-track-foundation` 保证画廊 TTL（默认 60s）内同人同 track_id；超时或重启换新 track_id，靠识别层（人脸认出）恢复认知，不靠 track 关联。
+- `train_face.py` 保留为批量离线录入入口。
+
+## 交付进度与变更（2026-06-30）
+
+> 以上为原始设计叙事，保留作历史。本节记录**已交付内容**与**与原设计的偏差**，以实现为准。
+
+### 已交付
+
+- **identity 模块骨架**（`src/framework/identity/`）：`Recognizer` 协议、`ProfileStore`、
+  `PersonRegistry`、`IdentityService`，单测齐全。
+- **`FaceRecognizer` 迁到 person_id**（`src/framework/vision/recognizer.py`）：实现 `Recognizer`
+  协议，按 `identity/{pid}/embeddings/{backend}.json` 存取，启动遍历 `persons.jsonl`(enabled) 加载，
+  增量平均语义保留。
+- **对话中记住（默认轻路径）**：`IdentityService.enroll_from_track` 取 track 现成 embedding 直接
+  enroll，毫秒级、不切状态。`components/vision.py:remember` 是其唯一在线入口。
+- **认知注入**：`context_messages` 把在场已识别人物的 name + 正文每轮刷进上下文；跨模态同音字消歧
+  交给模型（注入「画面里现在是 X」锚点，不在代码层做拼音/aliases）。
+- **数据迁移完成**：旧 `known_faces*.json` + `runtime/vision/faces/` 已迁入 `identity/{pid}/`，
+  `persons.jsonl` 三人（王世奇 / 孙承昱 / 李滨）。迁移脚本已用完删除。
+
+### 与原设计的偏差（以下以实现为准）
+
+1. **认知文件 `memory.md` → `meta.md`**。`profiles/meta.md` = YAML 头 + 正文。
+2. **name 真相源 = `meta.md`，不在 `persons.jsonl`**。`persons.jsonl` 每行只剩
+   `{person_id, enabled}`。`IdentityService` 持一个 person_id→name 内存缓存（启动惰性构建、
+   enroll/rename 增量刷新），让 Perceiver 每帧 `resolve_name` 不读盘。
+3. **YAML 头去掉 `role` / `organization`**。`ProfileMeta` 只留 `name / aliases / relations /
+   face / voice / updated`；职位、组织等写进正文自由文本。
+4. **embeddings 文件名沿用 backend 文件名** `known_faces.json` / `known_faces_yolo_mobileface.json`
+   （非设计草图里的 `insightface.json` / `yolo_mobileface.json`），与机器人实跑一致。
+5. **重型在线录入链路已整段删除**（不是「降级为可选精录」）：`FaceEnrollmentState` +
+   `FaceEnrollmentService` + `start_face_enrollment` 命令 + 引导式 capture/train/verify 全部移除。
+   → **Key Decision 表「在线 FaceEnrollmentState」一行、验收场景 6 作废**。
+   新的在线录入设计（「自然在过程中认识用户」）待定，本期只删不加；轻路径 `remember` 已覆盖基本需求。
+6. **`train_face` 数据源改为 `identity/{pid}/faces/`**：默认按 `persons.jsonl` 遍历重建
+   embedding（有图才清空重录，无图跳过保留既有，避免误删如王世奇这种只有 embedding 无图的人）；
+   仍支持传显式目录录入新人。不再默认扫 `runtime/vision/faces/`。
+7. **旧路径彻底删除**（非「废弃保留备份」）：`runtime/vision/`（含 `faces/`）、
+   `configs/face_recognizer/` 已删；`Vision` 的死参数 `vision_storage` 一并移除。
+   注意 `runtime/models/vision/`（ONNX 模型）是另一路径，未受影响。
+
+### 未完成（后续 Phase）
+
+- Phase 2：relations 写入与顺藤摸瓜、认知纠错、「记住他」意图识别、后台多帧增强 enroll。
+- Phase 3：声纹接入（`VoiceRecognizer` + listener 跨进程绑定 person_id）。
