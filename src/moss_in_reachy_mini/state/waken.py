@@ -126,7 +126,10 @@ class WakenState(BaseReachyState):
 
     async def on_startup(self):
         self._mini.enable_motors()
-        self._mini.wake_up()
+        # 唤醒期间锁住 idle,否则 breathing 第一帧会从尚未落定的歪头姿态起插值,与唤醒动画抢电机
+        self._head.switch_idle_mode("hold")
+        # wake_up 是同步阻塞调用(~2.5s),挪出事件循环执行,await 确保动画跑完再继续
+        await asyncio.to_thread(self._mini.wake_up)
         self._head.switch_idle_mode("breathing")
         self._perceiver.start()
         await self._head_tracker.start()
