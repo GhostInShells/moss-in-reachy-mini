@@ -531,14 +531,13 @@ class Perceiver(BasePerceiver):
 
                 face_results = self._face_backend.detect_faces(frame.copy())
 
-                # -- extract face info: (person_id, name, bbox, embedding, ...) --
+                # -- extract face info: (person_id, bbox, embedding, ...) --
+                # 名字在装配段按轨迹级 sticky pid 解析（见下），这里只出每帧匹配的 person_id。
                 face_dets: list[dict] = []
                 for face in face_results:
                     pid = self.recognizer.match(face.embedding)
-                    name = self.identity.resolve_name(pid) if pid else None
                     face_dets.append({
                         "person_id": pid,
-                        "name": name,
                         "center": face.center_norm,
                         "bbox": face.bbox,
                         "embedding": face.embedding,
@@ -551,17 +550,23 @@ class Perceiver(BasePerceiver):
                     (d["center"][0], d["center"][1], d["person_id"], d["embedding"])
                     for d in face_dets
                 ]
-                _summary, display_names, track_ids, track_events = self._face_tracker.update(detections)
+                summary, display_names, track_ids, track_events = self._face_tracker.update(detections)
 
                 # Build positions with tracked track_id / display label / strong identity
                 positions = []
                 present_tracks: dict[str, tuple[str, bool]] = {}  # track_id → (display_label, is_known)
                 for i, d in enumerate(face_dets):
                     track_id = track_ids[i] if i < len(track_ids) else None
-                    pid = d["person_id"]
-                    strong_name = d["name"]  # person_id → 解析出的显示名
+                    # 轨迹级 sticky 身份：tracker 在识别命中帧把 person_id 记进 display_name 槽，
+                    # 后续识别丢失帧靠空间匹配保活该 track，display_name 仍是那个 person_id。
+                    # 取轨迹级 pid 而非每帧重算的 d["person_id"]——否则丢失帧 pid=None，已认识的人
+                    # 会被降级成陌生人（黄框、不注入认知、display_label 还会泄漏裸 person_id）。
                     tracker_label = display_names[i] if i < len(display_names) else None
-                    display_name = strong_name or tracker_label or track_id
+                    track_pid = tracker_label if (tracker_label and summary.get(tracker_label)) else None
+                    pid = track_pid or d["person_id"]
+                    strong_name = self.identity.resolve_name(pid) if pid else None
+                    # display_label 只用解析出的真名，绝不回退到 tracker_label（那是 person_id）。
+                    display_name = strong_name or track_id
                     pos = Position(
                         bbox=d["bbox"],
                         center=d["center"],
