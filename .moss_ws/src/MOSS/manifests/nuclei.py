@@ -24,7 +24,7 @@ from ghoshell_moss.core.blueprint.mindflow import (
 from ghoshell_moss.core.mindflow.input_signal_nucleus import InputSignalNucleus
 from ghoshell_container import IoCContainer
 
-from moss_in_reachy_mini.mindflow.vision_nucleus import VisionSignalNucleus
+from framework.mindflow.vision_nucleus import VisionSignalNucleus
 
 
 # ── 自定义 Nucleus: 检测"停止"语义的感知核 ──────────────────────────

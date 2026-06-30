@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 
+import miniaudio
 from dotenv import load_dotenv
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.core.blueprint.matrix import Matrix
@@ -14,6 +15,40 @@ from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCapture
 from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 
 load_dotenv()
+
+# 默认麦克风设备名(子串匹配,大小写不敏感)。Reachy Mini 的 USB 声卡。
+# 用 REACHY_AUDIO_DEVICE 覆盖。
+_DEFAULT_CAPTURE_DEVICE = "reachy mini audio"
+
+
+class _DeviceSelectingCaptureSource(MiniAudioCaptureSource):
+    """按设备名显式选输入设备的 MiniAudioCaptureSource。
+
+    框架自带的 _find_device 调了不存在的 miniaudio.Devices().capture(应为
+    get_captures()),必然抛异常退回系统默认设备;默认 device_pattern 又是
+    'blackhole' 虚拟声卡。结果是赌系统默认输入,设错就喂静音。这里用正确的
+    get_captures() 枚举,按 REACHY_AUDIO_DEVICE(默认 reachy mini audio)选,
+    显式 device_id + 格式打开,顺带避免 USB 麦克风冷启动吐静音。
+    """
+
+    def _find_device(self):
+        pattern = os.environ.get("REACHY_AUDIO_DEVICE", _DEFAULT_CAPTURE_DEVICE).strip().lower()
+        if not pattern:
+            return None
+        try:
+            captures = miniaudio.Devices().get_captures()
+        except Exception as e:
+            self._logger.warning("Device enumeration failed: %s → 退回系统默认输入", e)
+            return None
+        for d in captures:
+            if pattern in d["name"].lower():
+                self._logger.info("Audio capture matched device '%s' (pattern=%r)", d["name"], pattern)
+                return d["id"]
+        available = ", ".join(d["name"] for d in captures)
+        self._logger.warning(
+            "未找到匹配 %r 的输入设备 → 退回系统默认。可用设备: %s", pattern, available
+        )
+        return None
 
 async def main(matrix: Matrix) -> None:
     logger = matrix.logger or logging.getLogger("moss.audio_capture")
@@ -54,7 +89,7 @@ async def _create_capture_source(
 
     if force_local:
         logger.info("Audio capture: REACHY_AUDIO_FORCE_LOCAL set → using miniaudio (local mic)")
-        return MiniAudioCaptureSource(transport=transport, config=config)
+        return _DeviceSelectingCaptureSource(transport=transport, config=config)
 
     try:
         from reachy_mini import ReachyMini
@@ -95,7 +130,7 @@ async def _create_capture_source(
     except Exception as e:
         logger.warning("Audio capture: WiFi robot probe failed (%s) → miniaudio fallback", e)
 
-    return MiniAudioCaptureSource(transport=transport, config=config)
+    return _DeviceSelectingCaptureSource(transport=transport, config=config)
 
 
 if __name__ == "__main__":
