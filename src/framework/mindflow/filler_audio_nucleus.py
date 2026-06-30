@@ -174,6 +174,19 @@ class FillerAudioNucleus(AudioNucleus):
         except Exception as e:
             self._logger.warning("Filler Qwen warmup failed (将回退模板): %s", e)
 
+    # -- 两段式打断:incomplete 也带 interrupt ----------------------------------
+
+    def _rebuild_impulse(self) -> Optional[Impulse]:
+        # 父类 AudioNucleus 只在 complete(SPEECH_FINAL)时设 interrupt=True,
+        # 机器人要等用户"说完"才闭嘴。这里补上 stage-1:incomplete(SPEECH_STARTED)
+        # 也设 interrupt=True,让用户一开口就 shell.clear() 停嘴 + 清 TTS 队列。
+        # 关键:只动 interrupt,不碰 thinking_effort —— incomplete 保持正常思考力,
+        # 这样 SPEECH_FINAL 的 complete impulse 被同 id 吸收后能正常回话。
+        impulse = super()._rebuild_impulse()
+        if impulse is not None and not impulse.complete:
+            impulse.interrupt = True
+        return impulse
+
     # -- 派发拦截:complete impulse 走锁外异步 filler ----------------------------
 
     def _notify_impulse(self) -> None:

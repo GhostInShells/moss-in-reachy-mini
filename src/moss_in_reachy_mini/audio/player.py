@@ -60,6 +60,14 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
             self._estimated_end_time += duration
         return self._estimated_end_time
 
+    async def clear(self) -> None:
+        # 基类 clear 只清 player 自己的 _audio_queue;但 worker 线程已经把 chunk
+        # pop 出来 push 进 mixer 的 "tts" 轨(见 _audio_stream_write)。打断时必须
+        # 连 mixer 的 tts 缓冲一起冲掉,否则旧音频会被 mixer 继续播完 —— 表现为
+        # "新一轮响应了、上一轮没停"。source_id 与 _audio_stream_write 的 push 对齐。
+        await super().clear()
+        self.mixer.clear("tts")
+
     def _audio_stream_start(self):
         self.mini.media.start_playing()
 
