@@ -268,55 +268,33 @@ class Vision:
             Text(text="This image shows your appearance"),
             Base64Image.from_pil_image(self.appearance_img),
         )
-        present_person_ids: List[str] = []
         perception = self.perceiver.get_latest()
-        if perception is not None and perception.image is not None:
-            known_names = [
-                pos.display_label or pos.name
-                for pos in perception.positions
-                if pos.is_strong_identity and (pos.display_label or pos.name)
-            ]
-            present_person_ids = [
-                pos.person_id for pos in perception.positions if pos.person_id
-            ]
-            stranger_labels = [
-                pos.display_label or pos.track_id or "visitor"
-                for pos in perception.positions
-                if not pos.is_strong_identity
-            ]
-            parts = ["This image is what you see."]
-            if known_names:
-                parts.append(
-                    f"图中绿框标注的已识别用户: {', '.join(known_names)}，请用他们的名字称呼。"
-                    "(若听觉转写出的名字与此处同音不同字，以此处视觉锁定的名字为准。)"
-                )
-            if stranger_labels:
-                parts.append(
-                    f"图中黄框标注的是未识别的陌生人: {', '.join(stranger_labels)}，不要猜姓名。"
-                )
-            text = " ".join(parts)
-            msg.with_content(
-                Text(text=text)
-            ).with_content(
-                self._annotated_base64_image(perception)
-            )
-        else:
-            msg.with_content(
-                Text(text="No vision available")
-            )
+        if perception is None or perception.image is None:
+            msg.with_content(Text(text="No vision available"))
+            return [msg]
 
-        known_user_names = [name for _pid, name in self.identity.list_enabled()]
-        face_known_user_msg = Message.new(name="__reachy_mini_face_known_user__").with_content(
-            Text(text=f"These are face known users: {', '.join(known_user_names)}"),
-        )
+        present_person_ids = [pos.person_id for pos in perception.positions if pos.person_id]
+        stranger_count = sum(1 for pos in perception.positions if not pos.is_strong_identity)
 
-        messages = [msg, face_known_user_msg]
-        # 在场已识别身份的认知注入（name + profile body）
-        messages.extend(
-            Message.new(name="__reachy_mini_person_profile__").with_content(Text(text=t))
-            for t in self.identity.context_messages(present_person_ids)
+        # 在场已识别人的认知(name[:正文]) + 一跳带出的非在场关联人(自带"不在画面")，
+        # 折成一条高密度描述。已识别者直接由认知行充当点名册，不再单列名单/重复名字。
+        profile_lines = self.identity.context_messages(present_person_ids)
+
+        parts = ["This is what you see now."]
+        if profile_lines:
+            parts.append(
+                "已识别的人(绿框=在场，用名字称呼；听觉转写同音不同字以此视觉为准):\n"
+                + "\n".join(f"· {line}" for line in profile_lines)
+            )
+        if stranger_count:
+            parts.append(f"另有 {stranger_count} 位未识别的人(黄框)，不要猜姓名。")
+        if not profile_lines and not stranger_count:
+            parts.append("画面里现在没有人。")
+
+        msg.with_content(Text(text=" ".join(parts))).with_content(
+            self._annotated_base64_image(perception)
         )
-        return messages
+        return [msg]
 
     def as_channel(self):
         chan = PyChannel(name="vision", description="use camera to look", blocking=True)

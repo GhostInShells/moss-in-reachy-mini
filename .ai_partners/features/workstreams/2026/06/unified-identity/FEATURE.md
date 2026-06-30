@@ -371,6 +371,24 @@ registry 软删(`set_enabled`)。
 - **`Recognizer.merge` 协议**为撞名合并（Phase 2 rename）新增；人脸重写、声纹随 `VoiceRecognizer`
   一并具备；不存样本的模态默认 no-op。
 
+### 跟进修复（2026-06-30，track 级身份贯通 + context 收敛）
+
+- **track 级 sticky 身份（修 person_id 泄漏）**：原先 `Perceiver` 每帧用 `recognizer.match` 重算身份，
+  识别**抖动丢失**的帧里已认识的人会被降级——`person_id=None`、`is_strong_identity=False`、
+  `display_label` 退回 tracker 槽里的**裸 person_id**（如「王世奇_482e」）。后果有二：画面把已识别者
+  画成黄框陌生人；context 把他塞进「未识别陌生人」桶且不注入认知，跨帧自相矛盾。
+  修法（`perceiver.py` 装配段）：身份取**轨迹级** sticky 值——tracker 在命中帧把 person_id 记进
+  track 槽、丢失帧靠空间匹配保活该 track，槽不清。`pid = track_pid or 本帧 pid`，`display_label`
+  只用 `resolve_name(pid)` 解析的真名（绝不回退裸 pid），`is_strong_identity = pid 解析出名字`。
+  语义随之从「这一帧又认出了」变为「这条 track 已确立身份（sticky 到 track 结束/画廊过期）」——
+  这正是 `visual-track-foundation` 的 track 级身份本意。未改 `FaceTracker` / `Position` 契约。
+- **vision context 信息密度收敛**：原先一帧把同一个人拼 3 次（绿框行 + 全量 known-users 名单 +
+  光名字 profile 注入），还混一条与当前画面无关的全量录入名单。改为**单条高密度描述**：已识别者的
+  认知行（`name[:正文]`，含一跳带出的非在场关联人）直接当点名册，删掉 `__face_known_user__` 全量名单
+  和 `__person_profile__` 的光名字独立注入。正文空只留「· 名字」一行，不假装有认知。
+  贴图仍是**整帧标注图**（绿/黄框+名字画在框上），非按人裁的脸 crop——保留空间关系。
+  `identity.context_messages` / `_format_profile` 契约未动。
+
 ### 未完成（后续）
 
 - Phase 2：认知**纠错**（编辑/覆盖正文，现仅追加）、「记住他」意图识别（轻量）、后台多帧增强 enroll。
