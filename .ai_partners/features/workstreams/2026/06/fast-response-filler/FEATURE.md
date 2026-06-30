@@ -1,15 +1,16 @@
 ---
-title: Fast Response Filler
-status: in_progress
-priority: P2
 created: 2026-06-30
-updated: 2026-06-30
 depends: []
-milestone:
-description: >-
-  Mask 3-5s cloud-LLM latency by speaking a neutral filler (text + emotion) the
-  instant speech ends — a local Qwen "reflex brain" picks the filler, the slow
+description: Mask 3-5s cloud-LLM latency by speaking a neutral filler (text + emotion)
+  the instant speech ends — a local Qwen "reflex brain" picks the filler, the slow
   brain continues from it.
+milestone: null
+priority: P2
+status: completed
+status_note: Shipped + live-tested on robot. Intent-classification tuning split out
+  to filler-intent-refinement.
+title: Fast Response Filler
+updated: '2026-06-30'
 ---
 
 # Fast Response Filler
@@ -35,7 +36,6 @@ the *same* explanation stream at t1. One utterance, two brains.
 
 - Core implementation: `src/framework/mindflow/filler_audio_nucleus.py`
   (`FillerAudioNucleus` + `FillerAudioNucleusMeta`).
-- Classifier eval scratch scripts (not committed): `/tmp/filler_eval{2,3,4}.py`.
 
 ## Key Decisions
 
@@ -153,13 +153,9 @@ the *same* explanation stream at t1. One utterance, two brains.
 
 ## Open / Next
 
-- Live test on the robot: filler voice naturalness, motion timing inside the
-  window, and that the slow brain actually continues (no duplicate emoji/restart).
-- Decide on **merging/removing weak buckets**: ATTENTIVE (catch-all, ≈ no value
-  over template) and CHECK (now ≈ THINK after softening). Needs classifier-prompt
-  edit + accuracy re-test on the eval scripts.
-- Re-run the eval scripts with the new intent-over-keyword `head` to confirm the
-  keyword-trap misfires (e.g. "天气" in a non-query) actually dropped.
-- Possibly trim still-presumptuous phrases in EXCITED / PROUD / GRATEFUL (the
-  last is reverse-thanking — robot shouldn't thank the user who thanked it; most
-  already removed).
+Shipped and live-tested on the robot (filler voice naturalness, motion timing
+inside the window, slow brain continues with no duplicate emoji/restart).
+
+Further intent-classification tuning — merging/removing weak buckets (ATTENTIVE,
+CHECK) and trimming presumptuous phrases (EXCITED / PROUD / GRATEFUL) — moved to
+the follow-up workstream `filler-intent-refinement`.
