@@ -20,14 +20,17 @@
 
 import argparse
 import logging
+import math
 import time
 from pathlib import Path
 from typing import List, Optional
 
+import miniaudio
 import numpy as np
-import sounddevice as sd
 import soundfile as sf
+from scipy import signal
 from ghoshell_moss.contracts import LocalWorkspace, Storage
+from ghoshell_moss.contracts.audio import AudioCaptureConfig
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.speaker.contracts import UtteranceAudio
@@ -38,29 +41,69 @@ from framework.speaker.recognizer import VoiceRecognizer
 # .moss_ws 在仓库根目录下；本文件路径为 src/moss_in_reachy_mini/scripts/enroll_voice.py
 _MOSS_WS = Path(__file__).resolve().parents[3] / ".moss_ws"
 
-_RECORD_SR = 16000  # ECAPA 目标采样率,直接按此录,免重采样
+# 录入必须和运行时 listener 走同一条采集通路,否则跨设备/跨采样率 ECAPA 余弦会塌到 ~0.3。
+# 运行时用 miniaudio + AudioCaptureConfig(默认 44100Hz)采集,再重采样到 16k 喂 ECAPA,这里逐字复刻。
+_CAPTURE = AudioCaptureConfig()
+_RECORD_SR = 16000  # ECAPA 目标采样率,采集后重采样到这里
 _AUDIO_SUFFIXES = {".wav", ".flac", ".ogg"}
 
+# 录入提示句:音素覆盖广、长度适中(读完约 5~8s,够 ECAPA 抽稳定声纹)。
+# 给定句子比"随便说"更一致 —— 避免有人只说"你好"这种过短样本,质心更鲁棒。
+_ENROLL_PROMPTS = [
+    "今天天气不错，我们出去走走，顺便买点东西。",
+    "人工智能正在悄悄改变我们的生活和工作方式。",
+    "请你帮我把桌上那本蓝色封面的书递过来。",
+    "春天来了，公园里的花都开了，看上去非常漂亮。",
+    "这个机器人能听懂我说话，还会认真回答我的问题。",
+    "周末的早晨，我喜欢泡一杯热咖啡，安静地读会儿书。",
+]
 
-# --- 麦克风录音(回车控制起止) ---------------------------------------------
+
+def _resample_audio(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
+    """重采样到目标采样率,与 listener main.py 的 _resample_audio 实现一致(resample_poly)。"""
+    if orig_sr == target_sr:
+        return samples
+    g = math.gcd(orig_sr, target_sr)
+    up = target_sr // g
+    down = orig_sr // g
+    return signal.resample_poly(samples.astype(np.float32), up, down).astype(np.int16)
+
+
+# --- 麦克风录音(回车控制起止;走 miniaudio,与运行时同源) -------------------
 
 def _record_until_enter() -> Optional[np.ndarray]:
-    """按回车开始、再按回车停止,返回单声道 float32 PCM @16k(无声返回 None)。"""
+    """按回车开始、再按回车停止。走 miniaudio(同运行时)采 int16,重采样到 16k
+    返回单声道 float32 PCM(无声返回 None)。"""
     input("  ▶ 按回车开始录音…")
-    chunks: List[np.ndarray] = []
+    frames: List[np.ndarray] = []
 
-    def _cb(indata, frames, time_info, status):  # noqa: ANN001 (sounddevice 回调签名)
-        if status:
-            logging.warning("audio status: %s", status)
-        chunks.append(indata.copy())
+    def _gen():
+        while True:
+            data = yield
+            frames.append(np.frombuffer(data, dtype=np.int16).copy())
 
-    with sd.InputStream(samplerate=_RECORD_SR, channels=1, dtype="float32", callback=_cb):
-        input("  ⏺ 录音中… 再按回车停止。")
+    gen = _gen()
+    next(gen)
+    # device_id 不指定 → 默认输入设备:与运行时一致(其 _find_device 在本版 miniaudio 上
+    # 枚举失败回退默认,blackhole pattern 实为死代码),保证 enroll/verify 同一条通路。
+    capture = miniaudio.CaptureDevice(
+        input_format=miniaudio.SampleFormat.SIGNED16,
+        nchannels=_CAPTURE.channels,
+        sample_rate=_CAPTURE.sample_rate,
+        buffersize_msec=_CAPTURE.frame_duration_ms,
+    )
+    capture.start(gen)
+    input("  ⏺ 录音中… 再按回车停止。")
+    capture.stop()
+    capture.close()
 
-    if not chunks:
+    if not frames:
         return None
-    pcm = np.concatenate(chunks, axis=0).reshape(-1).astype(np.float32)
-    return pcm if pcm.size else None
+    raw16 = np.concatenate(frames).reshape(-1).astype(np.int16)  # @capture sr
+    if raw16.size == 0:
+        return None
+    pcm16 = _resample_audio(raw16, _CAPTURE.sample_rate, _RECORD_SR)  # @16k int16
+    return pcm16.astype(np.float32) / 32768.0
 
 
 def _next_wav_path(voice_dir: Path) -> Path:
@@ -79,8 +122,11 @@ def _interactive_enroll(
     """交互式循环:录一段 → 抽特征 → enroll + 存 wav → 问是否继续。"""
     pid: Optional[str] = identity.find_by_name(name)
     enrolled = 0
-    print(f"\n开始为「{name}」录入声纹。可录多段提升鲁棒性。")
+    total = len(_ENROLL_PROMPTS)
+    print(f"\n开始为「{name}」录入声纹。请按提示逐句朗读，至少读完 {total} 句更鲁棒。")
     while True:
+        prompt = _ENROLL_PROMPTS[enrolled % total]
+        print(f"\n第 {enrolled + 1} 段 · 请朗读这句：「{prompt}」")
         pcm = _record_until_enter()
         if pcm is None:
             print("  ✗ 没录到声音，重试这一段。")
@@ -97,7 +143,9 @@ def _interactive_enroll(
         enrolled += 1
         print(f"  ✓ 第 {enrolled} 段已录入 (person_id={pid})，原始音频存 {wav_path.name}")
 
-        if input("  再录一段提升鲁棒性？[Y/n] ").strip().lower() in ("n", "no"):
+        remaining = total - enrolled
+        tip = f"还有 {remaining} 句建议读完" if remaining > 0 else "已读完整组，可继续追加"
+        if input(f"  继续下一句？（{tip}）[Y/n] ").strip().lower() in ("n", "no"):
             break
 
     if enrolled:
