@@ -24,8 +24,6 @@ class VisionSignalNucleus(Nucleus):
         target_signal: str = "vision",
         suppress_seconds: float = 1.0,
         min_priority: Priority = Priority.INFO,
-        default_priority: Priority = Priority.INFO,
-        default_strength: int = 50,
         logger: LoggerItf | None = None,
     ):
         self._name = name
@@ -33,8 +31,6 @@ class VisionSignalNucleus(Nucleus):
         self._target_signal = target_signal
         self._suppress_seconds = suppress_seconds
         self._min_priority = min_priority
-        self._default_priority = default_priority
-        self._default_strength = default_strength
         self._logger = logger
 
         self._latest_impulse: Impulse | None = None
@@ -86,7 +82,7 @@ class VisionSignalNucleus(Nucleus):
             return
 
         # 替换式：直接生成新 impulse，覆盖旧的
-        impulse = self._build_impulse(signal)
+        impulse = Impulse.from_signal(signal, source=self._name)
         with self._lock:
             self._latest_impulse = impulse
 
@@ -121,26 +117,3 @@ class VisionSignalNucleus(Nucleus):
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         self._running = False
         self.clear()
-
-    # -- internal --
-
-    def _build_impulse(self, signal: Signal) -> Impulse:
-        # 视觉事件低优：默认 INFO + strength=50，可被 audio/input 压制
-        priority = signal.priority if signal.priority is not None else self._default_priority
-        strength = signal.strength if signal.strength is not None else self._default_strength
-
-        stale_timeout = signal.stale_timeout
-        if stale_timeout > 0:
-            stale_timeout = stale_timeout - (time.time() - signal.created_at.timestamp())
-
-        return Impulse(
-            source=self._name,
-            trace_id=signal.trace_id or signal.id,
-            priority=priority,
-            strength=strength,
-            messages=signal.messages.copy(),
-            description=signal.description,
-            reaction_instruction=signal.prompt,
-            complete=signal.complete,
-            stale_timeout=stale_timeout,
-        )

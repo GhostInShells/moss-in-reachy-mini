@@ -140,8 +140,6 @@ class VisionSignalNucleusMeta(NucleusMeta):
             target_signal="vision",
             suppress_seconds=1.0,
             min_priority=Priority.INFO,
-            default_priority=Priority.INFO,
-            default_strength=50,
             logger=container.force_fetch(LoggerItf),
         )
 
