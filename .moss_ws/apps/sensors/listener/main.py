@@ -35,6 +35,12 @@ from ghoshell_moss.host.speech.volcengine_asr import VolcengineASR, VolcengineAS
 from ghoshell_moss.message import Message
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, unique_id
 
+from framework.speaker import (
+    NullEmbeddingBackend,
+    SpeakerIdentityService,
+    UtteranceAudio,
+)
+
 # ASR 期望的采样率 (16kHz 是语音识别的行业标准)
 _ASR_SAMPLE_RATE = 16000
 
@@ -57,6 +63,7 @@ async def _audio_generator(
     runtime_window,
     abort_event: asyncio.Event,
     logger: logging.Logger,
+    utterance_chunks: list[np.ndarray] | None = None,
 ) -> AsyncIterable[np.ndarray]:
     """Yield resampled np.ndarray samples from AudioSequentialConsumer.
 
@@ -66,6 +73,10 @@ async def _audio_generator(
 
     Monitors TTS playback state in real time. If TTS starts speaking mid-feed,
     sets ``abort_event`` and stops yielding so ASR receives an early EOF.
+
+    When *utterance_chunks* is given, each yielded 16kHz int16 chunk is also
+    appended to it so the caller can reconstruct the full utterance audio for
+    speaker attribution.
     """
     # Unbounded queue: pump must never block on put(), otherwise cancellation
     # can land inside put() and the None sentinel never reaches the reader.
@@ -93,7 +104,10 @@ async def _audio_generator(
             chunk = await buffer.get()
             if chunk is None:
                 break
-            yield _resample_audio(chunk.samples, orig_sr, target_sr)
+            resampled = _resample_audio(chunk.samples, orig_sr, target_sr)
+            if utterance_chunks is not None:
+                utterance_chunks.append(resampled)
+            yield resampled
     finally:
         pump_task.cancel()
         try:
@@ -214,6 +228,26 @@ async def main(matrix: Matrix) -> None:
     )
     asr = VolcengineASR(config=asr_config, logger=logger)
 
+    # -- speaker attribution (ECAPA 声纹) --
+    # 重模型只在启动时加载一次;权重落在 workspace 的 runtime/models/speaker 下
+    # (经 Workspace 抽象路由,不硬编码裸路径),本地优先离线加载。
+    # 加载失败则优雅降级为 NullEmbeddingBackend,listener 仍正常出 ASR,
+    # speaker_id 退为 unknown。
+    speaker_model_dir = (
+        matrix.workspace.runtime().sub_storage("models").sub_storage("speaker").abspath()
+    )
+    try:
+        from framework.speaker.ecapa_backend import EcapaEmbeddingBackend
+
+        speaker_backend = await asyncio.to_thread(
+            EcapaEmbeddingBackend, model_dir=str(speaker_model_dir)
+        )
+        logger.info("ECAPA speaker backend loaded")
+    except Exception:
+        logger.exception("ECAPA unavailable — speaker attribution falls back to unknown")
+        speaker_backend = NullEmbeddingBackend()
+    speaker_service = SpeakerIdentityService(speaker_backend, session_id=unique_id())
+
     # -- main recognition loop --
     try:
         while True:
@@ -238,6 +272,7 @@ async def main(matrix: Matrix) -> None:
 
             # Each recognize call handles one utterance.
             # The ASR backend (end_window_size) splits on silence.
+            utterance_chunks: list[np.ndarray] = []
             audio_gen = _audio_generator(
                 consumer,
                 capture_config.sample_rate,
@@ -245,6 +280,7 @@ async def main(matrix: Matrix) -> None:
                 runtime_window,
                 abort_event,
                 logger,
+                utterance_chunks,
             )
             _last_asr_text = None
             async for result in _iter_with_silence_timeout(asr.recognize(audio_gen), logger):
@@ -288,18 +324,39 @@ async def main(matrix: Matrix) -> None:
                         )
                         break
 
-                    # 1. Publish SpeechTopic
+                    # 1. Speaker attribution from the accumulated utterance audio.
+                    #    chunks are already 16kHz int16 — ECAPA's target rate.
+                    pcm16 = (
+                        np.concatenate(utterance_chunks)
+                        if utterance_chunks
+                        else np.zeros(0, dtype=np.int16)
+                    )
+                    pcm_f32 = pcm16.astype(np.float32) / 32768.0
+                    attribution = await asyncio.to_thread(
+                        speaker_service.attribute,
+                        UtteranceAudio(pcm_f32, _ASR_SAMPLE_RATE),
+                    )
+                    speaker_id = "unknown" if attribution.is_unknown else attribution.speaker_id
+                    speaker_name = "" if attribution.is_unknown else attribution.speaker_name
+                    logger.info(
+                        "Speaker attribution: id=%s name=%s score=%.3f",
+                        speaker_id,
+                        speaker_name,
+                        attribution.score,
+                    )
+
+                    # 2. Publish SpeechTopic
                     speech_topic = SpeechTopic(
                         text=result.text,
-                        speaker_id="human",
-                        speaker_name="User",
+                        speaker_id=speaker_id,
+                        speaker_name=speaker_name,
                         role="human",
                         timestamp=time.monotonic(),
                     )
                     transport.pub_topic(speech_topic)
                     logger.info("Published SpeechTopic: %s", result.text)
 
-                    # 2. Emit AudioSignal (SPEECH_FINAL) to mindflow
+                    # 3. Emit AudioSignal (SPEECH_FINAL) to mindflow
                     audio_meta = AudioSignal(
                         action=AudioAction.SPEECH_FINAL,
                         speech_topic=speech_topic,

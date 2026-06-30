@@ -4,7 +4,8 @@ depends: []
 description: VAD 切句后 ASR 与声纹 embedding 并行推理，SpeechTopic 直接携带正确的 speaker_id 与 speaker_name，无需异步修正。
 milestone: null
 priority: P1
-status: in-progress
+status: completed
+status_note: Phase 1 跑通并真机验证;持久识别(person:)交给 unified-identity Phase 3
 title: Speaker Identity Fusion
 updated: '2026-06-30'
 ---
@@ -111,19 +112,34 @@ class SpeakerIndex:
 - **关键发现（必须落到产品代码）：embedding 前必须做静音/能量裁剪。** 真实 5s VAD 窗带首尾静音时，同人/异人余弦严重粘连（same-min 减 cross-max gap = **−0.156**，不可分）；做能量裁剪只留有声段后 gap 翻正到 **+0.002**，区分准确率 91%→98%。这正是 Acceptance #5 的最短时长/SNR 门——**不做这步声纹直接不可用**，不是可选优化。
 - 阈值参考：真人音上 `CLUSTER_THRESHOLD ≈ 0.30`；合成音给出的 0.48 偏乐观，**勿直接照搬**。`VERIFY_THRESHOLD` 取更严一档。展会现场声学不同，仍需按实地再校准。
 
-### Phase 1：集成到 Listener
+### Phase 1：集成到 Listener 🚧（进行中，2026-06-30）
 
-- Listener VAD 切句后保存 utterance PCM
-- ASR + embedding 并行推理
-- SpeechTopic 携带正确的 speaker_id
-- 匿名 cluster 在 session 内自动聚类
-- 不登记长期声纹（Phase 2 才做）
+火山 Listener（`.moss_ws/apps/sensors/listener/main.py`）已打通：
 
-### Phase 2：声纹登记闭环
+- ✅ 切句时累积 utterance PCM：`_audio_generator` 把每段 16kHz int16 chunk 顺手写进 `utterance_chunks`，到 `SPEECH_FINAL` 拼成整句音频。
+- ✅ ASR + embedding 串接：`is_final` 那一刻 `SpeakerIdentityService.attribute(UtteranceAudio(...))` 出 `speaker_id`/`speaker_name`，盖到 `SpeechTopic` 与 `SPEECH_FINAL` 信号上，替掉原先写死的 `human`/`User`。
+- ✅ 匿名 cluster 在 session 内自动聚类（`SpeakerIdentityService` 持 `session_id=unique_id()`）。
+- ✅ ECAPA backend 本地离线加载（`runtime/models/speaker/`），加载失败优雅降级为 `NullEmbeddingBackend`，speaker 退 `unknown`，ASR 不受影响。
+- ✅ 真机麦克风验证通过（`moss apps test sensors/listener`，真人说话出 `Speaker attribution: id=cluster:...`）。
+- ⬜ Qwen Listener 尚未接同款链路（目前只接了火山 listener）。
+- 不登记长期声纹（Phase 2 才做）。
 
-- 声纹录入/验证/删除流程
-- 可替换 SpeakerEmbeddingBackend
-- 输出 `person:<id>` 候选
+**模型收敛（配套基建）**：所有运行时模型统一落 `.moss_ws/runtime/models/`，经 Workspace 抽象路由（不硬编码裸路径）——声纹 `runtime/models/speaker/`、视觉 `runtime/models/vision/`（含 InsightFace 的 `models/buffalo_m/`，经 `FaceAnalysis(root=model_dir)`）。加载与「缺失自动下载」走同一 `model_dir`，blob 由 `.gitignore` 挡在库外。
+
+### Phase 2：声纹持久识别 → 归属 unified-identity（不在本 feature 内做）
+
+「认出已登记者 → `person:<id>`」与人脸共享 person_id，归属 unified-identity 的识别层
+（`Recognizer` 协议），**不在 speaker 内自建持久库**。完整交接契约见 `unified-identity`
+FEATURE 的 **Phase 3：声纹接入**。
+
+本 feature 到此只保留 **session 内匿名聚类**（`SpeakerIndex` → `cluster:`）。持久识别
+所需的接缝已经留好、无需改 speaker 代码：
+
+- `SpeakerIdentityService(backend, repo=...)` 的 `repo` 参数就是注入点——identity 侧
+  提供一个 `VoiceprintRepository`（或其适配器，`match(embedding) -> (person_id, name, score)`），
+  注入后 `attribute()` 直接出 `person:` + 名字。现在默认 `NullVoiceprintRepository`，故只出 `cluster:`。
+- `EcapaEmbeddingBackend.embed(UtteranceAudio) -> 192d L2 归一化 embedding`（含静音裁剪）
+  就是声纹特征源，identity 的 `VoiceRecognizer` 直接复用,无需自己碰 torch/ECAPA。
 
 ### Phase 3：空间听觉增强（可选）
 
@@ -149,8 +165,8 @@ class SpeakerIndex:
 
 - 声纹 backend 模型首次加载需独立 benchmark，避免每次 utterance 重新加载。
 - TTS Gate 已减少自识别，但 enrollment 和识别仍应记录质量状态。
-- 本文里的 `SpeechTopic` 是概念名;现实下游类型是 `framework.listener` 的 `Recognition`（`batch_id/text/sentence/is_last/...`），**目前没有** `speaker_id`/`speaker_name` 字段，Phase 1 需在 `Recognition`（或承载它的 topic）上新增。
-- 切句完成钩子 `RecognitionCallback.save_batch(rec, audio)`（`async_volcengine_bm.py:316`）那一刻文本与整段 utterance PCM 同时到齐，是声纹 embedding 的注入点。
+- 下游类型用 `ghoshell_moss.topics.audio` 的 `SpeechTopic`（已含 `speaker_id`/`speaker_name`/`role`/`timestamp` 字段），listener 在 `SPEECH_FINAL` 直接填好,无需在 `Recognition` 上加字段。（早先以为要改 `framework.listener.Recognition`,实际链路走的是 `SpeechTopic`。）
+- 切句完成即 ASR `is_final` 那一刻文本与整段 utterance PCM（`utterance_chunks`）同时到齐，是声纹 embedding 的注入点。
 - ECAPA-TDNN embedding 为 **192 维**（见 `design/phase0_benchmark/REPORT.md`）。
 - session cluster 不自动升级为长期声纹，需用户明确同意。
 - 不用声音推断年龄、性别、健康等敏感属性。
