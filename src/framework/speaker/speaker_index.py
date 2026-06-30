@@ -11,6 +11,7 @@ embedding 约定 **L2 归一化**，余弦相似度 = 点积。
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import numpy as np
@@ -21,6 +22,8 @@ from framework.speaker.voiceprint_repo import (
     NullVoiceprintRepository,
     VoiceprintRepository,
 )
+
+logger = logging.getLogger("moss")
 
 # Phase 0 真实音校准值。
 CLUSTER_THRESHOLD = 0.30  # 同 session 聚类:相似度高于此判为同一人
@@ -65,6 +68,10 @@ class SpeakerIndex:
         cluster_id, cluster_score = self._assign_cluster(emb)
 
         person_id, name, score = self._repo.match(emb)
+        logger.info(
+            "Voiceprint verify: pid=%s name=%s score=%.3f thr=%.2f (cluster=%s/%.3f)",
+            person_id, name, score, self._verify_threshold, cluster_id, cluster_score,
+        )
         if person_id is not None and score > self._verify_threshold:
             return SpeakerAttribution(
                 speaker_id=f"person:{person_id}",

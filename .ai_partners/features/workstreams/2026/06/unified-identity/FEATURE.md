@@ -7,8 +7,8 @@ description: identity 模块：把"认识一个人"抽象成识别（recognition
 milestone: null
 priority: P1
 status: in-progress
-status_note: Phase 1 + 旧路径清理已交付:identity 模块/FaceRecognizer 迁 person_id/对话中记住/认知注入;删除重型在线录入链路与旧存储。Phase
-  2(关系/纠错)、Phase 3(声纹)未做。详见 FEATURE.md 交付进度与变更段。
+status_note: Phase 1 + Phase 2(关系/一跳/撞名合并/remember多陌生人守卫) + Phase 3(声纹离线录入 enroll_voice
+  + 运行时只读 person:) 已交付。剩:认知纠错、记住他意图、声纹真机验证。详见 FEATURE.md 交付段。
 title: Unified Identity
 updated: '2026-06-30'
 ---
@@ -330,7 +330,49 @@ registry 软删(`set_enabled`)。
    `configs/face_recognizer/` 已删；`Vision` 的死参数 `vision_storage` 一并移除。
    注意 `runtime/models/vision/`（ONNX 模型）是另一路径，未受影响。
 
-### 未完成（后续 Phase）
+### Phase 2 已交付（2026-06-30）
 
-- Phase 2：relations 写入与顺藤摸瓜、认知纠错、「记住他」意图识别、后台多帧增强 enroll。
-- Phase 3：声纹接入（`VoiceRecognizer` + listener 跨进程绑定 person_id）。
+- **关系写入 + 一跳顺藤摸瓜**：`IdentityService.add_relation`（单向，两边须在 registry）落
+  `meta.md` 的 `relations`；`context_messages` 沿在场人的出边走**一跳**，带出非在场关联人
+  （`王总(陈老师的同事，当前不在画面):…`）。对话入口 `vision.py:relate`。
+- **认知追加**：`vision.py:note` → `remember_fact` 往正文 append（注：仍是**追加**，
+  「编辑/覆盖纠错」未做，见未完成）。
+- **撞名合并（rename→merge）**：`rename` 改名时若新名已属另一**在线**的人，判定为同一人被录两次
+  （换 backend 重录 / 同音错字），不产生重名，而是 `merge(loser→winner)`：认知并档（正文拼接、
+  loser 名进 winner 别名、关系并集）+ 各模态识别样本并入（`Recognizer.merge`，人脸已实现）+
+  入边改指 winner + loser 软删。person_id 是冻结句柄，winner 目录/id 不动。
+- **别名注入**：`_format_profile` 把 `aliases` 一并注入（`陈老师(又称陈伟):…`），辅助同音消歧。
+- **remember 多陌生人硬限制**：`vision.py:remember` 只在画面里**恰好一个陌生人**（`not
+  is_strong_identity`）时录入，并锁定那个陌生人（不再选「最大的脸」）；出现两张以上陌生面孔直接拒绝。
+  已识别的人不构成歧义。理由：错绑名字污染整个认知层，宁可拒绝也不猜。
+
+### Phase 3 已交付（2026-06-30，离线录入 + 运行时只读）
+
+- **`VoiceRecognizer`**（`src/framework/speaker/recognizer.py`）：镜像 `FaceRecognizer`，
+  `modality="voice"`，落 `identity/{pid}/embeddings/voice_ecapa.json`（192 维增量平均、按 registry
+  加载、`match` 返回 person_id）。新增 `match_score` 返回最近 pid + 原始余弦**不 gating**（阈值交
+  `SpeakerIndex.VERIFY_THRESHOLD` 统一把关，避免双重门限）。
+- **`enroll_voice`**（`service.py`）：与 `enroll_person` 对称，喂 voice recognizer、置 `meta.voice=True`，
+  不动已有正文。
+- **`RecognizerVoiceprintRepository`**（`speaker/voiceprint_repo.py`）：把 `VoiceRecognizer` 适配成
+  `VoiceprintRepository`，`match` → `match_score` + 注入的 `resolve_name`，返回 `(pid, name, raw_score)`。
+- **listener 注入只读 repo**（`.moss_ws/apps/sensors/listener/main.py`）：启动构建 VoiceRecognizer +
+  适配器注入 `SpeakerIdentityService(repo=…)`，运行时**只 match 不写**，达标出 `person:<id>` + 名字。
+- **离线录入脚本**（`src/moss_in_reachy_mini/scripts/enroll_voice.py`）：镜像 `train_face.py`，数据源
+  `identity/{pid}/voice/*.wav`，`EcapaEmbeddingBackend` 抽特征 → `enroll_voice`。三态 CLI（人名重建 /
+  目录录新人 / 缺省遍历重建）。
+
+**与原设计的偏差（Phase 3）：**
+
+- **砍掉跨进程实时绑定**（原「唯一的新活」/「一句话记住声纹」）。改为**离线录入 + 运行时只读**：
+  声纹像人脸一样离线写盘，listener 永不写入。理由：用户明确收敛范围——「录入声纹的离线脚本，
+  只需要运行中使用，不在运行中写入」。vision↔listener 的 Matrix topic 在场同步、运行时自动绑定
+  全部不做。
+- **`Recognizer.merge` 协议**为撞名合并（Phase 2 rename）新增；人脸重写、声纹随 `VoiceRecognizer`
+  一并具备；不存样本的模态默认 no-op。
+
+### 未完成（后续）
+
+- Phase 2：认知**纠错**（编辑/覆盖正文，现仅追加）、「记住他」意图识别（轻量）、后台多帧增强 enroll。
+- Phase 3：声纹 `person:` **真机验证**（离线录入几段 wav → listener 实跑确认出 `person:`）；
+  多角度/跨进程实时绑定明确不做。

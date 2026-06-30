@@ -62,10 +62,13 @@ qwen_asr = [
 
 # 声纹身份(speaker-identity-fusion):ECAPA-TDNN 提取声纹 embedding。
 # 重依赖 opt-in;framework.speaker 核心(聚类/识别)不依赖这些,仅 ecapa_backend 用。
+# sounddevice/soundfile 供离线交互式录入脚本(scripts.enroll_voice)现场录音与读写 wav。
 speaker = [
     "speechbrain==1.1.0",
     "torch==2.12.1",
     "torchaudio==2.11.0",
+    "sounddevice==0.5.5",
+    "soundfile>=0.14.0",
 ]
 
 [tool.uv.sources]

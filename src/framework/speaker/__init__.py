@@ -19,6 +19,7 @@ from framework.speaker.embedding import (
     SpeakerEmbeddingBackend,
     trim_to_voiced,
 )
+from framework.speaker.recognizer import VoiceRecognizer
 from framework.speaker.service import SpeakerIdentityService
 from framework.speaker.speaker_index import (
     CLUSTER_THRESHOLD,
@@ -28,6 +29,7 @@ from framework.speaker.speaker_index import (
 from framework.speaker.voiceprint_repo import (
     InMemoryVoiceprintRepository,
     NullVoiceprintRepository,
+    RecognizerVoiceprintRepository,
     VoiceprintProfile,
     VoiceprintRepository,
 )
@@ -43,9 +45,11 @@ __all__ = [
     "SpeakerIndex",
     "CLUSTER_THRESHOLD",
     "VERIFY_THRESHOLD",
+    "VoiceRecognizer",
     "VoiceprintRepository",
     "NullVoiceprintRepository",
     "InMemoryVoiceprintRepository",
+    "RecognizerVoiceprintRepository",
     "VoiceprintProfile",
     "SpeakerIdentityService",
 ]

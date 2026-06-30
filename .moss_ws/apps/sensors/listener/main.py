@@ -35,10 +35,13 @@ from ghoshell_moss.host.speech.volcengine_asr import VolcengineASR, VolcengineAS
 from ghoshell_moss.message import Message
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, unique_id
 
+from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.speaker import (
     NullEmbeddingBackend,
+    RecognizerVoiceprintRepository,
     SpeakerIdentityService,
     UtteranceAudio,
+    VoiceRecognizer,
 )
 
 # ASR 期望的采样率 (16kHz 是语音识别的行业标准)
@@ -246,7 +249,22 @@ async def main(matrix: Matrix) -> None:
     except Exception:
         logger.exception("ECAPA unavailable — speaker attribution falls back to unknown")
         speaker_backend = NullEmbeddingBackend()
-    speaker_service = SpeakerIdentityService(speaker_backend, session_id=unique_id())
+
+    # 持久声纹识别(person:)：从 identity 库只读加载离线录入的声纹。
+    # 声纹由 `scripts.enroll_voice` 离线写盘，listener 运行时只 match，从不写入。
+    # VoiceRecognizer 启动遍历 persons.jsonl(enabled) 读 embeddings/voice_ecapa.json；
+    # 库里没有声纹则 match 恒空，自然只出匿名 cluster。
+    identity_storage = matrix.workspace.runtime().sub_storage("identity")
+    person_registry = PersonRegistry(identity_storage)
+    profile_store = ProfileStore(identity_storage)
+    voice_recognizer = VoiceRecognizer(identity_storage, person_registry)
+    identity_service = IdentityService(profile_store, [voice_recognizer], person_registry)
+    voiceprint_repo = RecognizerVoiceprintRepository(
+        voice_recognizer, identity_service.resolve_name
+    )
+    speaker_service = SpeakerIdentityService(
+        speaker_backend, repo=voiceprint_repo, session_id=unique_id()
+    )
 
     # -- main recognition loop --
     try:
@@ -365,7 +383,7 @@ async def main(matrix: Matrix) -> None:
                         id=utterance_id,
                         name=audio_meta.signal_name(),
                         priority=Priority.WARNING,
-                        messages=[Message.new().with_content(result.text)],
+                        messages=[Message.new("speech", name=speaker_name or None).with_content(result.text)],
                         description=f"Speech: {result.text}",
                         metadata=audio_meta.model_dump(exclude_defaults=True, exclude_none=True),
                         complete=True,

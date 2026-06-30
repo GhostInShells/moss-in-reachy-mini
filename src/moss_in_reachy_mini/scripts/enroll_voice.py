@@ -1,0 +1,222 @@
+"""交互式离线声纹录入：开麦克风、回车控制起止，让用户现场说话录入声纹。
+
+录入只在这里写盘，运行时(listener)只读。与人脸的 ``train_face.py`` 对称——人脸从
+图片录，声纹现场录音。每段录音抽 ECAPA embedding 增量平均进
+``identity/{pid}/embeddings/voice_ecapa.json``，原始 wav 存
+``identity/{pid}/voice/`` 供换模型时重算(类比人脸的 ``faces/``)。
+
+用法:
+    # 交互式录音录入(新人或给已有人追加声纹)
+    python -m moss_in_reachy_mini.scripts.enroll_voice 李滨
+    python -m moss_in_reachy_mini.scripts.enroll_voice        # 不带名字则交互询问
+
+    # 换模型后从已存 wav 重算 embedding(不录音)
+    python -m moss_in_reachy_mini.scripts.enroll_voice --rebuild 李滨
+    python -m moss_in_reachy_mini.scripts.enroll_voice --rebuild   # 重算所有人
+
+录音手感:按回车开始一段、再按回车停止;一段录完可继续录下一段或结束。多段增量平均
+更鲁棒。每段需 ≥0.4s 有声段(ECAPA 静音门),过短/噪声会被跳过、不计入。
+"""
+
+import argparse
+import logging
+import time
+from pathlib import Path
+from typing import List, Optional
+
+import numpy as np
+import sounddevice as sd
+import soundfile as sf
+from ghoshell_moss.contracts import LocalWorkspace, Storage
+
+from framework.identity import IdentityService, PersonRegistry, ProfileStore
+from framework.speaker.contracts import UtteranceAudio
+from framework.speaker.ecapa_backend import EcapaEmbeddingBackend
+from framework.speaker.embedding import SpeakerEmbeddingBackend
+from framework.speaker.recognizer import VoiceRecognizer
+
+# .moss_ws 在仓库根目录下；本文件路径为 src/moss_in_reachy_mini/scripts/enroll_voice.py
+_MOSS_WS = Path(__file__).resolve().parents[3] / ".moss_ws"
+
+_RECORD_SR = 16000  # ECAPA 目标采样率,直接按此录,免重采样
+_AUDIO_SUFFIXES = {".wav", ".flac", ".ogg"}
+
+
+# --- 麦克风录音(回车控制起止) ---------------------------------------------
+
+def _record_until_enter() -> Optional[np.ndarray]:
+    """按回车开始、再按回车停止,返回单声道 float32 PCM @16k(无声返回 None)。"""
+    input("  ▶ 按回车开始录音…")
+    chunks: List[np.ndarray] = []
+
+    def _cb(indata, frames, time_info, status):  # noqa: ANN001 (sounddevice 回调签名)
+        if status:
+            logging.warning("audio status: %s", status)
+        chunks.append(indata.copy())
+
+    with sd.InputStream(samplerate=_RECORD_SR, channels=1, dtype="float32", callback=_cb):
+        input("  ⏺ 录音中… 再按回车停止。")
+
+    if not chunks:
+        return None
+    pcm = np.concatenate(chunks, axis=0).reshape(-1).astype(np.float32)
+    return pcm if pcm.size else None
+
+
+def _next_wav_path(voice_dir: Path) -> Path:
+    voice_dir.mkdir(parents=True, exist_ok=True)
+    existing = [p for p in voice_dir.iterdir() if p.suffix.lower() in _AUDIO_SUFFIXES]
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    return voice_dir / f"{len(existing) + 1:03d}_{ts}.wav"
+
+
+def _interactive_enroll(
+    backend: SpeakerEmbeddingBackend,
+    identity: IdentityService,
+    identity_storage: Storage,
+    name: str,
+) -> None:
+    """交互式循环:录一段 → 抽特征 → enroll + 存 wav → 问是否继续。"""
+    pid: Optional[str] = identity.find_by_name(name)
+    enrolled = 0
+    print(f"\n开始为「{name}」录入声纹。可录多段提升鲁棒性。")
+    while True:
+        pcm = _record_until_enter()
+        if pcm is None:
+            print("  ✗ 没录到声音，重试这一段。")
+            continue
+        embedding = backend.embed(UtteranceAudio(pcm=pcm, sample_rate=_RECORD_SR))
+        if embedding is None:
+            print("  ✗ 有声段过短或质量不足（需 ≥0.4s 清晰语音），这段不计入，重试。")
+            continue
+
+        pid = identity.enroll_voice(name, embedding, person_id=pid)
+        voice_dir = Path(identity_storage.sub_storage(pid).sub_storage("voice").abspath())
+        wav_path = _next_wav_path(voice_dir)
+        sf.write(str(wav_path), pcm, _RECORD_SR)
+        enrolled += 1
+        print(f"  ✓ 第 {enrolled} 段已录入 (person_id={pid})，原始音频存 {wav_path.name}")
+
+        if input("  再录一段提升鲁棒性？[Y/n] ").strip().lower() in ("n", "no"):
+            break
+
+    if enrolled:
+        print(f"\n完成：{name} 共录入 {enrolled} 段声纹 (person_id={pid})。")
+    else:
+        print(f"\n未录入任何声纹（{name}）。")
+
+
+# --- 从已存 wav 重算(换模型用,不录音) -------------------------------------
+
+def _collect_audio(d: Path) -> List[Path]:
+    if not d.is_dir():
+        return []
+    return sorted(p for p in d.iterdir() if p.is_file() and p.suffix.lower() in _AUDIO_SUFFIXES)
+
+
+def _read_pcm(path: Path) -> Optional[UtteranceAudio]:
+    try:
+        data, sr = sf.read(str(path), dtype="float32", always_2d=False)
+    except Exception as e:
+        print(f"  Skipped {path.name}（无法读取: {e}）")
+        return None
+    if data.ndim > 1:
+        data = data.mean(axis=1).astype(np.float32)
+    return UtteranceAudio(pcm=np.ascontiguousarray(data, dtype=np.float32), sample_rate=int(sr))
+
+
+def _rebuild_person(
+    backend: SpeakerEmbeddingBackend,
+    identity: IdentityService,
+    recognizer: VoiceRecognizer,
+    name: str,
+    person_id: str,
+    voice_dir: Path,
+) -> None:
+    """从 voice/ 现成 wav 重算:有 wav 才先 remove 旧 embedding 再逐条重录;无则跳过。"""
+    files = _collect_audio(voice_dir)
+    if not files:
+        print(f"Skip {name} (person_id={person_id}): {voice_dir} 下无音频，保留既有 embedding")
+        return
+    print(f"Rebuilding {name} (person_id={person_id}) from {len(files)} clips...")
+    recognizer.remove(person_id)
+    count = 0
+    for audio_path in files:
+        utterance = _read_pcm(audio_path)
+        if utterance is None:
+            continue
+        embedding = backend.embed(utterance)
+        if embedding is None:
+            print(f"  Skipped {audio_path.name}（有声段过短或质量不足）")
+            continue
+        identity.enroll_voice(name, embedding, person_id=person_id)
+        count += 1
+        print(f"  Added {audio_path.name}")
+    print(f"  Rebuilt {count} clips for {name}")
+
+
+def main():
+    from dotenv import load_dotenv
+
+    load_dotenv(_MOSS_WS / ".env")
+    logging.basicConfig(level=logging.INFO)
+    ws = LocalWorkspace(str(_MOSS_WS))
+
+    parser = argparse.ArgumentParser(description="交互式声纹录入 / 从样本重算")
+    parser.add_argument("name", nargs="?", default=None, help="要录入的人名（缺省交互询问）")
+    parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="不录音，从 identity/{pid}/voice/ 现成 wav 重算 embedding（换模型用）。"
+             "给 name 则重算该人，否则重算所有人。",
+    )
+    args = parser.parse_args()
+
+    speaker_model_dir = ws.runtime().sub_storage("models").sub_storage("speaker").abspath()
+    backend = EcapaEmbeddingBackend(model_dir=str(speaker_model_dir))
+
+    identity_storage: Storage = ws.runtime().sub_storage("identity")
+    registry = PersonRegistry(identity_storage)
+    profile_store = ProfileStore(identity_storage)
+    voice_recognizer = VoiceRecognizer(identity_storage=identity_storage, registry=registry)
+    identity = IdentityService(profile_store, [voice_recognizer], registry)
+
+    print(f"Workspace: {_MOSS_WS}")
+    print("Backend: embeddings=voice_ecapa.json (ECAPA-TDNN 192d)")
+
+    def voice_dir(pid: str) -> Path:
+        return Path(identity_storage.sub_storage(pid).sub_storage("voice").abspath())
+
+    def name_of(pid: str) -> str:
+        prof = profile_store.load(pid)
+        return prof.meta.name if prof is not None and prof.meta.name else pid
+
+    if args.rebuild:
+        if args.name is not None:
+            pid = identity.find_by_name(args.name)
+            if pid is None:
+                print(f"'{args.name}' 不在身份库中（按姓名没找到 person_id）")
+                return
+            _rebuild_person(backend, identity, voice_recognizer, args.name, pid, voice_dir(pid))
+            return
+        refs = registry.list()
+        if not refs:
+            print("身份库为空（persons.jsonl 无记录）")
+            return
+        for ref in refs:
+            _rebuild_person(
+                backend, identity, voice_recognizer,
+                name_of(ref.person_id), ref.person_id, voice_dir(ref.person_id),
+            )
+        return
+
+    # 默认：交互式录音录入。
+    name = args.name or input("要录入谁的声纹？请输入姓名：").strip()
+    if not name:
+        print("没有姓名，取消。")
+        return
+    _interactive_enroll(backend, identity, identity_storage, name)
+
+
+if __name__ == "__main__":
+    main()

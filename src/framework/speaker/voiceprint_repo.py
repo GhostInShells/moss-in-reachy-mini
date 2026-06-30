@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import numpy as np
 from numpy.typing import NDArray
+
+from framework.speaker.recognizer import VoiceRecognizer
 
 
 @dataclass
@@ -111,3 +113,50 @@ def _l2_normalize(vec: NDArray[np.float32]) -> NDArray[np.float32]:
     if norm == 0.0:
         return arr
     return arr / norm
+
+
+class RecognizerVoiceprintRepository(VoiceprintRepository):
+    """把 unified-identity 的 ``VoiceRecognizer`` 适配成 ``VoiceprintRepository``。
+
+    持久声纹由离线脚本(``scripts.enroll_voice``)写进 ``identity/{pid}/embeddings/``，
+    listener 运行时只读:``match`` 出 ``(person_id, name, raw_score)``，是否达标由
+    ``SpeakerIndex`` 的 VERIFY_THRESHOLD 把关(这里不 gating)。``name_resolver`` 注入
+    ``IdentityService.resolve_name``——disabled 的人返回 None,自然不会被命名。
+    """
+
+    def __init__(
+        self,
+        recognizer: VoiceRecognizer,
+        name_resolver: Callable[[str], Optional[str]],
+    ) -> None:
+        self._recognizer = recognizer
+        self._name_resolver = name_resolver
+
+    def match(
+        self, embedding: NDArray[np.float32]
+    ) -> tuple[Optional[str], Optional[str], float]:
+        person_id, score = self._recognizer.match_score(embedding)
+        if person_id is None:
+            return None, None, 0.0
+        return person_id, self._name_resolver(person_id), score
+
+    def enroll(self, profile: VoiceprintProfile) -> None:
+        self._recognizer.enroll(profile.person_id, profile.embedding)
+
+    def remove(self, person_id: str) -> bool:
+        return self._recognizer.remove(person_id)
+
+    def list_profiles(self) -> list[VoiceprintProfile]:
+        profiles: list[VoiceprintProfile] = []
+        for pid in self._recognizer.get_person_ids():
+            emb = self._recognizer.get_embedding(pid)
+            if emb is None:
+                continue
+            profiles.append(
+                VoiceprintProfile(
+                    person_id=pid,
+                    display_name=self._name_resolver(pid) or "",
+                    embedding=emb,
+                )
+            )
+        return profiles
