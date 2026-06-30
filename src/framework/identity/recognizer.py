@@ -26,3 +26,11 @@ class Recognizer(ABC):
     def match(self, sample: NDArray[np.float32]) -> Optional[str]:
         """识别:命中返回 person_id,否则 None。"""
         ...
+
+    def merge(self, loser_person_id: str, winner_person_id: str) -> None:
+        """把 loser 的样本并入 winner(撞名合并用)。
+
+        默认无操作:不存可合并样本的模态可以不实现。存样本的模态(人脸/声纹)
+        应重写——把 loser 的特征折进 winner、并让 loser 不再被识别命中。
+        """
+        return None

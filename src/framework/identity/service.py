@@ -69,6 +69,53 @@ class IdentityService:
         """往某 person 的 meta.md 正文追加一段认知。"""
         return self._profiles.append_fact(person_id, fact)
 
+    def add_relation(
+        self, person_id: str, other_person_id: str, relation: str
+    ) -> bool:
+        """记一条单向关系 person_id --relation--> other_person_id。两边都须在 registry。"""
+        if self._registry is None:
+            return False
+        if self._registry.get(person_id) is None or self._registry.get(other_person_id) is None:
+            return False
+        return self._profiles.add_relation(person_id, other_person_id, relation) is not None
+
+    def merge(self, loser_person_id: str, winner_person_id: str) -> bool:
+        """把 loser 合并进 winner:认知并档 + 识别样本并入 + 入边改指 + loser 软删。
+
+        撞名去重用(rename 触发)。person_id 是冻结句柄——合并只把 loser 的数据并到
+        winner,winner 的 id/目录不动;loser 软删(可恢复,生物数据留盘)。两边都须
+        在 registry。winner == loser 或任一不存在则不动,返回 False。
+        """
+        if not loser_person_id or not winner_person_id:
+            return False
+        if loser_person_id == winner_person_id:
+            return False
+        if self._registry is None:
+            return False
+        if (
+            self._registry.get(loser_person_id) is None
+            or self._registry.get(winner_person_id) is None
+        ):
+            return False
+
+        # 认知:正文拼接、loser 名进 winner 别名、关系并集
+        self._profiles.merge_into(loser_person_id, winner_person_id)
+        # 识别:各模态把 loser 的样本折进 winner(活跃 backend 当场生效)
+        for recognizer in self._recognizers.values():
+            recognizer.merge(loser_person_id, winner_person_id)
+        # 入边:别人指向 loser 的关系改指 winner
+        for ref in self._registry.list():
+            if ref.person_id in (loser_person_id, winner_person_id):
+                continue
+            self._profiles.repoint_relations(ref.person_id, loser_person_id, winner_person_id)
+        # loser 软删(可恢复)+ 刷名字缓存
+        self._registry.set_enabled(loser_person_id, False)
+        with self._names_lock:
+            if self._names is not None:
+                self._names.pop(loser_person_id, None)
+        logger.info("merged person_id=%s into %s", loser_person_id, winner_person_id)
+        return True
+
     # --- 身份名字解析(真相源 = meta.md,经内存缓存) ---
 
     def resolve_name(self, person_id: str) -> Optional[str]:
@@ -90,9 +137,19 @@ class IdentityService:
         return None
 
     def rename(self, person_id: str, new_name: str) -> bool:
-        """改显示名:仅认知层,person_id / 识别样本 / 目录都不动。写 meta.md + 刷缓存。"""
+        """改显示名:仅认知层,person_id / 识别样本 / 目录都不动。写 meta.md + 刷缓存。
+
+        若 new_name 已属于另一个**在线**的人,说明是同一个人被录了两次(典型:换
+        backend 后重录、同音错字),此时不产生重名——把当前 person_id 合并进那个既有
+        同名人(merge),返回其结果。
+        """
         if self._registry is None or self._registry.get(person_id) is None:
             return False
+        existing = self.find_by_name(new_name)
+        if existing is not None and existing != person_id:
+            ref = self._registry.get(existing)
+            if ref is not None and ref.enabled:
+                return self.merge(person_id, existing)
         profile = self._profiles.load(person_id)
         if profile is None:
             self._profiles.create(person_id, ProfileMeta(name=new_name), "")
@@ -120,14 +177,46 @@ class IdentityService:
         ]
 
     def context_messages(self, present_person_ids: List[str]) -> List[str]:
-        """注入当前在场已录入人物的认知,每人一行。调用方负责把 track 解析成 person_id。"""
+        """注入在场已录入人物的认知;并一跳顺藤摸瓜,带出他们的(非在场)关联人。
+
+        关系是单向的:只沿在场人的出边走一跳。调用方负责把 track 解析成 person_id。
+        """
         lines: List[str] = []
+        present_set = set(present_person_ids)
+        emitted: set[str] = set()
+        cache: Dict[str, Optional[Profile]] = {}
+
+        def prof(pid: str) -> Optional[Profile]:
+            if pid not in cache:
+                cache[pid] = self._profiles.load(pid)
+            return cache[pid]
+
+        # 在场已识别人物
         for person_id in present_person_ids:
             name = self.resolve_name(person_id)
-            if name is None:
+            if name is None or person_id in emitted:
                 continue
-            profile = self._profiles.load(person_id)
-            lines.append(_format_profile(name, profile))
+            lines.append(_format_profile(name, prof(person_id)))
+            emitted.add(person_id)
+
+        # 一跳顺藤摸瓜:在场人 → 沿单向关系带出非在场关联人
+        for person_id in present_person_ids:
+            anchor = self.resolve_name(person_id)
+            profile = prof(person_id)
+            if anchor is None or profile is None:
+                continue
+            for rel in profile.meta.relations:
+                other = rel.person_id
+                if other in present_set or other in emitted:
+                    continue
+                other_name = self.resolve_name(other)
+                if other_name is None:
+                    continue
+                emitted.add(other)
+                other_profile = prof(other)
+                body = other_profile.body.strip() if other_profile else ""
+                tail = f":{body}" if body else ""
+                lines.append(f"{other_name}({anchor}的{rel.relation},当前不在画面){tail}")
         return lines
 
     # --- 对话中记住(默认轻路径) ---
@@ -192,6 +281,36 @@ class IdentityService:
         self._set_cached_name(pid, name)
         return pid
 
+    def enroll_voice(
+        self,
+        name: str,
+        voice_embedding: NDArray[np.float32],
+        person_id: Optional[str] = None,
+    ) -> str:
+        """按姓名录入一段声纹(离线脚本路径)。同名复用已有 person_id,多次调用走增量平均。
+
+        与 ``enroll_person`` 对称,只是喂 voice recognizer、置 ``meta.voice=True``。
+        已有认知正文不动(只翻 voice 标记)。返回该人的 person_id。
+        """
+        if not name:
+            raise ValueError("enroll 需要一个真实姓名")
+        pid = person_id or self.find_by_name(name) or make_person_id(name)
+
+        voice = self._recognizers.get("voice")
+        if voice is not None:
+            voice.enroll(pid, voice_embedding)
+
+        if self._registry is not None and self._registry.get(pid) is None:
+            self._registry.add(PersonRef(person_id=pid))
+        profile = self._profiles.load(pid)
+        if profile is None:
+            self._profiles.create(pid, ProfileMeta(name=name, voice=True), "")
+        elif not profile.meta.voice:
+            profile.meta.voice = True
+            self._profiles.save(profile)
+        self._set_cached_name(pid, name)
+        return pid
+
     # --- encounter 内存表(没录入的人,随 track 生死) ---
 
     def note_encounter_name(self, track_id: str, name: str) -> None:
@@ -216,5 +335,9 @@ class IdentityService:
 
 
 def _format_profile(name: str, profile: Optional[Profile]) -> str:
-    body = profile.body.strip() if profile is not None else ""
-    return f"{name}:{body}" if body else name
+    if profile is None:
+        return name
+    aliases = [a for a in profile.meta.aliases if a]
+    head = f"{name}(又称{'、'.join(aliases)})" if aliases else name
+    body = profile.body.strip()
+    return f"{head}:{body}" if body else head

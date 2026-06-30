@@ -56,3 +56,84 @@ def test_create_persists_to_storage(profile_store: ProfileStore, storage):
     profile_store.create("p_0001", ProfileMeta())
     # meta.md 落在 {person_id}/profiles/ 下(走 Storage,不碰裸路径)
     assert storage.sub_storage("p_0001").sub_storage("profiles").exists("meta.md")
+
+
+def test_add_relation_persists_one_way(profile_store: ProfileStore):
+    profile_store.create("chen_a3f8", ProfileMeta(name="陈老师"))
+    profile_store.add_relation("chen_a3f8", "wang_b2c1", "同事")
+    rels = profile_store.load("chen_a3f8").meta.relations
+    assert len(rels) == 1
+    assert rels[0].person_id == "wang_b2c1"
+    assert rels[0].relation == "同事"
+
+
+def test_add_relation_dedups(profile_store: ProfileStore):
+    profile_store.create("chen_a3f8", ProfileMeta(name="陈老师"))
+    profile_store.add_relation("chen_a3f8", "wang_b2c1", "同事")
+    profile_store.add_relation("chen_a3f8", "wang_b2c1", "同事")
+    assert len(profile_store.load("chen_a3f8").meta.relations) == 1
+
+
+def test_add_relation_distinct_labels_coexist(profile_store: ProfileStore):
+    profile_store.create("chen_a3f8", ProfileMeta(name="陈老师"))
+    profile_store.add_relation("chen_a3f8", "wang_b2c1", "同事")
+    profile_store.add_relation("chen_a3f8", "wang_b2c1", "邻居")
+    assert len(profile_store.load("chen_a3f8").meta.relations) == 2
+
+
+def test_add_relation_missing_person_returns_none(profile_store: ProfileStore):
+    assert profile_store.add_relation("ghost_0000", "wang_b2c1", "同事") is None
+
+
+# -- merge_into / repoint_relations(撞名合并) ------------------------------
+
+def test_merge_into_folds_body_aliases_relations(profile_store: ProfileStore):
+    profile_store.create("winner", ProfileMeta(name="王世奇"), "原认知。")
+    profile_store.create("loser", ProfileMeta(name="王世琪"), "新认知。")
+    profile_store.add_relation("loser", "x_0001", "同事")
+    profile_store.merge_into("loser", "winner")
+    w = profile_store.load("winner")
+    assert "原认知。" in w.body and "新认知。" in w.body
+    assert "王世琪" in w.meta.aliases
+    assert any(r.person_id == "x_0001" and r.relation == "同事" for r in w.meta.relations)
+
+
+def test_merge_into_missing_winner_returns_none(profile_store: ProfileStore):
+    profile_store.create("loser", ProfileMeta(name="L"))
+    assert profile_store.merge_into("loser", "ghost_0000") is None
+
+
+def test_merge_into_drops_winner_self_edge_to_loser(profile_store: ProfileStore):
+    profile_store.create("winner", ProfileMeta(name="W"))
+    profile_store.create("loser", ProfileMeta(name="L"))
+    profile_store.add_relation("winner", "loser", "同事")  # winner→loser 合并后成自环
+    profile_store.merge_into("loser", "winner")
+    assert profile_store.load("winner").meta.relations == []
+
+
+def test_repoint_relations_rewrites_target(profile_store: ProfileStore):
+    profile_store.create("p_0001", ProfileMeta(name="P"))
+    profile_store.add_relation("p_0001", "old", "同事")
+    assert profile_store.repoint_relations("p_0001", "old", "new") is True
+    assert profile_store.load("p_0001").meta.relations[0].person_id == "new"
+
+
+def test_repoint_relations_drops_self_edge(profile_store: ProfileStore):
+    profile_store.create("p_0001", ProfileMeta(name="P"))
+    profile_store.add_relation("p_0001", "old", "同事")
+    assert profile_store.repoint_relations("p_0001", "old", "p_0001") is True
+    assert profile_store.load("p_0001").meta.relations == []
+
+
+def test_repoint_relations_dedups(profile_store: ProfileStore):
+    profile_store.create("p_0001", ProfileMeta(name="P"))
+    profile_store.add_relation("p_0001", "new", "同事")
+    profile_store.add_relation("p_0001", "old", "同事")
+    assert profile_store.repoint_relations("p_0001", "old", "new") is True
+    assert len(profile_store.load("p_0001").meta.relations) == 1
+
+
+def test_repoint_relations_no_change_returns_false(profile_store: ProfileStore):
+    profile_store.create("p_0001", ProfileMeta(name="P"))
+    profile_store.add_relation("p_0001", "x_0001", "同事")
+    assert profile_store.repoint_relations("p_0001", "old", "new") is False

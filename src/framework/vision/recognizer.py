@@ -76,6 +76,34 @@ class FaceRecognizer(Recognizer):
                     best_pid = pid
         return best_pid
 
+    def merge(self, loser_person_id: str, winner_person_id: str) -> None:
+        """把 loser 的人脸特征折进 winner(撞名合并)。
+
+        winner 没样本则直接接管 loser 的;都有则按 sample_count 加权平均。完事把
+        loser 移出内存(不再被 match 命中),但**不删 loser 盘上的文件**——loser 由
+        上层软删,生物数据留盘可恢复。只动当前 backend 的 embedding。
+        """
+        with self._lock:
+            loser = self._embeddings.get(loser_person_id)
+            if loser is None:
+                return
+            winner = self._embeddings.get(winner_person_id)
+            if winner is None:
+                self._embeddings[winner_person_id] = {
+                    "embedding": loser["embedding"].copy(),
+                    "sample_count": loser["sample_count"],
+                }
+            else:
+                total = winner["sample_count"] + loser["sample_count"]
+                winner["embedding"] = (
+                    winner["embedding"] * winner["sample_count"]
+                    + loser["embedding"] * loser["sample_count"]
+                ) / total
+                winner["sample_count"] = total
+            self._embeddings.pop(loser_person_id, None)
+        self._save_person(winner_person_id)
+        logger.info("merged face %s into %s", loser_person_id, winner_person_id)
+
     def remove(self, person_id: str) -> bool:
         """从内存移除并删除 embeddings 文件。注意：软删请走 registry.set_enabled。"""
         with self._lock:

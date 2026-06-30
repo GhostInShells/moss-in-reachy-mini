@@ -9,7 +9,7 @@ from ghoshell_moss.contracts import LoggerItf
 from ghoshell_moss.core.concepts.command import CommandTaskResult
 
 from framework.identity import IdentityService
-from framework.vision.models import Perception, Position, get_closest_position
+from framework.vision.models import Perception, Position
 from framework.vision.perceiver import Perceiver
 
 
@@ -169,8 +169,12 @@ class Vision:
     async def remember(self, name: str):
         """对话中记住眼前这个人。当用户说'记住我叫XX'、'他是XX'、'记住他/她'时调用。
 
-        抓取画面里最近(最大)那张脸现成的特征向量，毫秒级落盘成持久身份，
+        抓取画面里那张脸现成的特征向量，毫秒级落盘成持久身份，
         下次进画面即被强识别。无需引导式多帧拍照流程。
+
+        硬限制：画面里只能有一个我还不认识的人。已认识的人不算（他们已有身份，
+        不构成歧义）；但出现两张以上陌生面孔时无法判定指代哪一位，直接拒绝，
+        避免把名字错绑到旁人身上。
 
         :param name: 这个人的真实姓名
         """
@@ -184,13 +188,55 @@ class Vision:
         perception = self.perceiver.get_latest()
         if perception is None or not perception.positions:
             raise ValueError("画面里现在没有人，无法记住")
-        pos = get_closest_position(perception.positions)
-        if pos is None or pos.embedding is None:
+        # 只对陌生人录入：已识别的人已经有身份，不构成指代歧义。歧义只来自多张
+        # 陌生面孔——此时无法判定用户指哪一位，错绑名字会污染整个认知层，宁可拒绝。
+        strangers = [p for p in perception.positions if not p.is_strong_identity]
+        if not strangers:
+            raise ValueError("画面里的人我都已经认识了，没有需要记住的新面孔")
+        if len(strangers) > 1:
+            raise ValueError(
+                f"画面里有 {len(strangers)} 个我还不认识的人，没法确定你说的是哪一位。"
+                "请让这个人单独正对镜头，其他陌生人先离开画面，再让我记住。"
+            )
+        pos = strangers[0]
+        if pos.embedding is None:
             raise ValueError("没拿到这张脸的特征，请正对镜头再试")
         track_id = pos.track_id or "track_unknown"
         pid = self.identity.enroll_from_track(track_id, name.strip(), pos.embedding)
         self.logger.info("remember: enrolled %s as person_id=%s", name, pid)
         return f"好的，记住了 {name}"
+
+    async def note(self, name: str, fact: str):
+        """记录关于某个已认识的人的认知。当对话里聊到某个已记住的人的信息(职业、喜好、聊过的事、背景)时调用，把这条认知记到他名下，下次见面 Lynn 还记得。
+
+        :param name: 已认识(已录入人脸)的人的名字
+        :param fact: 要记住的一条认知，自然语言一句话
+        """
+        pid = self.identity.find_by_name(name)
+        if pid is None:
+            raise ValueError(f"'{name}'还不在认识的人里，先用 remember 记住这个人，再记关于他的事")
+        if not fact or not fact.strip():
+            raise ValueError("要记的认知不能为空")
+        self.identity.remember_fact(pid, fact.strip())
+        return f"好的，记住了关于 {name} 的事"
+
+    async def relate(self, name: str, other_name: str, relation: str):
+        """记录两个已认识的人之间的关系(单向：name 是 other_name 的 relation)。当用户说「X 是 Y 的同事/朋友/老师」时调用。
+
+        :param name: 关系主语，已认识的人
+        :param other_name: 关系宾语，也必须是已认识(已录入)的人
+        :param relation: 关系描述，如 同事/朋友/老师/丈夫
+        """
+        pid = self.identity.find_by_name(name)
+        if pid is None:
+            raise ValueError(f"'{name}'还不在认识的人里")
+        other = self.identity.find_by_name(other_name)
+        if other is None:
+            raise ValueError(f"'{other_name}'还不在认识的人里，关系两边都得是已记住的人")
+        if not relation or not relation.strip():
+            raise ValueError("关系描述不能为空")
+        self.identity.add_relation(pid, other, relation.strip())
+        return f"好的，记下了 {name} 是 {other_name} 的{relation}"
 
     async def unenroll(self, name: str):
         """
@@ -277,6 +323,8 @@ class Vision:
         chan.build.command()(self.look)
         chan.build.context_messages(self.context_messages)
         chan.build.command()(self.remember)
+        chan.build.command()(self.note)
+        chan.build.command()(self.relate)
         chan.build.command()(self.rename)
         chan.build.command()(self.unenroll)
         return chan

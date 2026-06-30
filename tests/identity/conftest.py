@@ -68,6 +68,11 @@ class FakeRecognizer(Recognizer):
     def match(self, sample: NDArray[np.float32]) -> Optional[str]:
         return self._match_result
 
+    def merge(self, loser_person_id: str, winner_person_id: str) -> None:
+        sample = self.enrolled.pop(loser_person_id, None)
+        if sample is not None and winner_person_id not in self.enrolled:
+            self.enrolled[winner_person_id] = sample
+
     def set_match(self, person_id: Optional[str]) -> None:
         self._match_result = person_id
 
@@ -91,6 +96,11 @@ def registry(storage: MemStorage) -> PersonRegistry:
 @pytest.fixture
 def face_recognizer() -> FakeRecognizer:
     return FakeRecognizer(modality="face")
+
+
+@pytest.fixture
+def voice_recognizer() -> FakeRecognizer:
+    return FakeRecognizer(modality="voice")
 
 
 @pytest.fixture
