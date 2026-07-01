@@ -1,8 +1,7 @@
 # 感知核声明 — Mindflow 输入信号源的声明。
-# 在此文件中定义 NucleusMeta 实例，Matrix 启动时自动发现。
-#
-# 显式继承全局 nuclei，然后追加 mode 专属的：
-from MOSS.manifests.nuclei import *  # noqa: F403
-from ghoshell_moss.core.mindflow.audio_nucleus import AudioNucleusMeta
+from MOSS.manifests.nuclei import *
+from framework.mindflow.filler_audio_nucleus import FillerAudioNucleusMeta
 
-audio_nucleus_factory = AudioNucleusMeta()
+# 填充语音频核 — 在大模型思考前先发一句中性 filler 盖住 LLM 延迟。
+# name()="audio_nucleus",覆盖系统默认 AudioNucleusMeta。
+audio_nucleus_factory = FillerAudioNucleusMeta()
