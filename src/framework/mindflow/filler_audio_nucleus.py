@@ -100,6 +100,13 @@ _FILLER_CONTINUATION_HINT = (
     "用户已经听到了,你的输出会紧接在它后面。"
 )
 
+# 只陈述事实(与 continuation hint 同原则,不加禁令):用户这句话是语音转写的,可能有
+# 同音/近音错别字。让大脑遇到别扭的词按读音结合上下文还原真实意思,别被字面写法带偏。
+_ASR_TRANSCRIPT_HINT = (
+    "另外,用户这句话是语音识别转写成的文本,可能带同音或近音的错别字;"
+    "遇到读起来别扭、不通顺的词,按发音结合上下文理解他真正想说的,别被字面写法带偏。"
+)
+
 
 def _build_classify_system() -> str:
     head = (
@@ -224,8 +231,9 @@ class FillerAudioNucleus(AudioNucleus):
 
     async def _fill_and_notify(self, impulse: Impulse) -> None:
         impulse.logos = self._pin_prefix(impulse) + await self._generate_filler(impulse)
-        # 告诉慢脑:<executing> 是反射脑已替它开口的开头,顺着接着说。
-        impulse.hint = _FILLER_CONTINUATION_HINT
+        # 告诉慢脑:<executing> 是反射脑已替它开口的开头,顺着接着说;
+        # 并提醒用户输入来自 ASR 转写,可能有同音错别字。
+        impulse.hint = _FILLER_CONTINUATION_HINT + _ASR_TRANSCRIPT_HINT
         # 锁外可能已被新信号取代或进入冷静期 —— 派发前再校验一次。
         if (
             self._notify_cb is not None
