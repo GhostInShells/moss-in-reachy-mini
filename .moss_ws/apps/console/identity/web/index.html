@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MOSS · Perception Field</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <!-- 大气层:缓慢流动的极光星云,置于所有内容之后 -->
+  <div class="atmos" aria-hidden="true">
+    <div class="aurora a1"></div>
+    <div class="aurora a2"></div>
+    <div class="aurora a3"></div>
+    <div class="vignette"></div>
+  </div>
+
+  <div class="app">
+    <!-- 舞台:灵魂球 + 视觉舷窗 -->
+    <main class="stage">
+      <header class="stage-top">
+        <span class="eyebrow pywebview-drag-region">MOSS · PERCEPTION FIELD</span>
+        <div class="top-right">
+          <span class="live" id="liveTag">
+            <span class="live-dot" id="liveDot"></span>
+            <span id="liveText">LISTENING</span>
+          </span>
+          <div class="win-ctl" id="winCtl" hidden>
+            <button class="win-btn min" id="winMin" title="最小化"></button>
+            <button class="win-btn close" id="winClose" title="关闭"></button>
+          </div>
+        </div>
+      </header>
+
+      <div class="orb-wrap">
+        <canvas id="orb"></canvas>
+        <div id="orbHint" class="orb-hint">等待 audio_capture 音频流…</div>
+        <div id="transcript" class="transcript" aria-live="polite"></div>
+      </div>
+
+      <section class="vision glass">
+        <div class="vision-body">
+          <iframe id="visionFrame" referrerpolicy="no-referrer"></iframe>
+          <div id="visionFallback" class="vision-fallback">
+            <span class="vf-dot"></span>视觉未启动 · 检测到画面后自动接入…
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 侧栏:在场身份名册 -->
+    <aside class="sidebar glass">
+      <header class="side-head">
+        <div class="side-title">
+          <span class="mono-label">ROSTER</span>
+          <h1>在场身份</h1>
+        </div>
+        <button id="refreshBtn" class="icon-btn" title="刷新">↻</button>
+      </header>
+      <div id="people" class="people"></div>
+    </aside>
+  </div>
+
+  <!-- 照片放大 -->
+  <div id="lightbox" class="lightbox" hidden>
+    <img id="lightboxImg" alt="" />
+  </div>
+
+  <!-- 声纹录入弹层 -->
+  <div id="enrollModal" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-title"><span class="mono-label">ENROLL VOICEPRINT</span><span id="enrollName"></span></div>
+      <div class="modal-prompt" id="enrollPrompt">准备就绪后点「开始」,朗读下面这句话。</div>
+      <div class="modal-status" id="enrollStatus"></div>
+      <div class="modal-actions">
+        <button id="enrollStartBtn" class="btn primary">开始</button>
+        <button id="enrollStopBtn" class="btn" disabled>停止并录入</button>
+        <button id="enrollCloseBtn" class="btn ghost">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

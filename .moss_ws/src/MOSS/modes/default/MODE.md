@@ -4,6 +4,7 @@ apps:
 bringup_apps:
   - sensors/audio_capture
   - sensors/listener
+  - console/identity
 ctml_version: ''
 description: 'Default/通用模式：日常陪伴，中性自然，按用户节奏来'
 name: default
