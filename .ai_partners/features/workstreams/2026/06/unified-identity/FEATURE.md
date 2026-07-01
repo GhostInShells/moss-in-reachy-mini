@@ -8,8 +8,9 @@ milestone: null
 priority: P1
 status: in-progress
 status_note: 'Phase1+2+3 已交付。pin 池重构+声纹接大脑已提交(04cc75d);console/identity 运行时录入+名册面板
-  GUI 已提交(b5f977d);console 再迭代:视觉在场名册+陌生人计数、字幕 UI、退出跟随修复(未提交)。剩:listener
-  端 person: 真机验证、认知纠错。'
+  GUI 已提交(b5f977d);console 迭代:视觉在场名册+陌生人计数、字幕 UI、退出跟随修复(未提交);
+  录入期间 HoldNucleus 占住 attention 挡 ASR + listener 3s stale(未提交)。剩:listener 端
+  person: 真机验证、认知纠错。'
 title: Unified Identity
 updated: '2026-07-01'
 ---
@@ -455,6 +456,41 @@ registry 软删(`set_enabled`)。
   修法:`main.py` 装 SIGTERM/SIGINT handler 触发 `stop_event` 走优雅收尾(保证 `proc.terminate()`
   执行)+ 关窗口 terminate 后等 3s 不退兜底 `kill()`;`window.py` 加父进程死亡看护线程(darwin 上父死后
   ppid 变 1),父没了即 `os._exit(0)` 自杀,覆盖 SIGKILL 情况。真机退 ghost 看窗口随之消失待实测。
+
+### 声纹录入期间挡住 ASR —— HoldNucleus 注意力占位（2026-07-01,未提交）
+
+console 录入时朗读提示句会被 listener ASR 当成用户指令,ghost 跟着响应。修法是引入一个
+通用「注意力占位」核,让录入 app 在整场录入期间主动占住 ghost 的 attention,把同级/低级
+感知输入(ASR 是 WARNING)挡在外面,结束时再解除。
+
+- **`HoldNucleus`（新原语,`src/framework/mindflow/hold_nucleus.py`）**:继承 `BufferNucleus`,
+  default mode 抢占式占用。incomplete 首包(complete=False)产出 incomplete impulse,抢占并
+  占住 attention——`base_attention._loop` 卡在 `wait_any_completed_impulse`,**只占锁不产帧**,
+  期间同级/低级输入在 challenge 里被压制;complete 尾包(同 id)purge 掉 buffer 里的 incomplete
+  首包(抄 `AudioNucleus` SPEECH_FINAL 的做法),使聚合 impulse 变 complete 从而解除占用。
+  `HoldSignalMeta` 优先级 ERROR(压得住 WARNING 的 ASR,CRITICAL/FATAL 安全事件仍穿透),
+  `strength_decay_seconds=60` 兜底防卡死。在 `manifests/nuclei.py` 登记 `hold_nucleus_factory`
+  (`_wire_mindflow` 无 mode 门控,模块级 Meta 即激活)。
+- **关键机制约束(踩坑记录)**:**任何 complete impulse 都必然让 attention 产出正好一帧**
+  (`_loop` line 700 yield → articulator 真跑一次),空 message 也拦不住——「不带 message 就不
+  思考」的假设是错的,description 会成为那一帧的 moment 输入。故**「每段录音 stop 发 complete
+  解锁」会让大脑每段空想一次**。
+- **console 录入流(`enroll_service.py` / `server.py` / `web/app.js`)**:据此收敛为
+  **整场弹层只持有一个 incomplete 占位锁,只在关闭时 complete 一次**——
+  - `occupy()`:整场用一个稳定 `_hold_id`,每段 start 重发同 id 的 incomplete(建立 + 刷新
+    强度衰减计时,让占用跨多段存活);只占锁不产帧。
+  - 每段 **stop:什么都不发**,锁持续挡 ASR → 停止不再触发思考。
+  - 弹层关闭 → `/api/enroll/done` → `notify_done()` 发同 id 的 complete:录过至少一段带
+    「录入完成」message(唯一一帧思考),没录过发空 complete 仅解锁。
+  - `EnrollService` 拿 `matrix.session` 发信号;`add_signal` 必须在事件循环上调(录入 `stop`
+    走 `to_thread`,故信号一律从 aiohttp handler 发)。
+- **listener ASR signal 加 3s stale(`.moss_ws/apps/sensors/listener/main.py`)**:
+  SPEECH_STARTED / SPEECH_FINAL 都带 `stale_timeout=3s`(`LISTENER_SIGNAL_STALE_SECONDS`)。
+  目的是占用解除后,被压制期间堆在 nucleus buffer 里的旧语音包不再挨个回放打扰大脑——
+  超过 3s 未消费即丢弃。
+- **待实测**:真机开 ghost + audio_capture 跑 `moss apps test console/identity`,确认录入提示句
+  到不了大脑、且完成时只触发一次「录入完成」思考;没录成就关弹层的空 complete 空转一帧不产生
+  异常反应。
 
 ### 未完成（后续）
 

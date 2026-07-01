@@ -25,6 +25,7 @@ from ghoshell_moss.core.mindflow.input_signal_nucleus import InputSignalNucleus
 from ghoshell_container import IoCContainer
 
 from framework.mindflow.vision_nucleus import VisionSignalNucleus
+from framework.mindflow.hold_nucleus import HoldNucleusMeta
 
 
 # ── 自定义 Nucleus: 检测"停止"语义的感知核 ──────────────────────────
@@ -148,3 +149,7 @@ class VisionSignalNucleusMeta(NucleusMeta):
 safety_stop_nucleus_factory = SafetyStopNucleusMeta()
 example_nucleus_factory = ExampleNucleusMeta()
 vision_nucleus_factory = VisionSignalNucleusMeta()
+
+# 通用注意力占位核 — 让 app 临时占住 attention 挡住 ASR(如声纹录入),
+# 定义在 framework.mindflow.hold_nucleus,这里只做发现登记。
+hold_nucleus_factory = HoldNucleusMeta()
