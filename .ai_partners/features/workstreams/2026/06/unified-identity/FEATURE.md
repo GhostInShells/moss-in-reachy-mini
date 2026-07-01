@@ -7,9 +7,8 @@ description: identity 模块：把"认识一个人"抽象成识别（recognition
 milestone: null
 priority: P1
 status: in-progress
-status_note: 'Phase1+2+3 已交付。本轮(未提交):认知注入重构为 pin 池(IdentityService 单例化+IdentityChannel
-  挂 main+声纹经 nucleus pin 接大脑),tests/identity 103 passed。声纹离线录入真机数据在盘(王世奇 7wav→192维)。剩:listener
-  端 person: 真机验证、认知纠错。'
+status_note: 'Phase1+2+3 已交付。pin 池重构+声纹接大脑已提交(04cc75d);新增 console/identity 运行时录入+名册面板
+  GUI 已提交(b5f977d)。剩:listener 端 person: 真机验证、认知纠错。'
 title: Unified Identity
 updated: '2026-07-01'
 ---
@@ -390,11 +389,11 @@ registry 软删(`set_enabled`)。
   贴图仍是**整帧标注图**（绿/黄框+名字画在框上），非按人裁的脸 crop——保留空间关系。
   `identity.context_messages` / `_format_profile` 契约未动。
 
-### 认知注入重构为 pin 池 + 声纹接大脑（2026-07-01，工作区已实现·测试通过·**未提交**）
+### 认知注入重构为 pin 池 + 声纹接大脑（2026-07-01，已提交 `04cc75d`）
 
-> 本节记录本轮在途改动（`src/framework/identity/{__init__,service,channel}.py`、
-> `filler_audio_nucleus.py`、`moss_in_reachy_mini/channel.py`、manifests）。代码已在工作区、
-> `tests/identity/` **103 passed**，尚未 commit。
+> 本节记录本轮改动（`src/framework/identity/{__init__,service,channel}.py`、
+> `filler_audio_nucleus.py`、`moss_in_reachy_mini/channel.py`、manifests）。
+> `tests/identity/` **103 passed**，已 commit `04cc75d`。
 
 - **认知注入从「vision 每帧算在场名单」重构为「pin 池」（显式关注的人，注入唯一来源）**：
   - `IdentityService` 新增 pin 池（`deque`：FIFO + 幂等 + 满则挤最老，独立锁），
@@ -416,10 +415,26 @@ registry 软删(`set_enabled`)。
 - **离线录入真机数据已在盘**：`identity/王世奇_482e/` 录 **7 段 wav**（6-30 22:27）→
   `embeddings/voice_ecapa.json`（**192 维、sample_count=7**，增量平均正确）。孙承昱 / 李滨仅人脸。
 
+### identity console app —— 运行时录入 + 名册面板 GUI（2026-07-01，已提交 `b5f977d`）
+
+新增 `console/identity`（`.moss_ws/apps/console/identity/`），把「离线录入 + 只读」补上一个
+**运行时可视化操作面**：pywebview 桌面 app，本进程跑 aiohttp server + 订阅总线，窗口子进程
+独占 Cocoa loop。default 模式 `bringup_apps` 挂 `console/identity`。
+
+- **声纹录入后端**（`enroll_service.py`）：音频源改用总线累积的 `audio/pcm`（`audio_capture`
+  发布，与 listener 同源），停止后重采样 16k → `EcapaEmbeddingBackend` 抽 embedding →
+  `IdentityService.enroll_voice` 写库 + 存 wav。采集参数 / 写盘逻辑 / prompts 全部复用
+  `scripts/enroll_voice.py`（`_ENROLL_PROMPTS` / `_RECORD_SR` / `_resample_audio`），
+  保证 ECAPA 通路与离线脚本完全一致——GUI 录入与离线批量录入是同一条盘上格式。
+  ECAPA 加载慢，后台线程 warmup，未就绪接口返回 not-ready。
+- **identity 名册面板 + 音频波纹圆球**：读 `runtime/identity` 名册，audio/pcm 驱动波纹可视化；
+  前端 iframe 直嵌 `8088` vision_debug_server，人脸/身份调试同屏。
+- **定位**：这是「录入」侧的第三条路径在运行时的落地——不改「listener 运行时只读」的边界
+  （录入仍走显式操作，listener 永不写入），只是把离线脚本的能力搬到一个可点的面板上。
+
 ### 未完成（后续）
 
 - Phase 2：认知**纠错**（编辑/覆盖正文，现仅追加）、「记住他」意图识别（轻量）、后台多帧增强 enroll。
 - Phase 3：声纹 `person:` **真机验证的后半段**——离线写盘半边已在盘验证（王世奇 7 wav→192 维 embedding）;
   剩 **listener 实跑确认吐出 `person:`**（开 listener 让王世奇说话，确认 match 达阈值、`attribute()` 出
   `person:王世奇_482e` + 名字）。目前只王世奇有声纹，验证限他;另两人待补录。跨进程实时绑定明确不做。
-- 本轮 pin 池 / 声纹接大脑改动**尚未提交**。
