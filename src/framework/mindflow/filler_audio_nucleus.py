@@ -83,6 +83,14 @@ FILLER_BUCKETS: dict = {
 # emotion 命令所在通道。CTML 自闭合标签:<reachy_mini:emotion emoji="🤔"/>
 _EMOTION_CHAN = "reachy_mini"
 
+# identity.pin 命令的 CTML 通道路径。identity channel 挂在 main 根下(与 reachy_mini 平级),
+# 全路径就是 "identity",不带躯体前缀 —— 换机体也不用改这里。
+# nucleus 不持有 identity 对象:拿到当前说话人的名字(msg.name,由 listener 的声纹归因写入)
+# 就拼一条 <identity:pin name="X"/> 放在 logos 最前,shell 执行它把此人钉进关注池,下一轮
+# LLM 的 identity context_messages 便带上此人的认知。松耦合:靠名字字符串联通,认不出的
+# 名字 pin 会被静默忽略(IdentityChannel.pin 守卫)。
+_PIN_CHAN = "identity"
+
 # 注入 filler 后写给慢脑的 hint:只陈述事实 —— <executing> 里的话是反射脑已经替它开口说出去的
 # (用户已经听到),它的输出会紧接在后面。不加任何禁令,让模型自己顺着接话。
 # bad case 的根因:command_logos 其实已通过 <executing> 进了 prompt,但模型不知道那是
@@ -210,12 +218,12 @@ class FillerAudioNucleus(AudioNucleus):
 
         # incomplete / 已填好 / Qwen 关闭 → 原样即时派发(关闭时给模板兜底)。
         if self._qwen_enabled is False and impulse.complete and not impulse.logos:
-            impulse.logos = self._pick_filler(impulse)
+            impulse.logos = self._pin_prefix(impulse) + self._pick_filler(impulse)
         self._notify_cb(impulse)
         self._last_notify_time = time.monotonic()
 
     async def _fill_and_notify(self, impulse: Impulse) -> None:
-        impulse.logos = await self._generate_filler(impulse)
+        impulse.logos = self._pin_prefix(impulse) + await self._generate_filler(impulse)
         # 告诉慢脑:<executing> 是反射脑已替它开口的开头,顺着接着说。
         impulse.hint = _FILLER_CONTINUATION_HINT
         # 锁外可能已被新信号取代或进入冷静期 —— 派发前再校验一次。
@@ -228,6 +236,26 @@ class FillerAudioNucleus(AudioNucleus):
             self._last_notify_time = time.monotonic()
 
     # -- filler 生成 -----------------------------------------------------------
+
+    def _pin_prefix(self, impulse: Impulse) -> str:
+        """当前说话人有名字时,拼一条 pin CTML 放 logos 最前(否则空串)。
+
+        名字来自 impulse.messages 里 speech 消息的 ``name``(listener 声纹归因写入)。
+        nucleus 不判断这名字认不认得——直接 pin,IdentityChannel 那边守卫会把认不出的
+        静默忽略。放最前是为了让 shell 先执行 pin,再发声垫话、再进 LLM。
+        """
+        speaker = self._latest_speaker(impulse)
+        if not speaker:
+            return ""
+        return f'<{_PIN_CHAN}:pin name="{speaker}"/>'
+
+    @staticmethod
+    def _latest_speaker(impulse: Impulse) -> str:
+        for msg in reversed(impulse.messages or []):
+            name = getattr(msg, "name", None)
+            if name and name.strip():
+                return name.strip()
+        return ""
 
     async def _generate_filler(self, impulse: Impulse) -> str:
         user_text = self._latest_text(impulse)

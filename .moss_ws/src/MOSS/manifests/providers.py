@@ -23,6 +23,7 @@ from ghoshell_moss.host.fractal.zenoh_fractal import ZenohFractalHubProvider, Ze
 from framework.apps.memory.storage_memory import SimpleMemoryProvider
 from framework.apps.volc_websearch import VolcWebsearchProvider
 from framework.macro.repository import MacroRepositoryProvider
+from framework.identity import IdentityServiceProvider
 
 moss_session_provider = HostSessionProvider()
 
@@ -52,3 +53,4 @@ fractal_node_provider = ZenohFractalCellContractProvider()
 memory_provider = SimpleMemoryProvider()
 websearch_provider = VolcWebsearchProvider()
 macro_repository_provider = MacroRepositoryProvider()
+identity_service_provider = IdentityServiceProvider()

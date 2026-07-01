@@ -7,10 +7,14 @@
 
 import logging
 import threading
-from typing import Dict, List, Optional
+from collections import deque
+from typing import Deque, Dict, List, Optional
 
 import numpy as np
 from numpy.typing import NDArray
+
+from ghoshell_container import IoCContainer, Provider
+from ghoshell_moss.contracts.workspace import Workspace
 
 from framework.identity.models import Encounter, Profile, ProfileMeta
 from framework.identity.person_id import make_person_id
@@ -27,6 +31,7 @@ class IdentityService:
         profile_store: ProfileStore,
         recognizers: Optional[List[Recognizer]] = None,
         registry: Optional[PersonRegistry] = None,
+        pin_capacity: int = 5,
     ) -> None:
         self._profiles = profile_store
         self._registry = registry
@@ -39,6 +44,22 @@ class IdentityService:
         # 启动惰性构建(遍历 registry + 读各自 meta.md),enroll/rename 时增量刷新。
         self._names: Optional[Dict[str, str]] = None
         self._names_lock = threading.Lock()
+        # pin 池:"当前关注的人"的显式共享状态(person_id)。视觉认出 / nucleus 拼 CTML
+        # 都往里 pin,认知注入(pinned_context)只 dump 这个池。FIFO + 幂等,满则挤最老。
+        # 感知线程与 CTML 派发路径并发访问,单独一把锁。
+        self._pinned: Deque[str] = deque(maxlen=max(1, pin_capacity))
+        self._pin_lock = threading.Lock()
+
+    @property
+    def registry(self) -> Optional[PersonRegistry]:
+        """暴露 registry,供机体侧构建识别器时复用同一实例(别另起一个读同份盘的副本)。"""
+        return self._registry
+
+    def add_recognizer(self, recognizer: Recognizer) -> None:
+        """挂一个识别器(按 modality 键)。机体在 bootstrap 里把人脸/声纹识别器加进来 ——
+        Provider 造的是 body-agnostic 的认知底座(无识别器),识别手段由机体侧注入。
+        在 perceiver 起线程前调用,无并发。"""
+        self._recognizers[recognizer.modality] = recognizer
 
     # --- 名字缓存(真相源 = meta.md,缓存供高频解析) ---
 
@@ -175,6 +196,49 @@ class IdentityService:
             (r.person_id, cache.get(r.person_id, ""))
             for r in self._registry.list(enabled_only=True)
         ]
+
+    # --- pin 池(当前关注的人,认知注入的唯一来源) ---
+    # 核心保持同步:主力写入方是 Perceiver 的感知线程(每帧调,无事件循环),纯内存
+    # deque 操作无 I/O,threading.Lock 才能同时接住"同步线程 + async channel"两边。
+    # async 边界放在 IdentityChannel 层(command / context_messages 是 async 壳)。
+
+    def pin(self, person_id: str) -> None:
+        """把一个人钉进关注池(幂等)。已在池则移到队尾刷新最近性,不新增格子;
+        不在则入池,满则挤掉最老的(deque maxlen)。disabled / 空 id 不入池。"""
+        if not person_id:
+            return
+        if self._registry is not None:
+            ref = self._registry.get(person_id)
+            if ref is None or not ref.enabled:
+                return
+        with self._pin_lock:
+            if person_id in self._pinned:
+                self._pinned.remove(person_id)
+            self._pinned.append(person_id)
+
+    def unpin(self, person_id: str) -> None:
+        """从关注池移除某人(可选,离场无需调用——FIFO 会自然汰换)。"""
+        with self._pin_lock:
+            if person_id in self._pinned:
+                self._pinned.remove(person_id)
+
+    def pinned_person_ids(self) -> List[str]:
+        with self._pin_lock:
+            return list(self._pinned)
+
+    def pinned_context(self) -> List[str]:
+        """pin 池对外的体现:每个在池且在线的人一行认知(name[:正文])。
+
+        与 ``context_messages`` 不同:pin 是**显式关注**,不做一跳顺藤摸瓜——你 pin 谁
+        就给谁的信息,不自动扩散到关联人。disabled 的人(resolve_name→None)自动跳过。
+        """
+        lines: List[str] = []
+        for pid in self.pinned_person_ids():
+            name = self.resolve_name(pid)
+            if name is None:
+                continue
+            lines.append(_format_profile(name, self._profiles.load(pid)))
+        return lines
 
     def context_messages(self, present_person_ids: List[str]) -> List[str]:
         """注入在场已录入人物的认知;并一跳顺藤摸瓜,带出他们的(非在场)关联人。
@@ -341,3 +405,22 @@ def _format_profile(name: str, profile: Optional[Profile]) -> str:
     head = f"{name}(又称{'、'.join(aliases)})" if aliases else name
     body = profile.body.strip()
     return f"{head}:{body}" if body else head
+
+
+class IdentityServiceProvider(Provider[IdentityService]):
+    """IoC 单例:body-agnostic 的身份认知底座(person_id↔name/facts + pin 池)。
+
+    只依赖 workspace 的 ``identity`` 存储,不含任何识别器 —— 人脸/声纹识别器由机体侧在
+    bootstrap 里 ``add_recognizer`` 注入。单例保证视觉 perceiver、identity channel、
+    (将来)其它感知源拿到**同一个**实例,pin 池与名字缓存才是一份共享状态。
+    """
+
+    def singleton(self) -> bool:
+        return True
+
+    def factory(self, con: IoCContainer) -> IdentityService:
+        ws = con.force_fetch(Workspace)
+        storage = ws.runtime().sub_storage("identity")
+        registry = PersonRegistry(storage)
+        profile_store = ProfileStore(storage)
+        return IdentityService(profile_store, [], registry)

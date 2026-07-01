@@ -20,6 +20,7 @@ from ghoshell_moss.channels.app_store_channel import AppStoreChannel
 from framework.apps.memory.storage_memory import memory_chan
 from framework.apps.volc_websearch import websearch_chan
 from framework.macro.commands import run_macro, save_macro
+from framework.identity import identity_chan
 
 main = new_shell_main_channel(description="Default MOSS main channel with app store")
 
@@ -44,6 +45,8 @@ main.import_channels(MCPHubChannel(name='mcp', scopes=['ghost', 'mode']))
 # -- Channels ----------------------------------------------------
 main.import_channels(memory_chan)
 main.import_channels(websearch_chan)
+# -- identity(挂 main、与 reachy_mini 平级的 body-agnostic channel)--
+main.import_channels(identity_chan)
 # -- macro --------------------------------------------------
 main.build.add_command(new_command(save_macro, name="save_macro", always_observe=True))
 main.build.add_command(new_command(run_macro, name="run_macro", always_observe=True))

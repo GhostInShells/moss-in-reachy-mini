@@ -19,6 +19,8 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from PIL import Image
 from reachy_mini import ReachyMini
 
+from framework.identity import IdentityService
+
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
 from moss_in_reachy_mini.components.antennas import Antennas
@@ -91,11 +93,18 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     mini = container.force_fetch(ReachyMini)
     mode_name = container.force_fetch(Matrix).mode_name
 
+    # -- 统一身份栈(unified-identity):从 IoC 拿共享单例,不在此新建 --
+    # IdentityService 由 IdentityServiceProvider 造成单例(body-agnostic 认知底座,自带
+    # registry + profile_store + pin 池)。identity channel 与视觉 perceiver force_fetch 到
+    # 的是**同一个**实例 —— pin 池是二者的交汇点(视觉认出往里 pin,channel 读同一池)。
+    # 机体侧只往里注入人脸识别器(add_recognizer),Provider 本身不含任何识别手段。
+    identity = container.force_fetch(IdentityService)
+    identity_storage = ws.runtime().sub_storage("identity")
+
     # -- vision pipeline (optional) --
     face_perceiver = None
     head_tracker = None
     face_recognizer = None
-    identity = None
     if _vision_models_enabled():
         try:
             from framework.vision.backends.face import create_face_backend
@@ -103,7 +112,6 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
             from framework.vision.frame_source import FrameSource
             from framework.vision.perceiver import Perceiver
             from framework.vision.recognizer import FaceRecognizer
-            from framework.identity import IdentityService, PersonRegistry, ProfileStore
 
             frame_source = container.force_fetch(FrameSource)
 
@@ -113,16 +121,12 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
                 model_dir=ws.runtime().sub_storage("models").sub_storage("vision").abspath(),
                 logger=log,
             )
-            # -- 统一身份栈(unified-identity):识别(person_id↔embedding)+ 认知(person_id↔name/facts) --
-            identity_storage = ws.runtime().sub_storage("identity")
-            person_registry = PersonRegistry(identity_storage)
-            profile_store = ProfileStore(identity_storage)
             face_recognizer = FaceRecognizer(
                 identity_storage=identity_storage,
-                registry=person_registry,
+                registry=identity.registry,
                 backend_filename=known_faces_filename,
             )
-            identity = IdentityService(profile_store, [face_recognizer], person_registry)
+            identity.add_recognizer(face_recognizer)
             gesture_backend = create_gesture_backend(
                 model_dir=ws.runtime().sub_storage("models").sub_storage("vision").abspath(),
                 logger=log,
@@ -198,7 +202,7 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
 
     # -- vision --
     vision = None
-    if identity is not None:
+    if face_recognizer is not None:
         try:
             appearance_img = Image.open(io.BytesIO(ws.assets().get("appearance.png")))
             vision = Vision(face_perceiver, identity, appearance_img, logger=log)

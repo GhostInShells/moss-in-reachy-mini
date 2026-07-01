@@ -7,7 +7,8 @@ from framework.identity.person_id import make_person_id, slugify
 from framework.identity.profile_store import ProfileStore
 from framework.identity.recognizer import Recognizer
 from framework.identity.registry import PersonRef, PersonRegistry
-from framework.identity.service import IdentityService
+from framework.identity.service import IdentityService, IdentityServiceProvider
+from framework.identity.channel import IdentityChannel, identity_chan
 
 __all__ = [
     "Encounter",
@@ -21,4 +22,7 @@ __all__ = [
     "PersonRef",
     "PersonRegistry",
     "IdentityService",
+    "IdentityServiceProvider",
+    "IdentityChannel",
+    "identity_chan",
 ]
