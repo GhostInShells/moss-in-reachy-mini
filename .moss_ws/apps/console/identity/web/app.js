@@ -288,14 +288,18 @@ async function loadIdentities() {
   peopleEl.innerHTML = '';
   if (!people.length) {
     peopleEl.innerHTML = '<div class="empty">暂无在场身份</div>';
+    applyPresence();
     return;
   }
   for (const p of people) peopleEl.appendChild(renderCard(p));
+  applyPresence();
 }
 
 function renderCard(p) {
   const card = document.createElement('div');
   card.className = 'card';
+  card.dataset.pid = p.person_id || '';
+  card.dataset.name = p.name || p.person_id || '';
 
   const top = document.createElement('div');
   top.className = 'card-top';
@@ -428,33 +432,94 @@ stopBtn.addEventListener('click', async () => {
   }
 });
 
-closeBtn.addEventListener('click', () => { modal.hidden = true; enrollingName = null; });
+closeBtn.addEventListener('click', () => {
+  modal.hidden = true;
+  enrollingName = null;
+  recording = false;
+  // 通知后端:弹层关闭 → 兜底解除 attention 占用,并就「录入完成」提醒大脑一次。
+  fetch('/api/enroll/done', { method: 'POST' }).catch(() => {});
+});
 
 // ============================================================
-//  视觉 iframe —— 后端探测 8088 就绪后再挂载,未就绪持续监控。
+//  视觉 iframe + 在场态 —— 后端探测 8088 /present:挂载画面 + 区分名册在场/离场。
 // ============================================================
 const visionFrame = document.getElementById('visionFrame');
 const visionFallback = document.getElementById('visionFallback');
+const rosterStats = document.getElementById('rosterStats');
+const strangerPill = document.getElementById('strangerPill');
+const strangerText = document.getElementById('strangerText');
 const VISION_URL = 'http://127.0.0.1:8088/';
 let visionMounted = false;
 
-async function pollVision() {
-  let ready = false;
-  try {
-    const s = await (await fetch('/api/vision/status')).json();
-    ready = !!s.ready;
-  } catch (_) { ready = false; }
+// 在场态(person_id 优先、fallback name);ready=false 时不做在场判断。
+let presentKeys = new Set();
+let strangerCount = 0;
+let visionReady = false;
 
-  if (ready && !visionMounted) {
+function cardIsPresent(card) {
+  const pid = card.dataset.pid;
+  const name = card.dataset.name;
+  return (pid && presentKeys.has(pid)) || (name && presentKeys.has(name));
+}
+
+// 给名册卡片打 present/absent、把在场者置顶、刷新统计与陌生人胶囊。
+function applyPresence() {
+  const cards = Array.from(peopleEl.querySelectorAll('.card'));
+  let presentN = 0;
+  for (const card of cards) {
+    if (!visionReady) {
+      card.classList.remove('present', 'absent');
+      continue;
+    }
+    if (cardIsPresent(card)) {
+      card.classList.add('present');
+      card.classList.remove('absent');
+      presentN++;
+    } else {
+      card.classList.add('absent');
+      card.classList.remove('present');
+    }
+  }
+  // 在场者置顶(sort 稳定 → 组内保持原顺序);仅顺序变化时才重排,避免每轮抖动。
+  if (visionReady && cards.length) {
+    const sorted = cards.slice().sort(
+      (a, b) => (cardIsPresent(b) ? 1 : 0) - (cardIsPresent(a) ? 1 : 0)
+    );
+    const cur = Array.from(peopleEl.children);
+    const same = cur.length === sorted.length && cur.every((c, i) => c === sorted[i]);
+    if (!same) sorted.forEach((c) => peopleEl.appendChild(c));
+  }
+  rosterStats.textContent = visionReady
+    ? `${presentN} 在场 · ${cards.length} 已录`
+    : `${cards.length} 已录`;
+  if (visionReady && strangerCount > 0) {
+    strangerText.textContent = `画面中 · ${strangerCount} 位陌生人`;
+    strangerPill.hidden = false;
+  } else {
+    strangerPill.hidden = true;
+  }
+}
+
+async function pollVision() {
+  let s = { ready: false, present: [], strangers: 0 };
+  try {
+    s = await (await fetch('/api/vision/status')).json();
+  } catch (_) {}
+  visionReady = !!s.ready;
+  presentKeys = new Set((s.present || []).map((p) => p.person_id || p.name));
+  strangerCount = s.strangers || 0;
+  applyPresence();
+
+  if (visionReady && !visionMounted) {
     visionFrame.src = VISION_URL;
     visionMounted = true;
     visionFallback.hidden = true;
-  } else if (!ready && visionMounted) {
+  } else if (!visionReady && visionMounted) {
     // 画面掉了 → 卸载并回到监控态。
     visionFrame.removeAttribute('src');
     visionMounted = false;
     visionFallback.hidden = false;
-  } else if (!ready) {
+  } else if (!visionReady) {
     visionFallback.hidden = false;
   }
 }

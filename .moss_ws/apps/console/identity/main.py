@@ -11,6 +11,7 @@
 import asyncio
 import logging
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -39,7 +40,7 @@ async def main(matrix: Matrix) -> None:
     cfg = AudioCaptureConfig()
     bus = AudioBus(sample_rate=cfg.sample_rate, channels=cfg.channels)
     identity = IdentityStore(matrix.workspace)
-    enroll = EnrollService(matrix.workspace, bus)
+    enroll = EnrollService(matrix.workspace, bus, matrix.session)
     speech = SpeechStore()
 
     # ECAPA 后台预热(慢),不阻塞界面拉起。
@@ -78,6 +79,16 @@ async def main(matrix: Matrix) -> None:
 
     stop_event = asyncio.Event()
 
+    # Circus 停 app / ghost 退出时发 SIGTERM;asyncio.run 默认不接管 SIGTERM,
+    # 进程会被直接处置、跳过下面的 finally(不关窗口)。装 handler 转成优雅收尾,
+    # 让 proc.terminate() 一定跑到,窗口随 ghost 一起退。
+    loop = asyncio.get_running_loop()
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(_sig, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+
     async def watch_window() -> None:
         await asyncio.to_thread(proc.wait)  # 窗口关闭 → app 退出
         logger.info("Window closed → shutting down console")
@@ -97,6 +108,10 @@ async def main(matrix: Matrix) -> None:
             pass
         if proc.poll() is None:
             proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
         await runner.cleanup()
         logger.info("Identity Console stopped")
 

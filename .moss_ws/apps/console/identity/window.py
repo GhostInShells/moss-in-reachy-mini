@@ -7,9 +7,26 @@
 js_api 暴露给前端调用;顶栏用 CSS class `pywebview-drag-region` 拖动。
 """
 
+import os
 import sys
+import threading
+import time
 
 import webview
+
+
+def _watch_parent_death() -> None:
+    """父进程(main.py)一旦消失就自杀,避免变成孤儿窗口。
+
+    覆盖 main.py 来不及 terminate 的场景(SIGKILL / 崩溃):darwin 上父进程死后
+    本进程被 reparent 到 launchd,getppid() 从原 pid 变成 1,以此判定父已退。
+    纯显示进程,无状态可存,直接 os._exit 立即让窗口消失。
+    """
+    initial_ppid = os.getppid()
+    while True:
+        time.sleep(1.0)
+        if os.getppid() != initial_ppid:
+            os._exit(0)
 
 
 class WindowApi:
@@ -45,6 +62,7 @@ def main() -> None:
         js_api=api,
     )
     api.bind(window)
+    threading.Thread(target=_watch_parent_death, name="parent-death-watch", daemon=True).start()
     webview.start()
 
 

@@ -7,8 +7,9 @@ description: identity 模块：把"认识一个人"抽象成识别（recognition
 milestone: null
 priority: P1
 status: in-progress
-status_note: 'Phase1+2+3 已交付。pin 池重构+声纹接大脑已提交(04cc75d);新增 console/identity 运行时录入+名册面板
-  GUI 已提交(b5f977d)。剩:listener 端 person: 真机验证、认知纠错。'
+status_note: 'Phase1+2+3 已交付。pin 池重构+声纹接大脑已提交(04cc75d);console/identity 运行时录入+名册面板
+  GUI 已提交(b5f977d);console 再迭代:视觉在场名册+陌生人计数、字幕 UI、退出跟随修复(未提交)。剩:listener
+  端 person: 真机验证、认知纠错。'
 title: Unified Identity
 updated: '2026-07-01'
 ---
@@ -431,6 +432,29 @@ registry 软删(`set_enabled`)。
   前端 iframe 直嵌 `8088` vision_debug_server，人脸/身份调试同屏。
 - **定位**：这是「录入」侧的第三条路径在运行时的落地——不改「listener 运行时只读」的边界
   （录入仍走显式操作，listener 永不写入），只是把离线脚本的能力搬到一个可点的面板上。
+
+### console/identity 迭代 —— 视觉在场名册 + 退出跟随（2026-07-01）
+
+面板从「静态平铺全部已录入者」升级为「跟着画面实时区分在场」,并修掉退出不跟随 ghost 的问题。
+
+- **视觉在场名册（present/absent + 陌生人计数）**:名册原先把 registry 全量平铺,「在场」名不副实。
+  改造数据流:host `vision_debug_server` 抽纯函数 `present_snapshot(perceiver)` 聚合
+  `get_latest().positions`——强身份按 person_id 去重进 `present`、其余人脸计 `strangers`,加
+  `/present` 只读 JSON 端点;console 后端 `vision_status` 顺现有 8088 探测代理透传(避跨源);
+  前端 `pollVision`(现成 2.5s 轮询,零额外请求)维护 present 集合,`applyPresence` 给卡片打
+  `present`/`absent`、在场者置顶、刷 `N 在场 · M 已录` 统计与陌生人胶囊。**Gate**:视觉未起
+  (8088 down)时清 class 回中性平铺态,不整列变灰。UI 沿青×品红霓虹玻璃:present 青色 LIVE 呼吸点
+  +描边辉光常驻,absent 降透明+去饱和。约束(已探明):console 是独立进程,vision `Perception` /
+  pin 池都只活在 host 内存、未上总线,拿不到实时在场——故走 8088 这条 host 内进程的现成通道,
+  不新增 Matrix topic、不碰感知/大脑。单测 `tests/vision/test_present_snapshot.py`(5 例:空/未产帧、
+  known+strangers、person_id 去重、name fallback 去重、空 positions)全过。
+- **字幕 UI**:去掉 ASR 字幕气泡静止态那层难看的深色投影(`cap-fly` / `cap-fly-me` 落定态 box-shadow)。
+- **修 app 无法跟随 ghost 退出**:两条失效路径——(1) Circus 停 app / ghost 退出发 SIGTERM,而
+  `asyncio.run` 默认不接管 SIGTERM,进程被直接处置、跳过 `finally`(不关窗口)→ pywebview window 子
+  进程变孤儿窗口留屏上;(2) app 被 SIGKILL / 崩溃时 `finally` 根本跑不到,window 独立进程不知父已死。
+  修法:`main.py` 装 SIGTERM/SIGINT handler 触发 `stop_event` 走优雅收尾(保证 `proc.terminate()`
+  执行)+ 关窗口 terminate 后等 3s 不退兜底 `kill()`;`window.py` 加父进程死亡看护线程(darwin 上父死后
+  ppid 变 1),父没了即 `os._exit(0)` 自杀,覆盖 SIGKILL 情况。真机退 ghost 看窗口随之消失待实测。
 
 ### 未完成（后续）
 

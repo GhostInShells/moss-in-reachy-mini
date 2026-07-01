@@ -34,16 +34,24 @@ def build_app(
         return web.json_response({"people": identity.list_people()})
 
     async def vision_status(_req: web.Request) -> web.StreamResponse:
-        # 8088 跨源,前端 iframe 无法可靠探测;后端直接探一下端口是否就绪。
-        ready = False
+        # 8088 跨源,前端 iframe 无法可靠探测;后端直接探 /present:拿到 JSON 即就绪,
+        # 并把「当前画面里有谁」(present)+ 陌生人数(strangers)一并透传给名册。
         try:
             timeout = aiohttp.ClientTimeout(total=1.0)
             async with aiohttp.ClientSession(timeout=timeout) as sess:
-                async with sess.get(_VISION_URL) as resp:
-                    ready = resp.status == 200
+                async with sess.get(_VISION_URL + "present") as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        return web.json_response(
+                            {
+                                "ready": True,
+                                "present": data.get("present", []),
+                                "strangers": data.get("strangers", 0),
+                            }
+                        )
         except Exception:
-            ready = False
-        return web.json_response({"ready": ready})
+            pass
+        return web.json_response({"ready": False, "present": [], "strangers": 0})
 
     async def media(req: web.Request) -> web.StreamResponse:
         path = identity.media_path(
@@ -58,12 +66,23 @@ def build_app(
 
     async def enroll_start(req: web.Request) -> web.StreamResponse:
         body = await req.json()
-        return web.json_response(enroll.start(body.get("name", "")))
+        result = enroll.start(body.get("name", ""))
+        # 录音真正开始才占住 attention,挡住 ASR(别让大脑响应提示句)。
+        if result.get("ok"):
+            enroll.occupy()
+        return web.json_response(result)
 
     async def enroll_stop(_req: web.Request) -> web.StreamResponse:
+        # 不解除占用:整场弹层持有一个 incomplete 锁,只在关闭(/done)时 complete 一次。
+        # 每段 stop 若发 complete 会让大脑空想一帧,所以这里绝不碰占位。
         # embed/enroll 会阻塞(torch),丢到线程池别卡事件循环。
         result = await asyncio.to_thread(enroll.stop)
         return web.json_response(result)
+
+    async def enroll_done(_req: web.Request) -> web.StreamResponse:
+        # 弹层关闭:兜底解除悬空占用 + 就「录入完成」让大脑想一下。
+        enroll.notify_done()
+        return web.json_response({"ok": True})
 
     async def ws_audio(req: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse()
@@ -89,6 +108,7 @@ def build_app(
             web.get("/api/enroll/status", enroll_status),
             web.post("/api/enroll/start", enroll_start),
             web.post("/api/enroll/stop", enroll_stop),
+            web.post("/api/enroll/done", enroll_done),
             web.get("/ws/audio", ws_audio),
             web.get("/media/{pid}/{sub}/{name}", media),
             web.static("/static", web_dir),

@@ -11,6 +11,7 @@ bbox + display_label 标注后，以 multipart/x-mixed-replace 推送给浏览�
 """
 
 import io
+import json
 import logging
 import threading
 import time
@@ -20,6 +21,31 @@ from framework.vision.base import BasePerceiver
 from moss_in_reachy_mini.components.vision import annotate_perception
 
 _BOUNDARY = "moss-vision-frame"
+
+
+def present_snapshot(perceiver: BasePerceiver) -> dict:
+    """把最新 Perception 聚合成「当前画面里有谁」:已识别人名单 + 陌生人计数。
+
+    只读 ``perceiver.get_latest()`` 的不可变快照,不做额外推理。强身份(``is_strong_identity``)
+    的人按 person_id 去重进 ``present``;其余人脸(陌生人 / 弱身份)计入 ``strangers``。
+    无帧时返回空快照。供 console 名册区分在场/离场用。
+    """
+    perception = perceiver.get_latest()
+    if perception is None:
+        return {"present": [], "strangers": 0}
+    present: list[dict] = []
+    seen: set[str] = set()
+    strangers = 0
+    for pos in perception.positions:
+        if pos.is_strong_identity and pos.strong_identity_name:
+            key = pos.person_id or pos.strong_identity_name
+            if key in seen:
+                continue
+            seen.add(key)
+            present.append({"name": pos.strong_identity_name, "person_id": pos.person_id})
+        else:
+            strangers += 1
+    return {"present": present, "strangers": strangers}
 
 _INDEX_HTML = b"""<!doctype html>
 <html><head><meta charset="utf-8"><title>MOSS Vision</title>
@@ -49,6 +75,15 @@ def _make_handler(perceiver: BasePerceiver, fps: float, quality: int):
                 self.send_header("Content-Length", str(len(_INDEX_HTML)))
                 self.end_headers()
                 self.wfile.write(_INDEX_HTML)
+                return
+            if self.path == "/present":
+                body = json.dumps(present_snapshot(perceiver)).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if self.path != "/stream":
                 self.send_error(404)

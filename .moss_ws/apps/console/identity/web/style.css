@@ -375,6 +375,29 @@ html, body {
   letter-spacing: 0.02em;
   margin: 0;
 }
+.roster-stats {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+/* 陌生人胶囊:画面中有未识别人脸时浮现 */
+.stranger-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 22px 12px;
+  padding: 7px 14px;
+  border-radius: 20px;
+  align-self: flex-start;
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--aurora);
+  background: rgba(53, 245, 216, 0.06);
+  border: 1px solid rgba(53, 245, 216, 0.22);
+}
 
 .people {
   flex: 1;
@@ -423,6 +446,32 @@ html, body {
 }
 .card:hover { transform: translateY(-2px); }
 .card:hover::before { opacity: 1; }
+
+/* ---------- 在场态 ----------
+   present:青色描边辉光常驻 + LIVE 呼吸点;absent:去饱和黯淡。
+   由 app.js 依视觉在场信息打 class,transition 平滑切换。 */
+.card { transition: opacity 0.4s, filter 0.4s, transform 0.25s; }
+.card.present::before { opacity: 1; }
+.card.present {
+  box-shadow: 0 0 22px rgba(53, 245, 216, 0.12);
+}
+.card.present .card-name::after {
+  content: "";
+  display: inline-block;
+  width: 7px; height: 7px;
+  margin-left: 9px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--aurora);
+  box-shadow: 0 0 10px var(--aurora), 0 0 3px var(--aurora);
+  animation: pulseDot 1.4s ease-in-out infinite;
+}
+.card.absent {
+  opacity: 0.45;
+  filter: saturate(0.35);
+}
+.card.absent::before { opacity: 0; }
+.card.absent:hover { transform: none; }
 
 .card-top {
   display: flex;
@@ -602,7 +651,8 @@ html, body {
 [hidden] { display: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
-  .aurora, .live.on .live-dot, .badge.voice-yes .wv i, .modal-status.rec::before {
+  .aurora, .live.on .live-dot, .badge.voice-yes .wv i, .modal-status.rec::before,
+  .card.present .card-name::after {
     animation: none !important;
   }
 }
