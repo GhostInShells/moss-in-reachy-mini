@@ -9,7 +9,8 @@ priority: P1
 status: in-progress
 status_note: 'Phase1+2+3 已交付。pin 池重构+声纹接大脑已提交(04cc75d);console/identity 运行时录入+名册面板
   GUI 已提交(b5f977d);console 迭代:视觉在场名册+陌生人计数、字幕 UI、退出跟随修复(未提交);
-  录入期间 HoldNucleus 占住 attention 挡 ASR + listener 3s stale(未提交)。剩:listener 端
+  录入期间 HoldNucleus 占住 attention 挡 ASR + listener 3s stale(未提交);
+  视频面板弃 iframe 改 MJPEG img 直连 + 氛围模糊双层虚化蒙版(未提交)。剩:listener 端
   person: 真机验证、认知纠错。'
 title: Unified Identity
 updated: '2026-07-01'
@@ -491,6 +492,31 @@ console 录入时朗读提示句会被 listener ASR 当成用户指令,ghost 跟
 - **待实测**:真机开 ghost + audio_capture 跑 `moss apps test console/identity`,确认录入提示句
   到不了大脑、且完成时只触发一次「录入完成」思考;没录成就关弹层的空 complete 空转一帧不产生
   异常反应。
+
+### console/identity 视频面板 —— 弃 iframe 改 MJPEG 直连 + 氛围模糊蒙版（2026-07-01，未提交）
+
+面板视觉区原先 iframe 直嵌 8088 vision_debug_server 首页,黑底且套不上毛玻璃质感。用户要「视频不要黑底、
+用毛玻璃半透明 + 视频流虚化蒙版」。踩过两版弯路后收敛到「双层同源 MJPEG 流」方案。
+
+- **黑底根因**:8088 首页 `<body>` 是 `background:#111`,黑来自 iframe **内部跨域内容**,改 iframe 元素
+  `background` 盖不住;`backdrop-filter` 也穿不透跨域 iframe——所以第一版「iframe 透明 + veil backdrop
+  模糊」完全无效。
+- **正解:弃 iframe,直接吃裸流**。8088 的 `/stream` 是 `multipart/x-mixed-replace` MJPEG,可直接进
+  `<img>`;`ThreadingHTTPServer` 支持多连接,故开两条流做双层:
+  - **底层 `.bg`**(`img#visionFrameBg`):同一路 `/stream`,`object-fit:cover` + `transform:scale(1.18)`
+    + `filter:blur(28px) saturate(1.3) brightness(0.82)`,放大强模糊铺满面板——**这才是可见的「虚化蒙版」**,
+    顺带消灭 contain 的黑边/留白。
+  - **前景 `.fg`**(`img#visionFrame`):清晰画面 `object-fit:contain` 居中,`radial mask` 边缘羽化
+    (62% 实→92% 透),无缝溶进底层模糊,没有生硬矩形边。
+  - **`.vision-veil`**:去掉失效的 backdrop-filter,退化为纯装饰的一圈径向压暗环做景深。
+- **中间弯路(记录避坑)**:第二版改成单张 `object-fit:contain` 的 img,四周留白透玻璃面板——但 veil 的虚化环
+  正好压在**边缘留白**(本就模糊)上,盖不到视频,用户反馈「还是黑底/没毛玻璃感」。定位到「虚化必须作用在画面
+  本身而非留白」,才上双层氛围模糊。
+- **改动**(`web/index.html` / `web/style.css` / `web/app.js`):HTML iframe→双 img;`VISION_URL`
+  由 `http://127.0.0.1:8088/` 改到 `/stream`;`pollVision` 挂载/卸载时前景+底层两个 img 同步喂/摘流。
+  纯静态前端,重载窗口即生效,无需重建。
+- **代价**:两条 MJPEG 连接 + 两路解码(调试面板可忽略);底层重度模糊,两路轻微不同步看不出。跨域 `<img>`
+  显示不需 CORS,已带 `referrerpolicy="no-referrer"`。真机刷新看效果,用户已确认「非常好」。
 
 ### 未完成（后续）
 

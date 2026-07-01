@@ -43,7 +43,9 @@
 
       <section class="vision glass">
         <div class="vision-body">
-          <iframe id="visionFrame" referrerpolicy="no-referrer"></iframe>
+          <img id="visionFrameBg" class="vision-stream bg" alt="" aria-hidden="true" referrerpolicy="no-referrer" />
+          <img id="visionFrame" class="vision-stream fg" alt="" referrerpolicy="no-referrer" />
+          <div class="vision-veil" aria-hidden="true"></div>
           <div id="visionFallback" class="vision-fallback">
             <span class="vf-dot"></span>视觉未启动 · 检测到画面后自动接入…
           </div>

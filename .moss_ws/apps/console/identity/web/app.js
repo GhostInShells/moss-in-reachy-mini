@@ -444,11 +444,14 @@ closeBtn.addEventListener('click', () => {
 //  视觉 iframe + 在场态 —— 后端探测 8088 /present:挂载画面 + 区分名册在场/离场。
 // ============================================================
 const visionFrame = document.getElementById('visionFrame');
+const visionFrameBg = document.getElementById('visionFrameBg');
 const visionFallback = document.getElementById('visionFallback');
 const rosterStats = document.getElementById('rosterStats');
 const strangerPill = document.getElementById('strangerPill');
 const strangerText = document.getElementById('strangerText');
-const VISION_URL = 'http://127.0.0.1:8088/';
+// 直连 MJPEG 流(multipart/x-mixed-replace),塞进 <img>。
+// 不走 8088 的 HTML 页(其 body 是深色底,iframe 内嵌会露黑框)。
+const VISION_URL = 'http://127.0.0.1:8088/stream';
 let visionMounted = false;
 
 // 在场态(person_id 优先、fallback name);ready=false 时不做在场判断。
@@ -512,11 +515,13 @@ async function pollVision() {
 
   if (visionReady && !visionMounted) {
     visionFrame.src = VISION_URL;
+    visionFrameBg.src = VISION_URL;
     visionMounted = true;
     visionFallback.hidden = true;
   } else if (!visionReady && visionMounted) {
     // 画面掉了 → 卸载并回到监控态。
     visionFrame.removeAttribute('src');
+    visionFrameBg.removeAttribute('src');
     visionMounted = false;
     visionFallback.hidden = false;
   } else if (!visionReady) {
