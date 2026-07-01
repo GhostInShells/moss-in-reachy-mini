@@ -11,12 +11,61 @@ from ghoshell_moss.core.concepts.command import PyCommand
 from reachy_mini import ReachyMini
 
 from framework.vision.perceiver import Perceiver
+from framework.vision.presence_detector import PresenceEvent
 from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
 from moss_in_reachy_mini.components.head_tracker import HeadTracker
 from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.state.abcd import BaseReachyState
+
+
+# 视觉感知文案：一律第三人称客观陈述（环境事实），不对机器人下祈使指令——否则模型会
+# 把系统感知误当成用户发话来回应。是否出声、说什么，交给模型自行决定。
+def _desc_appeared(e) -> str:
+    if e.is_known:
+        return f"视野中出现了 {e.name}"
+    return "视野中出现了一个不认识的人"
+
+
+def _desc_left(e) -> str:
+    # 客观陈述离开这一环境事实，后附一段可直接照抄的找回范例（非社交祈使）：先 set_idle('hold')
+    # 锁姿态（否则 head_move 看完会被呼吸拉回中位），再一轮轮转头查看——每轮 head_move 换个
+    # 方向、sleep 等画面稳，然后必须用 branch 以 can_see 为条件分支：看到就 start_tracking_face
+    # 锁定，没看到就在 false 分支里继续下一轮；几轮都没找到再 head_reset 回中位。
+    # 直接内嵌 <branch> 实例，避免模型只描述不落语法。
+    name = e.name
+    return (
+        f"{name} 从视野中消失了。想找回的话，先锁住姿态，再一轮轮转头找，每轮用 branch 判断"
+        "看到没有——看到就锁定，没看到就换方向继续。可直接照抄下面这段并调整 yaw / 轮数：\n"
+        '<reachy_mini:set_idle mode="hold"/>\n'
+        '<reachy_mini:head_move yaw="40" duration="1.0"/>\n'
+        '<sleep duration="2.0"/>\n'
+        '<branch>\n'
+        f'  <reachy_mini:can_see name="{name}"/>\n'
+        f'  <reachy_mini:start_tracking_face name="{name}"/>\n'
+        '  <reachy_mini:head_move yaw="-40" duration="1.0"/>\n'
+        '</branch>\n'
+        '<sleep duration="2.0"/>\n'
+        '<branch>\n'
+        f'  <reachy_mini:can_see name="{name}"/>\n'
+        f'  <reachy_mini:start_tracking_face name="{name}"/>\n'
+        '  <reachy_mini:head_reset idle_mode="breathing"/>\n'
+        '</branch>'
+    )
+
+
+def _desc_greeting(e) -> str:
+    if e.is_known:
+        return f"{e.name} 向你张开手掌"
+    return "有人向你张开手掌"
+
+
+_VISION_DESC = {
+    "person_appeared": _desc_appeared,
+    "person_left": _desc_left,
+    "gesture_open_palm": _desc_greeting,
+}
 
 
 class WakenState(BaseReachyState):
@@ -73,6 +122,11 @@ class WakenState(BaseReachyState):
             ),
             "start_tracking_face": PyCommand(
                 self._head.start_tracking_face,
+                blocking=True,
+            ),
+            "can_see": PyCommand(
+                self._head.can_see,
+                name="can_see",
                 blocking=True,
             ),
             "stop_tracking_face": PyCommand(
@@ -146,17 +200,23 @@ class WakenState(BaseReachyState):
             while not head_task.done():
                 await asyncio.wait([head_task], timeout=1.0)
 
-                # -- poll vision events → MOSS signals (dedup by type+name) --
+                # -- poll vision events → 压成一条 MOSS signal --
+                # 按用户粒度（track_id，手势事件退回 name）去重，每人只保留本批最新事件
+                # （dict 后写覆盖先写，events 按时序 append，故末条即最新）；再把所有人的
+                # 感知文案压进同一条 <vision> signal，避免一批里刷出多条环境感知。
+                # 已知的人离开只发感知信号，找不找、怎么找由 ghost 自主决定（用现有头部命令）。
                 events = self._perceiver.drain_events()
-                seen: set[tuple[str, str]] = set()
+                latest: dict[str, PresenceEvent] = {}
                 for evt in events:
-                    # 按稳定 track_id 去重（visual-track-foundation）；手势事件 track_id 为空，
-                    # 退回按 name 去重（行为不变）。
-                    key = (evt.type, evt.track_id or evt.name)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    self._send_signal(evt)
+                    latest[evt.track_id or evt.name] = evt
+
+                descriptions: list[str] = []
+                for evt in latest.values():
+                    desc = self._describe(evt)
+                    if desc is not None:
+                        descriptions.append(desc)
+
+                self._emit_vision_signal(descriptions)
 
                 if time.time() - idle_start > 3600:
                     self.logger.info("WakenState idle 3600s, switching to boring")
@@ -177,10 +237,11 @@ class WakenState(BaseReachyState):
             raise
         self.logger.info("WakenState.on_idle Exit")
 
-    def _send_signal(self, evt) -> None:
-        # 陌生人 left/not_found 是识别抖动噪声，不发 signal
-        if not evt.is_known and evt.type in ("person_left", "person_not_found"):
-            return
+    def _describe(self, evt) -> str | None:
+        """把一个感知事件转成第三人称客观文案；被过滤则返回 None。"""
+        # 陌生人 left 是识别抖动噪声，不发 signal
+        if not evt.is_known and evt.type == "person_left":
+            return None
 
         # 冗余抑制:打招呼的人若已经是机器人正锁定注视的对象，招呼是多余的（他已被关注），
         # 不再发 signal。感知门（举手+靠近+贴脸）在 Perceiver，这里只做反向去冗余。
@@ -189,47 +250,31 @@ class WakenState(BaseReachyState):
             and evt.track_id
             and evt.track_id == self._head_tracker.track_id
         ):
+            return None
+
+        desc_fn = _VISION_DESC.get(evt.type)
+        if desc_fn is None:
+            return None
+        return desc_fn(evt)
+
+    def _emit_vision_signal(self, descriptions: list[str]) -> None:
+        """把一批感知文案压成一条 <vision> signal 发出。空列表不发。"""
+        if not descriptions:
             return
-
-        def _desc_appeared(e) -> str:
-            if e.is_known:
-                return f"你看到了 {e.name}，可以主动打招呼"
-            return "有一个不认识的人出现在你面前"
-
-        def _desc_left(e) -> str:
-            return f"{e.name} 离开了你的视野，你可以左右转动头部尝试重新找到他"
-
-        def _desc_not_found(e) -> str:
-            return f"你转动头部找过了，{e.name} 还是没找到，可能已经走远了"
-
-        def _desc_greeting(e) -> str:
-            if e.is_known:
-                return f"{e.name}向你张开手掌打招呼，可以回应"
-            return "有人向你张开手掌打招呼，可以回应"
-
-        signal_map = {
-            "person_appeared": ("vision:person_appeared", _desc_appeared),
-            "person_left": ("vision:person_left", _desc_left),
-            "person_not_found": ("vision:person_not_found", _desc_not_found),
-            "gesture_open_palm": ("vision:gesture_open_palm", _desc_greeting),
-        }
-        entry = signal_map.get(evt.type)
-        if entry is None:
-            return
-        signal_name, desc_fn = entry
-        description = desc_fn(evt)
-        self.logger.info("WakenState sending signal: %s — %s", signal_name, description)
+        text = "\n".join(descriptions)
+        self.logger.info("WakenState sending vision signal (%d facts): %s",
+                         len(descriptions), text.replace("\n", " | "))
         try:
             signal = Signal.new(
                 "vision",
-                Message.new().with_content(Text(text=description)),
+                Message.new(tag="vision", name="__vision__").with_content(Text(text=text)),
                 priority=Priority.INFO,
                 strength=50,
-                description=f"waken vision event: {evt.type}",
+                description="waken vision events",
             )
             CommandUtil.send_signal(signal)
         except Exception:
-            self.logger.exception("Failed to send signal: %s", signal_name)
+            self.logger.exception("Failed to send vision signal")
 
     def own_commands(self) -> dict[str, PyCommand]:
         return self._own_commands

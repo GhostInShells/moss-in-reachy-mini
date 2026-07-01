@@ -365,6 +365,8 @@ class Perceiver(BasePerceiver):
         fps: float = 15.0,
         face_lost_timeout: float = 1.0,
         disappear_threshold: float = 3.0,
+        stranger_appear_threshold: float = 6.0,
+        stranger_min_face_frac: float = 0.10,
         w_space: float = 0.7,
         swap_guard_margin: float = 0.03,
         appeal_match_max: float = 0.5,
@@ -387,7 +389,12 @@ class Perceiver(BasePerceiver):
         self._version = 0
 
         # -- detectors (阈值可由 mode 注入，见 visual-track-foundation Key Decision #7) --
-        self._presence_detector = PresenceDetector(disappear_threshold=disappear_threshold)
+        self._presence_detector = PresenceDetector(
+            disappear_threshold=disappear_threshold,
+            stranger_appear_threshold=stranger_appear_threshold,
+        )
+        # 陌生人 appeared 的距离门：人脸宽度占画面比例（与手势门同一约定）
+        self._stranger_min_face_frac = stranger_min_face_frac
         self._face_tracker = FaceTracker(
             lost_timeout=face_lost_timeout,
             w_space=w_space,
@@ -411,6 +418,7 @@ class Perceiver(BasePerceiver):
 
         # -- motion gate --
         self._motion = False
+        self._prev_motion = False  # 上一帧运动态，用于检测运动→idle 边沿
 
         # -- gesture association + per-(track, gesture) 边沿触发防抖 --
         # 手势先按像素几何归属到人脸 track,再对每个 (track_id, gesture) 做连续帧确认
@@ -573,7 +581,7 @@ class Perceiver(BasePerceiver):
 
                 # Build positions with tracked track_id / display label / strong identity
                 positions = []
-                present_tracks: dict[str, tuple[str, bool]] = {}  # track_id → (display_label, is_known)
+                frame_labels: dict[str, tuple[str, bool]] = {}  # 本帧检测到的 track_id → (resolved_label, is_known)
                 for i, d in enumerate(face_dets):
                     track_id = track_ids[i] if i < len(track_ids) else None
                     # 轨迹级 sticky 身份：tracker 在识别命中帧把 person_id 记进 display_name 槽，
@@ -604,7 +612,21 @@ class Perceiver(BasePerceiver):
                     if pos.is_strong_identity and pid:
                         self.identity.pin(pid)
                     if track_id:
-                        present_tracks[track_id] = (display_name or track_id, strong_name is not None)
+                        frame_labels[track_id] = (display_name or track_id, strong_name is not None)
+
+                # -- presence 挂 track 生命周期，而非本帧检测（visual-track-foundation）--
+                # 只看「本帧有没有检测到人脸」会在转头/逆光/距离导致的间歇丢帧时误报离开；
+                # 改喂 lifecycle_snapshot（visible + temporarily_lost 都算在场），离开去抖从
+                # track 真正结束（ended 且未被 gallery 复活）起算。本帧检测到的 track 用刚算好的
+                # resolved label；temporarily_lost（本帧无检测）退回 snapshot，已知身份从 person_id 解析真名。
+                present_tracks: dict[str, tuple[str, bool]] = {}
+                for tid, info in self._face_tracker.lifecycle_snapshot().items():
+                    if tid in frame_labels:
+                        present_tracks[tid] = frame_labels[tid]
+                    elif info["is_known"]:
+                        present_tracks[tid] = (self.identity.resolve_name(info["display_label"]) or tid, True)
+                    else:
+                        present_tracks[tid] = (tid, False)
 
                 # -- track lifecycle (visual-track-foundation Phase 2) --
                 # 缓存本帧可见 track 的 Position（供 get_tracks 组装快照）；
@@ -646,19 +668,37 @@ class Perceiver(BasePerceiver):
                 known_count = sum(1 for _, is_known in present_tracks.values() if is_known)
                 unknown_count = len(present_tracks) - known_count
 
+                # 距离门：本帧人脸宽度占画面比例 ≥ 阈值的 track（陌生人 appeared 用）。
+                # 与手势门同一约定（face_w / frame_w）。temporarily_lost 无本帧检测 → 不算够近。
+                frame_w = float(frame.shape[1])
+                engaged: set[str] = set()
+                if frame_w > 0:
+                    for pos in positions:
+                        if not pos.track_id:
+                            continue
+                        face_w = float(pos.bbox[2]) - float(pos.bbox[0])
+                        if face_w / frame_w >= self._stranger_min_face_frac:
+                            engaged.add(pos.track_id)
+
                 if frame_count % 50 == 0:
                     self.logger.info("Perceiver frame #%d, faces=%d, known=%d, unknown=%d, version=%d",
                                      frame_count, len(present_tracks), known_count, unknown_count, self._version)
-                if self._motion:
-                    self._presence_detector.update_silent(present_tracks)
+                motion = self._motion
+                if motion:
+                    self._presence_detector.update_silent(present_tracks, engaged=engaged)
                 else:
-                    for evt in self._presence_detector.update(present_tracks):
+                    # 运动→idle 边沿：把消失计时从此刻重新起算，避免运动期间自身转头
+                    # 造成的"缺席"在门一撤时突刺出假 person_left。
+                    if self._prev_motion:
+                        self._presence_detector.resume_after_motion()
+                    for evt in self._presence_detector.update(present_tracks, engaged=engaged):
                         self.logger.info("Perceiver event: %s name=%s is_known=%s track_id=%s",
                                          evt.type, evt.name, evt.is_known, evt.track_id)
                         self.push_event(evt)
+                self._prev_motion = motion
 
                 # -- gesture → face 归属 + 按 (track, gesture) 边沿触发防抖 → 事件 --
-                if hands and not self._motion:
+                if hands and not motion:
                     for evt in self._match_gestures(hands, positions, frame.shape):
                         self.logger.info(
                             "Perceiver event: %s name=%s is_known=%s track_id=%s",

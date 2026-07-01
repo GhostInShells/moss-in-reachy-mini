@@ -15,6 +15,7 @@ from ghoshell_moss.channels.fractal_hub import matrix_fractal_hub_channel_factor
 from ghoshell_moss.channels.mcp_hub import MCPHubChannel
 from ghoshell_moss.core.blueprint.channel_builder import new_command
 from ghoshell_moss.core.ctml.shell.ctml_main import inject_system_primitives
+from ghoshell_moss.core.ctml.shell.primitives import branch
 from ghoshell_moss.core.speech import SpeechChannelModule
 from ghoshell_moss.channels.app_store_channel import AppStoreChannel
 from framework.apps.memory.storage_memory import memory_chan
@@ -26,6 +27,8 @@ main = new_shell_main_channel(description="Default MOSS main channel with app st
 
 # -- 系统原语 --------------------------------------------------
 inject_system_primitives(main)
+# branch/condition 原语默认在 extended 里，这里单独注入（不引入 loop/sample/wait 等其他实验原语）
+main.build.add_command(new_command(branch))
 
 # -- App Store ---------------------------------------------------
 main.import_channels(AppStoreChannel(name='apps'))

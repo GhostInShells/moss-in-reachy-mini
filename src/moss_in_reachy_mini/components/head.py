@@ -1,7 +1,6 @@
 import asyncio
 import enum
 import logging
-from typing import Optional
 
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss import PyChannel, Message, Text
@@ -99,6 +98,20 @@ class Head:
         ))
         self._current_body_yaw = 0.0
 
+    async def can_see(self, name: str) -> bool:
+        """
+        查询当前画面里是否看得到指定的人。返回 True/False，可作为 branch 的条件。
+
+        Args:
+            name: 要找的人的标签——已注册用户填名字（如 Alice），未注册的陌生人填他
+                在画面标注上的标签（如 visitor_0）。
+        """
+        perception = self._perceiver.get_latest()
+        if perception is None:
+            return False
+        pos = get_position_by_track_name(perception.positions, name)
+        return pos is not None and bool(pos.track_id)
+
     async def start_tracking_face(self, name: str):
         """
         启动人脸追踪，会在空闲时间一直看着指定的人。
@@ -184,6 +197,9 @@ class Head:
                     await self._head_tracker.run()
                 elif self._idle_mode == IdleMode.breathing.value:
                     await self._breathing()
+                else:
+                    # 未知 idle mode：park 住避免空转刷电机。
+                    await asyncio.Future()
             except asyncio.CancelledError:
                 self.logger.info("Head on_idle task cancelled successfully")
                 raise

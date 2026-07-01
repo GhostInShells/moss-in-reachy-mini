@@ -104,6 +104,132 @@ def test_loop_produces_perception_with_correct_positions():
     assert pos.name == pos.display_label
 
 
+def test_no_person_left_while_track_alive_but_undetected():
+    """问题1 回归：人脸间歇丢帧（转头/逆光/距离）时 track 仍存活（temporarily_lost），
+    presence 挂 track 生命周期而非本帧检测，因此不误报 person_left。
+
+    face_lost_timeout=2.0（track 存活宽限）> disappear_threshold=1.0（离开去抖）。
+    在丢帧 1.3s（> 去抖、< 存活宽限）的窗口内，旧实现会误发 left，新实现不会。"""
+    det = FaceDetectionResult(
+        bbox=np.array([100.0, 100.0, 200.0, 200.0], dtype=np.float32),
+        center_norm=np.array([0.0, 0.0], dtype=np.float32),
+        embedding=np.random.randn(512).astype(np.float32),
+        confidence=0.9,
+    )
+    face = MockFaceBackend(detections=[det])
+    source = _DummyFrameSource()
+    p = Perceiver(
+        source=source,
+        recognizer=NullFaceRecognizer(),
+        identity=_make_identity(),
+        face_backend=face,
+        gesture_backend=MockGestureBackend(),
+        fps=30.0,
+        face_lost_timeout=2.0,
+        disappear_threshold=1.0,
+    )
+    p._presence_detector._appear_threshold = 0.0  # 立刻确认出现，缩短测试
+    p._presence_detector._stranger_appear_threshold = 0.0  # 陌生人也立刻确认（本例测离开，非出现门）
+    p.start()
+    time.sleep(0.3)              # 出现并确认
+    face.detections = []         # 丢帧：本帧检测不到，但 track 仍存活
+    time.sleep(1.3)              # > disappear_threshold(1.0)，< face_lost_timeout(2.0)
+    events = p.drain_events()
+    p.stop()
+    types = [e.type for e in events]
+    assert "person_appeared" in types
+    assert "person_left" not in types
+
+
+def test_no_exit_burst_person_left_after_self_motion():
+    """自运动出口突刺回归：机器人自己转头（enter_motion）把人脸扫出画面，缺席累积超过
+    disappear_threshold；运动结束 exit_motion 后，边沿 resume_after_motion 重启消失计时，
+    不应立刻突刺 person_left（此时头还没转回、脸还没重新检到）。"""
+    det = FaceDetectionResult(
+        bbox=np.array([100.0, 100.0, 300.0, 300.0], dtype=np.float32),
+        center_norm=np.array([0.0, 0.0], dtype=np.float32),
+        embedding=np.random.randn(512).astype(np.float32),
+        confidence=0.9,
+    )
+    face = MockFaceBackend(detections=[det])
+    source = _DummyFrameSource()
+    p = Perceiver(
+        source=source,
+        recognizer=NullFaceRecognizer(),
+        identity=_make_identity(),
+        face_backend=face,
+        gesture_backend=MockGestureBackend(),
+        fps=30.0,
+        face_lost_timeout=5.0,       # track 存活宽限拉长，隔离出 presence 出口突刺
+        disappear_threshold=1.0,
+    )
+    p._presence_detector._appear_threshold = 0.0  # 立刻确认出现，缩短测试
+    p.start()
+    time.sleep(0.3)                  # 出现并确认
+    p.drain_events()                 # 清掉 appeared
+    p.enter_motion()                 # 机器人开始自运动
+    face.detections = []             # 自身转头把人扫出画面
+    time.sleep(1.3)                  # > disappear_threshold(1.0)：缺席累积
+    p.exit_motion()                  # 运动结束
+    time.sleep(0.2)                  # < 新宽限窗口(1.0)：脸还没回来
+    events = p.drain_events()
+    p.stop()
+    assert "person_left" not in [e.type for e in events]
+
+
+def test_distant_stranger_does_not_emit_appeared():
+    """问题:路过的远处陌生人不该触发 person_appeared。距离门要求人脸够近，
+    小脸（远）即使停留超过 stranger 阈值也不播报。"""
+    det = FaceDetectionResult(
+        bbox=np.array([300.0, 200.0, 320.0, 220.0], dtype=np.float32),  # 20px 宽 / 640 ≈ 0.03，远
+        center_norm=np.array([0.0, 0.0], dtype=np.float32),
+        embedding=np.random.randn(512).astype(np.float32),
+        confidence=0.9,
+    )
+    source = _DummyFrameSource()
+    p = Perceiver(
+        source=source,
+        recognizer=NullFaceRecognizer(),
+        identity=_make_identity(),
+        face_backend=MockFaceBackend(detections=[det]),
+        gesture_backend=MockGestureBackend(),
+        fps=30.0,
+        stranger_appear_threshold=0.1,   # 停留门放到最松，隔离出距离门的作用
+        stranger_min_face_frac=0.10,
+    )
+    p.start()
+    time.sleep(0.4)  # 远超停留门
+    events = p.drain_events()
+    p.stop()
+    assert all(e.type != "person_appeared" for e in events)
+
+
+def test_close_stranger_emits_appeared_after_dwell():
+    """近处陌生人（大脸）持续停留 → 触发 person_appeared。"""
+    det = FaceDetectionResult(
+        bbox=np.array([100.0, 100.0, 300.0, 300.0], dtype=np.float32),  # 200px 宽 / 640 ≈ 0.31，近
+        center_norm=np.array([0.0, 0.0], dtype=np.float32),
+        embedding=np.random.randn(512).astype(np.float32),
+        confidence=0.9,
+    )
+    source = _DummyFrameSource()
+    p = Perceiver(
+        source=source,
+        recognizer=NullFaceRecognizer(),
+        identity=_make_identity(),
+        face_backend=MockFaceBackend(detections=[det]),
+        gesture_backend=MockGestureBackend(),
+        fps=30.0,
+        stranger_appear_threshold=0.1,
+        stranger_min_face_frac=0.10,
+    )
+    p.start()
+    time.sleep(0.4)
+    events = p.drain_events()
+    p.stop()
+    assert any(e.type == "person_appeared" and e.is_known is False for e in events)
+
+
 def test_get_position_by_track_id_hit_and_miss():
     positions = [
         Position(bbox=np.array([0, 0, 10, 10], dtype=np.float32),

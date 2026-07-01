@@ -3,7 +3,7 @@ title: Person Reacquisition
 status: draft
 priority: P1
 created: 2026-06-19
-updated: 2026-06-22
+updated: 2026-07-01
 depends:
 - visual-track-foundation
 - spatial-listening
@@ -17,6 +17,21 @@ description: >-
 ## 目标
 
 把"找人"重新定义为 **Person Reacquisition：重新获得仍然重要的交互对象**。自动行为短暂、克制、有证据、有预算；完整找人只在用户明确发起任务时进行。
+
+## 实现状态（2026-07-01）
+
+本文档描述的是长期蓝图（确定性 `PersonReacquisitionService` + Intent/Budget/OpportunityGate/AttentionArbiter 状态机）。当前**实际落地的是一个更轻的过渡实现——ghost 自主找人**，未建上述任何服务/状态机。
+
+已落地：
+
+- **Phase 0 完成**：`person_left` 描述改为纯第三人称客观事实（无祈使指令，避免模型把系统感知误当用户发话）；移除 shell 层"检到已知人离开就命令式扫视"的闭环（原 `_run_search`/`_synth_event`/`_send_signal` 全删）；`person_not_found` 不再由 `PresenceDetector` 计时器产生。
+- **Ghost 自主重新捕获（替代确定性 Service 路线）**：不做专门的 `search_person` 命令（预设性太强、失去自主感）。改为让 ghost 用**现有**头部命令自己找：
+  - 新增传感器查询命令 `can_see(name) -> bool`（`head.py`）——只读感知、不含行为策略，可作 `branch` 条件。
+  - 全局 manifests 注入 `branch`/`condition` 原语（`.moss_ws/src/MOSS/manifests/channels.py`，单独 import，不引入 loop/sample/wait 等其余 extended 原语）。
+  - `person_left` 的 `<vision>` 信号内嵌一段**可照抄的 branch one-shot 范例**：`set_idle('hold')` 锁姿态 → `head_move` 转向 → `sleep` 等稳 → `branch(can_see → start_tracking_face / 否则换方向继续)`，几轮没找到 `head_reset('breathing')` 回中位。找不找、找几轮、找到锁定/找不到放弃，全由 ghost 决定。`hold` 模式解决了"看完被呼吸拉回中位"的回正问题，无需新命令。
+- **自运动误报修复**：机器人自己做动作扭头期间视觉走 `update_silent()`（不发事件）；运动→idle 边沿调用 `PresenceDetector.resume_after_motion()` 重置在世 track 的消失计时，消除"退出自运动瞬间突刺出假 `person_left`"（此前 bad case：跳舞/emotion 扭头后误报"某人暂时离开"）。
+
+尚未实现（仍为本文档蓝图）：InteractionTarget/ReacquisitionIntent/SearchBudget 数据模型、Opportunity Gate、Attention Arbiter 优先级仲裁、确定性搜索状态机、多人边界与 active-speaker 优先、显式找人任务（`find_person`）、DoA/声纹证据链、场景 policy 表。当前"要不要找、找多久"完全交给 ghost 的实时判断，而非结构化预算。
 
 ## 为什么现在做
 
