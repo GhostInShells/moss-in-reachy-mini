@@ -2,7 +2,6 @@ import atexit
 import logging
 import os
 import threading
-import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -12,7 +11,7 @@ import mediapipe as mp
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.vision.gesture_backend import GestureBackend
+from framework.vision.gesture_backend import GestureBackend, HandGesture
 
 _MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -76,32 +75,23 @@ def _download_model(cache_dir: Path, logger: logging.Logger) -> Path:
 class MediaPipeGestureBackend(GestureBackend):
     """MediaPipe Gesture Recognizer 后端，识别静态手型。
 
-    每帧返回手型名(小写)或 None。内部做防抖：同一手型连续 ``confirm_frames``
-    帧确认后才触发一次，且每手型有 ``cooldown_s`` 冷却，避免 perceiver 每帧刷事件。
+    无状态、每帧独立:返回本帧所有超过阈值且能映射到已知手型的手(``HandGesture``,含
+    原图像素框,由手部 landmarks 外接矩形得到)。防抖/身份/策略由 Perceiver 及以上承担。
     """
 
     def __init__(
         self,
         *,
         min_score: float = 0.5,
-        confirm_frames: int = 3,
-        cooldown_s: float = 3.0,
         model_cache_dir: str | Path | None = None,
         logger: logging.Logger | None = None,
     ):
         self._logger = logger or logging.getLogger("MediaPipeGestureBackend")
         _register_fast_exit()
         self._min_score = min_score
-        self._confirm_frames = confirm_frames
-        self._cooldown_s = cooldown_s
         self._model_cache_dir = Path(model_cache_dir) if model_cache_dir else _DEFAULT_CACHE_DIR
 
         self._recognizer = None  # lazy
-
-        # debounce state
-        self._pending: str | None = None
-        self._pending_count: int = 0
-        self._cooldown_until: dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # model loading
@@ -131,61 +121,50 @@ class MediaPipeGestureBackend(GestureBackend):
     # public API
     # ------------------------------------------------------------------
 
-    def detect(self, frame_bgr: NDArray[np.uint8]) -> str | None:
+    def detect(self, frame_bgr: NDArray[np.uint8]) -> list[HandGesture]:
         if self._recognizer is None:
-            return None
+            return []
         try:
             return self._detect(frame_bgr)
         except Exception:
             self._logger.warning("MediaPipeGestureBackend.detect() crashed!")
             self._logger.exception("MediaPipeGestureBackend crash in detect")
-            return None
+            return []
 
-    def _detect(self, frame_bgr: NDArray[np.uint8]) -> str | None:
+    def _detect(self, frame_bgr: NDArray[np.uint8]) -> list[HandGesture]:
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
         result = self._recognizer.recognize(mp_image)
+        return self._extract_hands(result, frame_bgr.shape)
 
-        gesture = self._top_gesture(result)
-
-        if gesture is None:
-            self._pending = None
-            self._pending_count = 0
-            return None
-
-        if gesture == self._pending:
-            self._pending_count += 1
-        else:
-            self._pending = gesture
-            self._pending_count = 1
-
-        if self._pending_count < self._confirm_frames:
-            return None
-
-        now = time.monotonic()
-        if now < self._cooldown_until.get(gesture, 0.0):
-            return None
-
-        self._cooldown_until[gesture] = now + self._cooldown_s
-        self._logger.info("MediaPipeGestureBackend gesture: %s", gesture)
-        return gesture
-
-    def _top_gesture(self, result) -> str | None:
-        """取所有手中得分最高、且超过阈值的已知手型。"""
+    def _extract_hands(self, result, frame_shape: tuple[int, ...]) -> list[HandGesture]:
+        """每只手取其 top 手型,超阈值且已映射的手连同 landmarks 外接框(像素)一起返回。"""
         gestures = getattr(result, "gestures", None)
-        if not gestures:
-            return None
-        best_name: str | None = None
-        best_score = self._min_score
-        for hand in gestures:
-            if not hand:
+        landmarks = getattr(result, "hand_landmarks", None)
+        if not gestures or not landmarks:
+            return []
+        fh, fw = frame_shape[:2]
+        hands: list[HandGesture] = []
+        for hand_gestures, hand_lms in zip(gestures, landmarks):
+            if not hand_gestures or not hand_lms:
                 continue
-            cat = hand[0]
+            cat = hand_gestures[0]
             name = _GESTURE_NAMES.get(cat.category_name)
-            if name is not None and cat.score >= best_score:
-                best_name = name
-                best_score = cat.score
-        return best_name
+            if name is None or cat.score < self._min_score:
+                continue
+            xs = [lm.x for lm in hand_lms]
+            ys = [lm.y for lm in hand_lms]
+            bbox = np.array(
+                [
+                    min(max(min(xs) * fw, 0.0), fw),
+                    min(max(min(ys) * fh, 0.0), fh),
+                    min(max(max(xs) * fw, 0.0), fw),
+                    min(max(max(ys) * fh, 0.0), fh),
+                ],
+                dtype=np.float32,
+            )
+            hands.append(HandGesture(name=name, bbox=bbox, score=float(cat.score)))
+        return hands
 
     def close(self) -> None:
         recognizer = self._recognizer

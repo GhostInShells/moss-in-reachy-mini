@@ -21,6 +21,7 @@ _PLACEHOLDER_NAME_RE = re.compile(r"^(visitor|track)(_\d+)?$|^unknown$", re.IGNO
 # 已知人绿框、陌生人黄框。名字直接画在框上，让多模态大模型看到"哪张脸是谁"。
 _COLOR_KNOWN = (0, 255, 0)
 _COLOR_STRANGER = (255, 200, 0)
+_COLOR_HAND = (0, 180, 255)
 
 # 常见字体候选。CJK 字体排在最前——display_label 可能是中文名（如「王世奇」），
 # Arial/DejaVu 没有中文字形会渲染成豆腐块（口口口）。CJK 字体同时覆盖拉丁字符，
@@ -88,12 +89,31 @@ def _draw_position(
     draw.text((x1 + 2, ty), label, fill=(0, 0, 0), font=font)
 
 
-def annotate_perception(perception: Perception) -> Image.Image:
+def _draw_hand(
+    draw: ImageDraw.ImageDraw,
+    hand,
+    font: ImageFont.ImageFont,
+    line_w: int,
+) -> None:
+    x1, y1, x2, y2 = [float(v) for v in hand.bbox]
+    label = f"{hand.name} {hand.score:.2f}"
+    draw.rectangle([x1, y1, x2, y2], outline=_COLOR_HAND, width=line_w)
+    try:
+        tw, th = font.getbbox(label)[2:]
+    except Exception:
+        tw, th = (len(label) * 7, 12)
+    ty = y1 - th - 2 if y1 - th - 2 >= 0 else y1 + 2
+    draw.rectangle([x1, ty, x1 + tw + 4, ty + th + 2], fill=_COLOR_HAND)
+    draw.text((x1 + 2, ty), label, fill=(0, 0, 0), font=font)
+
+
+def annotate_perception(perception: Perception, *, draw_hands: bool = False) -> Image.Image:
     """在感知图上画 bbox + display_label（已知绿框/陌生人黄框），返回新 PIL Image。
 
     标注依赖 visual-track-foundation 的稳定 track_id：display_label 变化或强身份
     识别成功时同一张脸的框位置稳定。``.copy()`` 避免在 perception 的共享 numpy
-    缓冲上原地绘制（多消费者并发标注会互相污染）。
+    缓冲上原地绘制（多消费者并发标注会互相污染）。``draw_hands`` 只给调试可视化用
+    （蓝框叠手型+分数）；喂给模型的 look 图不画,免得干扰认知。
     """
     img = Image.fromarray(perception.image).copy()
     draw = ImageDraw.Draw(img)
@@ -101,6 +121,9 @@ def annotate_perception(perception: Perception) -> Image.Image:
     line_w = max(2, img.width // 220)
     for pos in perception.positions:
         _draw_position(draw, pos, font, line_w)
+    if draw_hands:
+        for hand in perception.hands:
+            _draw_hand(draw, hand, font, line_w)
     return img
 
 
@@ -273,22 +296,25 @@ class Vision:
             msg.with_content(Text(text="No vision available"))
             return [msg]
 
-        present_person_ids = [pos.person_id for pos in perception.positions if pos.person_id]
+        present_names = [
+            pos.strong_identity_name
+            for pos in perception.positions
+            if pos.is_strong_identity and pos.strong_identity_name
+        ]
         stranger_count = sum(1 for pos in perception.positions if not pos.is_strong_identity)
 
-        # 在场已识别人的认知(name[:正文]) + 一跳带出的非在场关联人(自带"不在画面")，
-        # 折成一条高密度描述。已识别者直接由认知行充当点名册，不再单列名单/重复名字。
-        profile_lines = self.identity.context_messages(present_person_ids)
-
+        # 视觉只做"哪张脸是谁"的视觉锚定(点名在场已识别者);认知(职业/喜好/关系)不在这里注入,
+        # 由 identity channel 从 pin 池 dump —— 感知线程每帧把在场已识别人 pin 进池,二者按 person_id 对齐。
         parts = ["This is what you see now."]
-        if profile_lines:
+        if present_names:
             parts.append(
-                "已识别的人(绿框=在场，用名字称呼；听觉转写同音不同字以此视觉为准):\n"
-                + "\n".join(f"· {line}" for line in profile_lines)
+                "已识别的人(绿框=在场，用名字称呼；听觉转写同音不同字以此视觉为准):"
+                + "、".join(present_names)
+                + "。"
             )
         if stranger_count:
             parts.append(f"另有 {stranger_count} 位未识别的人(黄框)，不要猜姓名。")
-        if not profile_lines and not stranger_count:
+        if not present_names and not stranger_count:
             parts.append("画面里现在没有人。")
 
         msg.with_content(Text(text=" ".join(parts))).with_content(

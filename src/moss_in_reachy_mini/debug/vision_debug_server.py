@@ -29,7 +29,7 @@ justify-content:center;align-items:center}img{max-width:100vw;max-height:100vh}<
 
 
 def _encode_jpeg(perception, quality: int) -> bytes:
-    img = annotate_perception(perception)
+    img = annotate_perception(perception, draw_hands=True)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     return buf.getvalue()

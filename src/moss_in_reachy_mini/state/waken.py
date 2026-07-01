@@ -182,6 +182,15 @@ class WakenState(BaseReachyState):
         if not evt.is_known and evt.type in ("person_left", "person_not_found"):
             return
 
+        # 冗余抑制:打招呼的人若已经是机器人正锁定注视的对象，招呼是多余的（他已被关注），
+        # 不再发 signal。感知门（举手+靠近+贴脸）在 Perceiver，这里只做反向去冗余。
+        if (
+            evt.type.startswith("gesture_")
+            and evt.track_id
+            and evt.track_id == self._head_tracker.track_id
+        ):
+            return
+
         def _desc_appeared(e) -> str:
             if e.is_known:
                 return f"你看到了 {e.name}，可以主动打招呼"
@@ -193,17 +202,16 @@ class WakenState(BaseReachyState):
         def _desc_not_found(e) -> str:
             return f"你转动头部找过了，{e.name} 还是没找到，可能已经走远了"
 
+        def _desc_greeting(e) -> str:
+            if e.is_known:
+                return f"{e.name}向你张开手掌打招呼，可以回应"
+            return "有人向你张开手掌打招呼，可以回应"
+
         signal_map = {
             "person_appeared": ("vision:person_appeared", _desc_appeared),
             "person_left": ("vision:person_left", _desc_left),
             "person_not_found": ("vision:person_not_found", _desc_not_found),
-            "gesture_open_palm": ("vision:gesture_open_palm", lambda e: "有人向你张开手掌打招呼"),
-            "gesture_thumb_up": ("vision:gesture_thumb_up", lambda e: "有人对你竖起大拇指点赞"),
-            "gesture_thumb_down": ("vision:gesture_thumb_down", lambda e: "有人对你竖起大拇指朝下"),
-            "gesture_victory": ("vision:gesture_victory", lambda e: "有人对你比了个剪刀手"),
-            "gesture_pointing_up": ("vision:gesture_pointing_up", lambda e: "有人竖起食指指向上方"),
-            "gesture_closed_fist": ("vision:gesture_closed_fist", lambda e: "有人对你握紧拳头"),
-            "gesture_iloveyou": ("vision:gesture_iloveyou", lambda e: "有人对你比了个 I Love You 手势"),
+            "gesture_open_palm": ("vision:gesture_open_palm", _desc_greeting),
         }
         entry = signal_map.get(evt.type)
         if entry is None:

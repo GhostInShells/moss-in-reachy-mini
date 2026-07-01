@@ -11,8 +11,15 @@ from numpy.typing import NDArray
 from framework.vision.base import BasePerceiver
 from framework.vision.face_backend import FaceBackend
 from framework.vision.frame_source import FrameSource
-from framework.vision.gesture_backend import GestureBackend
-from framework.vision.models import Perception, Position, VisualTrack, VisualTrackEvent
+from framework.vision.gesture_backend import GestureBackend, HandGesture
+from framework.vision.models import (
+    Perception,
+    Position,
+    VisualTrack,
+    VisualTrackEvent,
+    associate_hand_to_track,
+    get_position_by_track_id,
+)
 from framework.vision.presence_detector import PresenceDetector, PresenceEvent
 from framework.identity import IdentityService, Recognizer
 
@@ -362,6 +369,9 @@ class Perceiver(BasePerceiver):
         swap_guard_margin: float = 0.03,
         appeal_match_max: float = 0.5,
         gallery_ttl: float = 60.0,
+        gesture_confirm_frames: int = 4,
+        gesture_cooldown_s: float = 2.0,
+        gesture_min_face_frac: float = 0.12,
         logger = None,
     ):
         self.logger = logger or logging.getLogger("Perceiver")
@@ -401,6 +411,15 @@ class Perceiver(BasePerceiver):
 
         # -- motion gate --
         self._motion = False
+
+        # -- gesture association + per-(track, gesture) 边沿触发防抖 --
+        # 手势先按像素几何归属到人脸 track,再对每个 (track_id, gesture) 做连续帧确认
+        # 与冷却:同一手持续举着只在跨过确认阈值那一帧触发一次,不会每帧刷事件。
+        self._gesture_confirm_frames = gesture_confirm_frames
+        self._gesture_cooldown_s = gesture_cooldown_s
+        self._gesture_min_face_frac = gesture_min_face_frac
+        self._gesture_seen: dict[tuple[str, str], int] = {}
+        self._gesture_cooldown: dict[tuple[str, str], float] = {}
 
     def start(self) -> None:
         if self._thread is not None:
@@ -579,6 +598,11 @@ class Perceiver(BasePerceiver):
                         is_strong_identity=strong_name is not None,
                     )
                     positions.append(pos)
+                    # 视觉认出的人钉进 identity 的关注池(pin)。pin 幂等且纯内存,每帧调无碍;
+                    # identity channel 的 context_messages 只 dump 这个池 —— 认知注入由此发生,
+                    # 感知线程(本线程,无事件循环)是主力写入方,与 nucleus 按名字 pin 汇于同一池。
+                    if pos.is_strong_identity and pid:
+                        self.identity.pin(pid)
                     if track_id:
                         present_tracks[track_id] = (display_name or track_id, strong_name is not None)
 
@@ -599,12 +623,22 @@ class Perceiver(BasePerceiver):
                     self.logger.debug("Perceiver track event: %s track_id=%s strong=%s",
                                       ev.type, ev.track_id, ev.strong_identity_name)
 
+                # -- gesture detection (static hand-shape, every frame) --
+                # 先出手(纯感知,含像素框),挂到 Perception 供调试可视化,再做归属+事件。
+                hands: list[HandGesture] = []
+                try:
+                    hands = self._gesture_backend.detect(frame)
+                except Exception:
+                    self.logger.warning("gesture_backend.detect() crashed!")
+                    self.logger.exception("GestureBackend crash in loop")
+
                 frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 self._latest = Perception(
                     image=frame_rgb,
                     positions=positions,
                     timestamp=time.monotonic(),
                     version=self._version,
+                    hands=hands,
                 )
                 self._version += 1
 
@@ -623,15 +657,14 @@ class Perceiver(BasePerceiver):
                                          evt.type, evt.name, evt.is_known, evt.track_id)
                         self.push_event(evt)
 
-                # -- gesture detection (static hand-shape, every frame) --
-                try:
-                    gesture = self._gesture_backend.detect(frame)
-                    if gesture:
-                        self.logger.info("Perceiver event: gesture_%s", gesture)
-                        self.push_event(PresenceEvent(f"gesture_{gesture}", "", time.monotonic()))
-                except Exception:
-                    self.logger.warning("gesture_backend.detect() crashed!")
-                    self.logger.exception("GestureBackend crash in loop")
+                # -- gesture → face 归属 + 按 (track, gesture) 边沿触发防抖 → 事件 --
+                if hands and not self._motion:
+                    for evt in self._match_gestures(hands, positions, frame.shape):
+                        self.logger.info(
+                            "Perceiver event: %s name=%s is_known=%s track_id=%s",
+                            evt.type, evt.name, evt.is_known, evt.track_id,
+                        )
+                        self.push_event(evt)
 
             except Exception:
                 self.logger.exception("Perceiver loop error")
@@ -641,3 +674,57 @@ class Perceiver(BasePerceiver):
                 time.sleep(interval - elapsed)
 
         self.logger.debug("Perceiver thread exited")
+
+    def _match_gestures(
+        self,
+        hands: list[HandGesture],
+        positions: list[Position],
+        frame_shape: tuple[int, ...],
+    ) -> list[PresenceEvent]:
+        """把本帧的手归属到人脸 track,做感知门 + 按 (track, gesture) 边沿触发防抖。
+
+        三层职责里的「世界事实」层:输出「谁做了什么手势」的带身份事件,交给上层(waken)
+        决定是否响应。感知门:手所属人脸须占画面足够比例(``gesture_min_face_frac``),滤掉
+        会场里远处一堆举手的路人。防抖:同一 (track_id, gesture) 连续 ``confirm_frames``
+        帧确认才在跨过阈值那一帧触发一次,并有 ``gesture_cooldown_s`` 冷却防抖动重入。
+        """
+        frame_w = frame_shape[1]
+        now = time.monotonic()
+        events: list[PresenceEvent] = []
+
+        seen_keys: set[tuple[str, str]] = set()
+        for hand in hands:
+            track_id = associate_hand_to_track(hand.bbox, positions)
+            if track_id is None:
+                continue
+            pos = get_position_by_track_id(positions, track_id)
+            if pos is None:
+                continue
+            face_w = float(pos.bbox[2]) - float(pos.bbox[0])
+            if frame_w <= 0 or face_w / frame_w < self._gesture_min_face_frac:
+                continue
+
+            key = (track_id, hand.name)
+            seen_keys.add(key)
+            cnt = self._gesture_seen.get(key, 0) + 1
+            self._gesture_seen[key] = cnt
+            if cnt != self._gesture_confirm_frames:
+                continue
+            if now < self._gesture_cooldown.get(key, 0.0):
+                continue
+            self._gesture_cooldown[key] = now + self._gesture_cooldown_s
+            events.append(
+                PresenceEvent(
+                    f"gesture_{hand.name}",
+                    pos.display_label or track_id,
+                    now,
+                    is_known=pos.is_strong_identity,
+                    track_id=track_id,
+                )
+            )
+
+        # 本帧没再出现的 (track, gesture) 计数归零,让手势中断后可重新累计确认。
+        for stale in [k for k in self._gesture_seen if k not in seen_keys]:
+            del self._gesture_seen[stale]
+
+        return events

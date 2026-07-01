@@ -10,14 +10,14 @@
 对 perceiver/waken 表现一致、可互换。其余类(``ok`` / ``call`` / ``no_gesture`` 等)返回 None。
 
 输出张量约定:YOLOv10 NMS-free,``[1, 300, 6]``,每行 ``[x1, y1, x2, y2, score, cls]``,
-按 score 降序。我们只关心类别(手型名),不需要框坐标,故不做反 letterbox。
+按 score 降序。框坐标在 letterbox 空间,反 letterbox 回原图像素后随手型一起返回,
+供上层(Perceiver)把手归属到人脸 track。
 
-模型文件缺失/离线时优雅降级:``detect`` 恒返回 None,整条视觉链路按既有降级逻辑继续运行。
+模型文件缺失/离线时优雅降级:``detect`` 恒返回空列表,整条视觉链路按既有降级逻辑继续运行。
 """
 
 import logging
 import threading
-import time
 
 import cv2
 import numpy as np
@@ -25,7 +25,7 @@ from numpy.typing import NDArray
 
 from framework.vision.backends.model_store import ensure_model
 from framework.vision.backends.runner import make_runner
-from framework.vision.gesture_backend import GestureBackend
+from framework.vision.gesture_backend import GestureBackend, HandGesture
 
 # 本模型(YOLOv10n_gestures)导出时的类别顺序(34 类,见 model.names)。
 _HAGRID_CLASSES: list[str] = [
@@ -56,8 +56,8 @@ _HAGRID_TO_GESTURE: dict[str, str] = {
 class YoloGestureBackend(GestureBackend):
     """HaGRIDv2 YOLOv10n 手势 backend(继承 GestureBackend 基类)。
 
-    每帧返回手型名(小写)或 None。防抖与 MediaPipeGestureBackend 一致:同一手型连续
-    ``confirm_frames`` 帧确认后才触发一次,且每手型 ``cooldown_s`` 冷却。
+    无状态、每帧独立:返回本帧所有过阈值且能映射到已知手型的手(``HandGesture``,含原图
+    像素框)。防抖/身份/策略均由 Perceiver 及以上承担,backend 只做纯感知。
     """
 
     def __init__(
@@ -67,8 +67,6 @@ class YoloGestureBackend(GestureBackend):
         model: str = "yolov10n_gestures",
         input_size: int = 640,
         conf_thresh: float = 0.5,
-        confirm_frames: int = 3,
-        cooldown_s: float = 3.0,
         providers: list[str] | None = None,
         logger: logging.Logger | None = None,
     ):
@@ -77,17 +75,10 @@ class YoloGestureBackend(GestureBackend):
         self._model = model
         self._input_size = input_size
         self._conf_thresh = conf_thresh
-        self._confirm_frames = confirm_frames
-        self._cooldown_s = cooldown_s
         self._providers = providers or ["CoreMLExecutionProvider", "CPUExecutionProvider"]
 
         self._runner = None  # lazy
         self._loaded = False
-
-        # debounce state
-        self._pending: str | None = None
-        self._pending_count: int = 0
-        self._cooldown_until: dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # model loading
@@ -121,8 +112,14 @@ class YoloGestureBackend(GestureBackend):
     # inference
     # ------------------------------------------------------------------
 
-    def _letterbox(self, img: NDArray[np.uint8]) -> NDArray[np.float32]:
-        """等比缩放 + padding 到 input_size,BGR->RGB, HWC->CHW, /255。"""
+    def _letterbox(
+        self, img: NDArray[np.uint8]
+    ) -> tuple[NDArray[np.float32], float, int, int]:
+        """等比缩放 + padding 到 input_size,BGR->RGB, HWC->CHW, /255。
+
+        返回 ``(blob, r, pad_x, pad_y)``——``r`` 缩放比、``pad_x/pad_y`` 左上 padding,
+        供反 letterbox 把框坐标映回原图像素。
+        """
         h, w = img.shape[:2]
         s = self._input_size
         r = min(s / h, s / w)
@@ -133,62 +130,66 @@ class YoloGestureBackend(GestureBackend):
         pad_y = (s - nh) // 2
         canvas[pad_y:pad_y + nh, pad_x:pad_x + nw] = resized
         blob = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        return np.transpose(blob, (2, 0, 1))[None, ...]
+        return np.transpose(blob, (2, 0, 1))[None, ...], r, pad_x, pad_y
 
-    def _top_gesture(self, output: NDArray[np.float32]) -> str | None:
-        """从 [N, 6] 输出里取得分最高、且映射到已知手型的那一类。"""
+    def _extract_hands(
+        self,
+        output: NDArray[np.float32],
+        r: float,
+        pad_x: int,
+        pad_y: int,
+        frame_shape: tuple[int, ...],
+    ) -> list[HandGesture]:
+        """从 ``[N, 6]`` 输出里取所有过阈值且能映射到已知手型的手,框反映回原图像素。"""
         dets = output
         while dets.ndim > 2:
             dets = dets[0]
         if dets.shape[0] == 0:
-            return None
-        # YOLOv10 输出已按 score 降序;遍历直到命中第一个已映射且过阈值的手型。
+            return []
+        fh, fw = frame_shape[:2]
+        hands: list[HandGesture] = []
+        # YOLOv10 输出已按 score 降序;命中第一个低于阈值即可停止。
         for row in dets:
             score = float(row[4])
             if score < self._conf_thresh:
                 break
             cls_idx = int(round(float(row[5])))
-            if 0 <= cls_idx < len(_HAGRID_CLASSES):
-                name = _HAGRID_TO_GESTURE.get(_HAGRID_CLASSES[cls_idx])
-                if name is not None:
-                    return name
-        return None
+            if not (0 <= cls_idx < len(_HAGRID_CLASSES)):
+                continue
+            name = _HAGRID_TO_GESTURE.get(_HAGRID_CLASSES[cls_idx])
+            if name is None:
+                continue
+            x1 = (float(row[0]) - pad_x) / r
+            y1 = (float(row[1]) - pad_y) / r
+            x2 = (float(row[2]) - pad_x) / r
+            y2 = (float(row[3]) - pad_y) / r
+            bbox = np.array(
+                [
+                    min(max(x1, 0.0), fw),
+                    min(max(y1, 0.0), fh),
+                    min(max(x2, 0.0), fw),
+                    min(max(y2, 0.0), fh),
+                ],
+                dtype=np.float32,
+            )
+            hands.append(HandGesture(name=name, bbox=bbox, score=score))
+        return hands
 
-    def detect(self, frame_bgr: NDArray[np.uint8]) -> str | None:
+    def detect(self, frame_bgr: NDArray[np.uint8]) -> list[HandGesture]:
         if self._runner is None:
-            return None
+            return []
         try:
             return self._detect(frame_bgr)
         except Exception:
             self._logger.exception("YoloGestureBackend crash in detect")
-            return None
+            return []
 
-    def _detect(self, frame_bgr: NDArray[np.uint8]) -> str | None:
-        blob = self._letterbox(frame_bgr)
+    def _detect(self, frame_bgr: NDArray[np.uint8]) -> list[HandGesture]:
+        blob, r, pad_x, pad_y = self._letterbox(frame_bgr)
         outputs = self._runner.run(blob)
-        gesture = self._top_gesture(np.asarray(outputs[0]))
-
-        if gesture is None:
-            self._pending = None
-            self._pending_count = 0
-            return None
-
-        if gesture == self._pending:
-            self._pending_count += 1
-        else:
-            self._pending = gesture
-            self._pending_count = 1
-
-        if self._pending_count < self._confirm_frames:
-            return None
-
-        now = time.monotonic()
-        if now < self._cooldown_until.get(gesture, 0.0):
-            return None
-
-        self._cooldown_until[gesture] = now + self._cooldown_s
-        self._logger.info("YoloGestureBackend gesture: %s", gesture)
-        return gesture
+        return self._extract_hands(
+            np.asarray(outputs[0]), r, pad_x, pad_y, frame_bgr.shape
+        )
 
     def close(self) -> None:
         if self._runner is not None:

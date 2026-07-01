@@ -41,9 +41,12 @@ def main() -> int:
             t0 = time.monotonic()
             frame = mini.media.get_frame()
             if frame is not None:
-                gesture = backend.detect(frame)
-                if gesture:
-                    print(f"[{time.monotonic() - start:6.1f}s] gesture: {gesture}")
+                for hand in backend.detect(frame):
+                    x1, y1, x2, y2 = (float(v) for v in hand.bbox)
+                    print(
+                        f"[{time.monotonic() - start:6.1f}s] gesture: {hand.name} "
+                        f"score={hand.score:.2f} bbox=[{x1:.0f},{y1:.0f},{x2:.0f},{y2:.0f}]"
+                    )
             if args.seconds and (time.monotonic() - start) > args.seconds:
                 break
             elapsed = time.monotonic() - t0

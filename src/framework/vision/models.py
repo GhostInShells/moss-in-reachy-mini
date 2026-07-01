@@ -5,6 +5,8 @@ from PIL import Image
 from ghoshell_moss import Base64Image
 from numpy.typing import NDArray
 
+from framework.vision.gesture_backend import HandGesture
+
 
 @dataclass
 class Position:
@@ -83,6 +85,7 @@ class Perception:
     positions: List[Position]
     timestamp: float
     version: int
+    hands: List[HandGesture] = field(default_factory=list)  # 本帧检测到的手(原图像素框),调试可视化用
 
     def to_base64_image(self) -> Base64Image:
         img_pil = Image.fromarray(self.image)
@@ -156,3 +159,58 @@ def get_closest_position(positions: List[Position]) -> Optional[Position]:
         reverse=True
     )
     return sorted_positions[0]
+
+
+def associate_hand_to_track(
+    hand_bbox: np.ndarray,
+    positions: List[Position],
+    *,
+    max_dx_face_w: float = 1.5,
+    band_above_face_h: float = 1.0,
+    band_below_face_h: float = 3.0,
+    size_ratio_bounds: tuple[float, float] = (0.25, 4.0),
+) -> Optional[str]:
+    """把一只手(像素框)归属到最合适的人脸 track,返回其 ``track_id`` 或 None。
+
+    纯像素几何,无状态:手中心须落在某张脸的横向邻域(``|dx| ≤ max_dx_face_w·face_w``)
+    与纵向条带(脸上方 ``band_above_face_h·face_h`` 到脸下方 ``band_below_face_h·face_h``)
+    内,且手/脸面积比在 ``size_ratio_bounds`` 内(滤掉离得近但明显不成比例的错配)。
+    满足门限的候选里按横向偏移 ``|dx|/face_w`` 取最小代价者。``hand_bbox`` 与
+    ``Position.bbox`` 同为原图像素 ``[x1,y1,x2,y2]``。
+    """
+    if not positions:
+        return None
+    hx1, hy1, hx2, hy2 = (float(v) for v in hand_bbox[:4])
+    hand_cx = (hx1 + hx2) / 2.0
+    hand_cy = (hy1 + hy2) / 2.0
+    hand_area = max(hx2 - hx1, 0.0) * max(hy2 - hy1, 0.0)
+
+    best_track: Optional[str] = None
+    best_cost = float("inf")
+    lo, hi = size_ratio_bounds
+    for p in positions:
+        if p.track_id is None:
+            continue
+        fx1, fy1, fx2, fy2 = (float(v) for v in p.bbox[:4])
+        fw = fx2 - fx1
+        fh = fy2 - fy1
+        if fw <= 0 or fh <= 0:
+            continue
+        face_cx = (fx1 + fx2) / 2.0
+        dx = abs(hand_cx - face_cx)
+        if dx > max_dx_face_w * fw:
+            continue
+        if hand_cy < fy1 - band_above_face_h * fh:
+            continue
+        if hand_cy > fy2 + band_below_face_h * fh:
+            continue
+        face_area = fw * fh
+        if face_area > 0 and hand_area > 0:
+            ratio = hand_area / face_area
+            if ratio < lo or ratio > hi:
+                continue
+        cost = dx / fw
+        if cost < best_cost:
+            best_cost = cost
+            best_track = p.track_id
+    return best_track
