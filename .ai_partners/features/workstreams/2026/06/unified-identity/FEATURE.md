@@ -7,10 +7,11 @@ description: identity 模块：把"认识一个人"抽象成识别（recognition
 milestone: null
 priority: P1
 status: in-progress
-status_note: Phase 1 + Phase 2(关系/一跳/撞名合并/remember多陌生人守卫) + Phase 3(声纹离线录入 enroll_voice
-  + 运行时只读 person:) 已交付。剩:认知纠错、记住他意图、声纹真机验证。详见 FEATURE.md 交付段。
+status_note: 'Phase1+2+3 已交付。本轮(未提交):认知注入重构为 pin 池(IdentityService 单例化+IdentityChannel
+  挂 main+声纹经 nucleus pin 接大脑),tests/identity 103 passed。声纹离线录入真机数据在盘(王世奇 7wav→192维)。剩:listener
+  端 person: 真机验证、认知纠错。'
 title: Unified Identity
-updated: '2026-06-30'
+updated: '2026-07-01'
 ---
 
 # Unified Identity
@@ -389,8 +390,36 @@ registry 软删(`set_enabled`)。
   贴图仍是**整帧标注图**（绿/黄框+名字画在框上），非按人裁的脸 crop——保留空间关系。
   `identity.context_messages` / `_format_profile` 契约未动。
 
+### 认知注入重构为 pin 池 + 声纹接大脑（2026-07-01，工作区已实现·测试通过·**未提交**）
+
+> 本节记录本轮在途改动（`src/framework/identity/{__init__,service,channel}.py`、
+> `filler_audio_nucleus.py`、`moss_in_reachy_mini/channel.py`、manifests）。代码已在工作区、
+> `tests/identity/` **103 passed**，尚未 commit。
+
+- **认知注入从「vision 每帧算在场名单」重构为「pin 池」（显式关注的人，注入唯一来源）**：
+  - `IdentityService` 新增 pin 池（`deque`：FIFO + 幂等 + 满则挤最老，独立锁），
+    `pin/unpin/pinned_person_ids/pinned_context`。`pinned_context` **不做一跳顺藤摸瓜**
+    （与 `context_messages` 区分）——你 pin 谁就给谁，disabled 的人 `resolve_name→None` 自动跳过。
+  - **`IdentityService` 单例化**：新增 `IdentityServiceProvider`（IoC 单例，body-agnostic 认知底座
+    = registry + profile_store + pin 池，**不含任何识别器**）。`reachy_mini` bootstrap 改为
+    `force_fetch` 共享单例、`add_recognizer` 注入人脸识别器、复用 `identity.registry`，
+    不再各自新建——视觉 perceiver 与 identity channel 拿到同一实例，pin 池是二者交汇点。
+  - **`IdentityChannel`（新文件）** 挂 `main`、与 `reachy_mini` 平级（body-agnostic）：
+    `pin` command（收 name → `find_by_name` → `service.pin`，认不出静默忽略）+ `context_messages`
+    （dump pin 池）。自带 `on_bootstrap` 从 IoC 拿单例填命令。
+  - **顺带修掉 HEAD 的悬空调用**：`perceiver.py:605` 已提交 `self.identity.pin(pid)`，但 HEAD 的
+    `service.py` 无 `pin` 方法——本批补上后才不再 `AttributeError`（视觉认出已录入者即触发）。
+- **声纹 `person:` 接进大脑（Phase 3 下游链路打通）**：`filler_audio_nucleus` 拿 listener 声纹
+  归因写入的 `msg.name` 拼 `<identity:pin name="X"/>` 放 logos 最前，shell 先执行 pin 再发声垫话、
+  再进 LLM。链路：声纹认出 → `person:` → pin 进关注池 → 认知注入 LLM。两个写入方汇于同一池:
+  视觉感知线程（perceiver 每帧对 strong identity `pin`）+ nucleus 按说话人名字 `pin`。
+- **离线录入真机数据已在盘**：`identity/王世奇_482e/` 录 **7 段 wav**（6-30 22:27）→
+  `embeddings/voice_ecapa.json`（**192 维、sample_count=7**，增量平均正确）。孙承昱 / 李滨仅人脸。
+
 ### 未完成（后续）
 
 - Phase 2：认知**纠错**（编辑/覆盖正文，现仅追加）、「记住他」意图识别（轻量）、后台多帧增强 enroll。
-- Phase 3：声纹 `person:` **真机验证**（离线录入几段 wav → listener 实跑确认出 `person:`）；
-  多角度/跨进程实时绑定明确不做。
+- Phase 3：声纹 `person:` **真机验证的后半段**——离线写盘半边已在盘验证（王世奇 7 wav→192 维 embedding）;
+  剩 **listener 实跑确认吐出 `person:`**（开 listener 让王世奇说话，确认 match 达阈值、`attribute()` 出
+  `person:王世奇_482e` + 名字）。目前只王世奇有声纹，验证限他;另两人待补录。跨进程实时绑定明确不做。
+- 本轮 pin 池 / 声纹接大脑改动**尚未提交**。
