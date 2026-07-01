@@ -16,6 +16,18 @@ updated: '2026-06-26'
 
 > Use `moss features set-status local-qwen-asr <status> -m "note"` to update state.
 
+## Update (2026-07-01): merged into `sensors/listener`
+
+The standalone `sensors/qwen_listener` app described below has been **retired**.
+Its on-device backend now lives inside `sensors/listener` as one of two ASR
+backends selectable at startup by `LISTENER_ASR_BACKEND` (`volcengine` | `qwen`).
+`QwenASR` was refactored to implement the `ghoshell_moss.contracts.asr.ASR`
+contract (energy-VAD segmentation moved inside `recognize()`), so `main.py` is
+backend-agnostic and the qwen path now also gets ECAPA speaker attribution for
+free. The sections below record the original design as-shipped; where they
+describe operational steps (mode wiring, env names, file paths), see the notes
+inline for the current form.
+
 ## Motivation
 
 `sensors/listener` depends on cloud Volcengine streaming ASR — it needs network
@@ -59,11 +71,16 @@ ASR backend differs.
   (local `ghoshell-moss` wheel + editable `moss-in-reachy-mini`) plus
   `qwen-asr==0.0.6` + `torch`. Kept out of the shared runtime so transformers /
   torch versions can't collide with the main project.
+  *(Now: after the merge, deps come from the workspace `qwen_asr` extra — there
+  is no per-app pyproject; `sensors/listener` runs on the shared venv.)*
 
 - **Not auto-wired into a mode.** Running `qwen_listener` *and* `listener`
   together would double-publish SpeechTopic. Mode integration is a manual
   one-line swap in `bringup_apps` (replace `sensors/listener` with
   `sensors/qwen_listener`), documented in the app's CLAUDE.md.
+  *(Now obsolete: there is a single `sensors/listener` app; select the on-device
+  backend with `LISTENER_ASR_BACKEND=qwen` instead of swapping apps. No
+  double-publish risk.)*
 
 ## Implementation Notes
 
@@ -75,5 +92,8 @@ ASR backend differs.
 - Device pick mirrors the demo: CUDA → MPS (float16, with
   `PYTORCH_ENABLE_MPS_FALLBACK=1`) → CPU.
 - `QWEN_LISTENER_DISABLE_TTS_GATE=1` disables the TTS gate (debugging).
+  *(Now unified to `LISTENER_DISABLE_TTS_GATE=1` in the merged app.)*
 - VAD knobs live at the top of `qwen_asr_engine.py` /
   `main.py`: silence-hang, energy multiplier, min-speech, preroll, forced language.
+  *(Now: VAD knobs live at the top of `sensors/listener/qwen_asr_engine.py`,
+  which owns the segmentation; forced language via `LANGUAGE`.)*

@@ -1,6 +1,6 @@
 """订阅 listener 发布的 SpeechTopic → 保存最近若干条 ASR 转写,供前端渲染字幕。
 
-listener / qwen_listener 在识别出一句话后 `transport.pub_topic(SpeechTopic(...))`
+listener 在识别出一句话后 `transport.pub_topic(SpeechTopic(...))`
 (text/speaker_name/role)。本 store 只读消费,线程安全,`recent()` 供 WS 推前端。
 每条带自增 id,前端据此去重、只在有新句时渲染。
 """

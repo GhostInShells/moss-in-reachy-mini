@@ -15,6 +15,17 @@ description: >-
 
 > Use `moss features set-status qwen-asr-real-streaming <status> -m "note"` to update state.
 
+## Update (2026-07-01): target moved into `sensors/listener`
+
+Still blocked (vLLM / Apple Silicon), unchanged in intent. Note the code has
+moved: `sensors/qwen_listener` was merged into `sensors/listener` as the `qwen`
+backend (`LISTENER_ASR_BACKEND=qwen`). The energy-VAD segmentation to replace
+now lives in `sensors/listener/qwen_asr_engine.py` inside `QwenASR.recognize()`
+(which implements the `ASR` contract). When streaming lands, `recognize()` would
+yield real text-bearing partials instead of the single empty onset marker, and
+`main.py`'s SPEECH_STARTED logic already handles both (fires on the first
+`is_final=False` result).
+
 ## Motivation
 
 `sensors/qwen_listener` (see `local-qwen-asr`) recognizes speech with Qwen3-ASR
@@ -49,10 +60,11 @@ path).
 ## Implementation Notes
 
 - Entry point when unblocked: swap the batch `transcribe()` call in
-  `sensors/qwen_listener/qwen_asr_engine.py` for `streaming_transcribe()`, and
-  remove (or keep as a CPU fallback) the local energy-VAD segmentation — real
-  streaming makes the trailing-silence hang unnecessary.
-- Requires deploying `qwen_listener` on a CUDA host with vLLM installed; verify
-  qwen-asr's vLLM backend version compatibility at that time.
+  `sensors/listener/qwen_asr_engine.py` (`QwenASR._transcribe` /
+  `_transcribe_sync`) for `streaming_transcribe()`, and remove (or keep as a CPU
+  fallback) the local energy-VAD segmentation in `recognize()` — real streaming
+  makes the trailing-silence hang unnecessary.
+- Requires deploying the `qwen` backend on a CUDA host with vLLM installed;
+  verify qwen-asr's vLLM backend version compatibility at that time.
 - The reference demo (`/Users/wangshiqi/projects/demo/qwen-asr`) also never
   exercised `streaming_transcribe()` for this reason — no prior art to port.

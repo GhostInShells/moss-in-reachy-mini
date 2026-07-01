@@ -1,11 +1,19 @@
-"""Listener App — ASR consumer.
+"""Listener App — ASR consumer (dual backend).
 
-Consumes PCM stream from audio_capture, feeds to Volcengine ASR,
-publishes SpeechTopic on final recognition, emits AudioSignal to mindflow.
+Consumes PCM stream from audio_capture, feeds it to an ASR backend, publishes
+SpeechTopic on final recognition, emits AudioSignal to mindflow.
+
+The backend is selected at startup by ``LISTENER_ASR_BACKEND``:
+  - ``volcengine`` (default) — cloud streaming ASR.
+  - ``qwen``                 — on-device Qwen3-ASR (energy-VAD segmentation).
+
+Both implement ``ghoshell_moss.contracts.asr.ASR``, so everything below the
+backend construction is backend-agnostic: TTS gating, speaker attribution and
+signal emission are shared.
 
 Usage:
     moss apps test sensors/listener
-    moss apps start sensors/listener
+    LISTENER_ASR_BACKEND=qwen moss apps test sensors/listener
 """
 import asyncio
 import logging
@@ -20,7 +28,7 @@ import numpy as np
 dotenv.load_dotenv()
 from scipy import signal
 
-from ghoshell_moss.contracts.asr import ASRResult
+from ghoshell_moss.contracts.asr import ASR, ASRResult
 from ghoshell_moss.contracts.audio import (
     AudioCaptureConfig,
     AudioChunk,
@@ -35,6 +43,8 @@ from ghoshell_moss.host.speech.volcengine_asr import VolcengineASR, VolcengineAS
 from ghoshell_moss.message import Message
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, unique_id
 
+from qwen_asr_engine import QwenASR
+
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.speaker import (
     NullEmbeddingBackend,
@@ -46,6 +56,17 @@ from framework.speaker import (
 
 # ASR 期望的采样率 (16kHz 是语音识别的行业标准)
 _ASR_SAMPLE_RATE = 16000
+
+# 发给 mindflow 的 ASR signal 保鲜期(秒)。被高优事件(如声纹录入的 hold 占用)
+# 压制后堆在 nucleus buffer 里的语音包,超过这个时间未被消费就丢弃,
+# 避免占用解除后积压的旧语音挨个回放去打扰大脑。
+_SIGNAL_STALE_SECONDS = float(os.environ.get("LISTENER_SIGNAL_STALE_SECONDS", "3.0"))
+
+# 声纹归属(ECAPA)最多等这么久(秒)。ECAPA 偶发的慢推理不应阻塞
+# SpeechTopic 发布 —— 超时就略过归属,speaker 退为 unknown。
+_SPEAKER_ATTRIBUTION_TIMEOUT = float(
+    os.environ.get("LISTENER_SPEAKER_ATTRIBUTION_TIMEOUT", "0.5")
+)
 
 
 def _resample_audio(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
@@ -222,14 +243,23 @@ async def main(matrix: Matrix) -> None:
     runtime_window = transport.topic_window(AudioRuntimeTopic, max_size=10)
     logger.info("Subscribed to AudioRuntimeTopic window for TTS gating")
 
-    # -- ASR (16kHz 是语音识别的标准采样率; 如果 capture 不是 16kHz 则重采样) --
-    # end_window_size: 静音判停阈值。默认 500ms 对对话场景太短，用户稍微换气就被切断。
-    # 700ms 允许正常句子间停顿，同时不会让用户等太久。
-    asr_config = VolcengineASRConfig(
-        sample_rate=_ASR_SAMPLE_RATE,
-        end_window_size=700,
-    )
-    asr = VolcengineASR(config=asr_config, logger=logger)
+    # -- ASR backend selection (both implement the ASR contract) --
+    # LISTENER_ASR_BACKEND=volcengine (default, cloud streaming) | qwen (on-device).
+    backend = os.environ.get("LISTENER_ASR_BACKEND", "volcengine").strip().lower()
+    if backend == "qwen":
+        # Qwen force-language via LANGUAGE ("Chinese"/"English"), else auto-detect.
+        language = os.environ.get("LANGUAGE") or None
+        asr: ASR = QwenASR(logger=logger, language=language)
+        logger.info("ASR backend: qwen (on-device)")
+    else:
+        # end_window_size: 静音判停阈值。默认 500ms 对对话场景太短，用户稍微换气就被切断。
+        # 700ms 允许正常句子间停顿，同时不会让用户等太久。
+        asr_config = VolcengineASRConfig(
+            sample_rate=_ASR_SAMPLE_RATE,
+            end_window_size=700,
+        )
+        asr = VolcengineASR(config=asr_config, logger=logger)
+        logger.info("ASR backend: volcengine (cloud)")
 
     # -- speaker attribution (ECAPA 声纹) --
     # 重模型只在启动时加载一次;权重落在 workspace 的 runtime/models/speaker 下
@@ -306,9 +336,12 @@ async def main(matrix: Matrix) -> None:
                     logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
                     _last_asr_text = result.text
 
-                # Emit SPEECH_STARTED on first non-empty intermediate result for
+                # Emit SPEECH_STARTED on the first intermediate result for
                 # attention preemption (incomplete impulse with interrupt=True).
-                if not result.is_final and result.text and not started_emitted:
+                # Streaming backends (volcengine) carry partial text here; batch
+                # backends (qwen) fire an empty onset marker — the action alone
+                # drives barge-in, text arrives with the final.
+                if not result.is_final and not started_emitted:
                     started_meta = AudioSignal(action=AudioAction.SPEECH_STARTED)
                     sig = Signal(
                         id=utterance_id,
@@ -318,6 +351,7 @@ async def main(matrix: Matrix) -> None:
                         description=f"Speech: {result.text}",
                         metadata=started_meta.model_dump(exclude_defaults=True, exclude_none=True),
                         complete=False,
+                        stale_timeout=_SIGNAL_STALE_SECONDS,
                     )
                     matrix.session.add_signal(sig)
                     started_emitted = True
@@ -350,18 +384,32 @@ async def main(matrix: Matrix) -> None:
                         else np.zeros(0, dtype=np.int16)
                     )
                     pcm_f32 = pcm16.astype(np.float32) / 32768.0
-                    attribution = await asyncio.to_thread(
-                        speaker_service.attribute,
-                        UtteranceAudio(pcm_f32, _ASR_SAMPLE_RATE),
-                    )
-                    speaker_id = "unknown" if attribution.is_unknown else attribution.speaker_id
-                    speaker_name = "" if attribution.is_unknown else attribution.speaker_name
-                    logger.info(
-                        "Speaker attribution: id=%s name=%s score=%.3f",
-                        speaker_id,
-                        speaker_name,
-                        attribution.score,
-                    )
+                    # 声纹归属最多等 _SPEAKER_ATTRIBUTION_TIMEOUT 秒;超时则略过,
+                    # 退为 unknown。wait_for 超时只是不再等待,后台线程仍会跑完
+                    # (无法真正取消 to_thread),但其结果被丢弃,不影响后续。
+                    try:
+                        attribution = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                speaker_service.attribute,
+                                UtteranceAudio(pcm_f32, _ASR_SAMPLE_RATE),
+                            ),
+                            timeout=_SPEAKER_ATTRIBUTION_TIMEOUT,
+                        )
+                        speaker_id = "unknown" if attribution.is_unknown else attribution.speaker_id
+                        speaker_name = "" if attribution.is_unknown else attribution.speaker_name
+                        logger.info(
+                            "Speaker attribution: id=%s name=%s score=%.3f",
+                            speaker_id,
+                            speaker_name,
+                            attribution.score,
+                        )
+                    except asyncio.TimeoutError:
+                        speaker_id = "unknown"
+                        speaker_name = ""
+                        logger.warning(
+                            "Speaker attribution timed out after %.0fms, skipping",
+                            _SPEAKER_ATTRIBUTION_TIMEOUT * 1000,
+                        )
 
                     # 2. Publish SpeechTopic
                     speech_topic = SpeechTopic(
@@ -387,6 +435,7 @@ async def main(matrix: Matrix) -> None:
                         description=f"Speech: {result.text}",
                         metadata=audio_meta.model_dump(exclude_defaults=True, exclude_none=True),
                         complete=True,
+                        stale_timeout=_SIGNAL_STALE_SECONDS,
                     )
                     matrix.session.add_signal(sig)
                     logger.info("Emitted SPEECH_FINAL signal (utterance=%s)", utterance_id)
