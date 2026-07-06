@@ -1,5 +1,9 @@
+import asyncio
+import contextlib
+from typing import AsyncIterator
+
 from ghoshell_container import IoCContainer
-from ghoshell_moss.core.blueprint.mindflow import Moment
+from ghoshell_moss.core.blueprint.mindflow import Articulator, Moment
 from ghoshell_moss.ghosts.atom import Atom, AtomMeta
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
@@ -61,6 +65,60 @@ class LynnGhost(Atom):
         )
         convo.append_with_logos(moment, logos)
         convo.save()
+
+    # ── 覆写：打断安全的流式 articulate ──────────────
+    #
+    # 背景：外层 mindflow 打断走 BaseTaskGroup.close() → task.cancel()，且不 await
+    # 取消完成。若直接在被取消的 task 里跑 `async with run_stream(...): async for
+    # ... stream_text()`，取消会命中正在读 httpx SSE 的去抖后台 task，产生两个问题：
+    #   1) httpx map_httpcore_exceptions 把中途断流映射成非 CancelledError 异常，
+    #      从 group_by_temporal 清理路径冒泡到顶层 loop → "Unhandled exception"。
+    #   2) task 被 cancel 但未 await，async gen 仍 running 时被 GC aclose →
+    #      "aclose(): asynchronous generator is already running"。
+    #
+    # 修法：把 run_stream 隔离到内部 producer task，delta 经 queue 传给外层；
+    # 关掉去抖（debounce_by=None）避免额外后台 task。外层被取消时，finally 里
+    # 显式 cancel + await producer，让 run_stream 在自己的作用域内优雅关闭。
+    async def articulate(self, articulator: Articulator) -> AsyncIterator[str]:
+        moment = articulator.moment
+        request = self.to_model_request(moment)
+        history = self.model_history()
+
+        queue: asyncio.Queue = asyncio.Queue()
+        _DONE = object()
+
+        async def _produce() -> None:
+            error: BaseException | None = None
+            try:
+                async with self._agent.run_stream(
+                    user_prompt=request.parts,
+                    message_history=history,
+                    deps=self._container,
+                ) as stream:
+                    async for text in stream.stream_text(delta=True, debounce_by=None):
+                        await queue.put(text)
+                    self.save_model_request(moment, stream.response)
+            except asyncio.CancelledError:
+                raise
+            except BaseException as e:  # noqa: BLE001 - 传回外层统一处理
+                error = e
+            finally:
+                await queue.put(error if error is not None else _DONE)
+
+        producer = asyncio.ensure_future(_produce())
+        try:
+            while True:
+                item = await queue.get()
+                if item is _DONE:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            if not producer.done():
+                producer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await producer
 
     # ── 生命周期 ────────────────────────────────────
 
