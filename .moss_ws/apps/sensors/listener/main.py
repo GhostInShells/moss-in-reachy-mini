@@ -39,11 +39,11 @@ from ghoshell_moss.topics.audio import AudioRuntimeTopic, SpeechTopic
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
-from ghoshell_moss.host.speech.volcengine_asr import VolcengineASR, VolcengineASRConfig
 from ghoshell_moss.message import Message
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, unique_id
 
 from qwen_asr_engine import QwenASR
+from volcengine_ctx_asr import ContextualVolcengineASR, ContextualVolcengineASRConfig
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.speaker import (
@@ -67,6 +67,19 @@ _SIGNAL_STALE_SECONDS = float(os.environ.get("LISTENER_SIGNAL_STALE_SECONDS", "3
 _SPEAKER_ATTRIBUTION_TIMEOUT = float(
     os.environ.get("LISTENER_SPEAKER_ATTRIBUTION_TIMEOUT", "0.5")
 )
+
+# -- volcengine ASR 上下文注入(仅 volcengine 后端) --
+# 携带热词/人名/最近对话给火山大模型 ASR,降低人名、领域词、机器人名字的识别误差。
+# LISTENER_ASR_ENABLE_CONTEXT=0 关闭(回退为不带 corpus 的原始请求)。
+_ASR_ENABLE_CONTEXT = os.environ.get("LISTENER_ASR_ENABLE_CONTEXT", "1") != "0"
+# 逗号分隔的静态热词/领域词,机器人自己的名字也放这里。
+_ASR_STATIC_HOTWORDS = [
+    w.strip() for w in os.environ.get("LISTENER_ASR_HOTWORDS", "").split(",") if w.strip()
+]
+# 每轮识别前从 SpeechTopic window 取最近几句对话拼进 context 帮助消歧。0 表示不带对话。
+_ASR_CONTEXT_TURNS = int(os.environ.get("LISTENER_ASR_CONTEXT_TURNS", "4"))
+# 可选:火山控制台预建热词表 ID。
+_ASR_BOOSTING_TABLE_ID = os.environ.get("LISTENER_ASR_BOOSTING_TABLE_ID", "")
 
 
 def _resample_audio(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
@@ -246,6 +259,8 @@ async def main(matrix: Matrix) -> None:
     # -- ASR backend selection (both implement the ASR contract) --
     # LISTENER_ASR_BACKEND=volcengine (default, cloud streaming) | qwen (on-device).
     backend = os.environ.get("LISTENER_ASR_BACKEND", "volcengine").strip().lower()
+    # volcengine_ctx: 非 None 时表示当前后端支持上下文注入,主循环据此刷新 context。
+    volcengine_ctx: ContextualVolcengineASR | None = None
     if backend == "qwen":
         # Qwen force-language via LANGUAGE ("Chinese"/"English"), else auto-detect.
         language = os.environ.get("LANGUAGE") or None
@@ -254,12 +269,18 @@ async def main(matrix: Matrix) -> None:
     else:
         # end_window_size: 静音判停阈值。默认 500ms 对对话场景太短，用户稍微换气就被切断。
         # 700ms 允许正常句子间停顿，同时不会让用户等太久。
-        asr_config = VolcengineASRConfig(
+        asr_config = ContextualVolcengineASRConfig(
             sample_rate=_ASR_SAMPLE_RATE,
             end_window_size=700,
+            boosting_table_id=_ASR_BOOSTING_TABLE_ID,
         )
-        asr = VolcengineASR(config=asr_config, logger=logger)
-        logger.info("ASR backend: volcengine (cloud)")
+        volcengine_ctx = ContextualVolcengineASR(
+            config=asr_config, enable_context=_ASR_ENABLE_CONTEXT, logger=logger
+        )
+        asr = volcengine_ctx
+        logger.info(
+            "ASR backend: volcengine (cloud), context=%s", _ASR_ENABLE_CONTEXT
+        )
 
     # -- speaker attribution (ECAPA 声纹) --
     # 重模型只在启动时加载一次;权重落在 workspace 的 runtime/models/speaker 下
@@ -296,6 +317,25 @@ async def main(matrix: Matrix) -> None:
         speaker_backend, repo=voiceprint_repo, session_id=unique_id()
     )
 
+    # -- volcengine 上下文来源:静态热词 + 最近对话 window --
+    # 静态热词 = 已注册人名(PersonRegistry) + 机器人名字/领域词(LISTENER_ASR_HOTWORDS)。
+    # 最近对话订阅 SpeechTopic window:listener 自己发的 human 语音与 speech_module 发的
+    # ghost 语音都在里面,每轮识别前取最近几句拼进 context。
+    static_hotwords: list[str] = []
+    dialogue_window = None
+    if volcengine_ctx is not None:
+        for ref in person_registry.list(enabled_only=True):
+            name = identity_service.resolve_name(ref.person_id)
+            if name:
+                static_hotwords.append(name)
+        static_hotwords.extend(_ASR_STATIC_HOTWORDS)
+        dialogue_window = transport.topic_window(SpeechTopic, max_size=8)
+        logger.info(
+            "ASR context sources ready: %d static hotwords, dialogue window (turns=%d)",
+            len(static_hotwords),
+            _ASR_CONTEXT_TURNS,
+        )
+
     # -- main recognition loop --
     try:
         while True:
@@ -320,6 +360,17 @@ async def main(matrix: Matrix) -> None:
 
             # Each recognize call handles one utterance.
             # The ASR backend (end_window_size) splits on silence.
+            # volcengine 后端:识别前刷新上下文(静态热词 + 最近对话),帮助消歧。
+            if volcengine_ctx is not None:
+                recent_dialogue: list[str] = []
+                if dialogue_window is not None and _ASR_CONTEXT_TURNS > 0:
+                    for topic in list(dialogue_window.values())[-_ASR_CONTEXT_TURNS:]:
+                        if topic.text:
+                            recent_dialogue.append(topic.text)
+                volcengine_ctx.update_context(
+                    hotwords=static_hotwords, recent_dialogue=recent_dialogue
+                )
+
             utterance_chunks: list[np.ndarray] = []
             audio_gen = _audio_generator(
                 consumer,

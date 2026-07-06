@@ -86,5 +86,23 @@ signal emission are shared — the qwen path gets speaker attribution for free.
 - `LANGUAGE=Chinese|English` forces the qwen backend's language (else auto).
 - qwen VAD knobs live at the top of `qwen_asr_engine.py`.
 
+### volcengine 上下文注入
+
+wheel 里的 `VolcengineASR` 发给火山的初始化请求写死、不带任何上下文,人名/领域词/
+机器人名字经常识别错。本 app 用 `volcengine_ctx_asr.py::ContextualVolcengineASR` 替代它,
+在 `request.corpus` 下注入上下文(wheel 由 uv sync 管理,不在 app 里改它):
+
+- **热词/人名**:启动时从 PersonRegistry 已注册人名 + `LISTENER_ASR_HOTWORDS`(逗号分隔,
+  机器人名字也放这里)收集,写入 `corpus.context` 的 `hotwords`。
+- **最近对话**:订阅 `SpeechTopic` window(自己识别的 human 语音 + speech_module 的 ghost
+  语音都在里面),每轮识别前取最近 `LISTENER_ASR_CONTEXT_TURNS` 句拼进 `corpus.context.history`。
+- **纠错词/预建热词表**:`correct_words`(代码内配)与 `LISTENER_ASR_BOOSTING_TABLE_ID`。
+- `LISTENER_ASR_ENABLE_CONTEXT=0` 整体关闭,回退为不带 corpus 的原始请求。
+
+火山 `corpus.context` 的精确 schema 来自二手资料(官方域名不可达),故做了降级兜底:带
+context 的连接若在**产出任何文本前**收到 server error,会自动**用缓冲的音频不带 context
+重连一次**,识别不会因 context 格式问题整体挂掉。真机联调若见 server error,按火山真实
+响应微调 `volcengine_ctx_asr.py::_build_corpus` 的 JSON 结构即可。单测在 `tests/`,纯离线。
+
 Deps (torch / qwen-asr) come from the workspace `qwen_asr` extra — no per-app
 pyproject. See workstream `local-qwen-asr` for the design rationale.
