@@ -148,6 +148,17 @@ def get_position_by_track_id(positions: List[Position], track_id: str) -> Positi
     return None
 
 
+def get_position_by_person_id(positions: List[Position], person_id: str) -> Position | None:
+    """按身份主键 person_id 查找 Position。track_id 会随 track 死亡/重建而变，
+    person_id 跨 track 持久——用于目标 track_id 失配时按身份重新解析 live track。"""
+    if not person_id:
+        return None
+    for p in positions:
+        if p.person_id == person_id:
+            return p
+    return None
+
+
 def get_closest_position(positions: List[Position]) -> Optional[Position]:
     if not positions:
         return None

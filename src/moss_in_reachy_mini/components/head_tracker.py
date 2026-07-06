@@ -9,7 +9,11 @@ from reachy_mini.utils import create_head_pose
 from reachy_mini.utils.interpolation import linear_pose_interpolation
 from scipy.spatial.transform import Rotation as R
 
-from framework.vision.models import Perception, get_position_by_track_id
+from framework.vision.models import (
+    Perception,
+    get_position_by_person_id,
+    get_position_by_track_id,
+)
 from framework.vision.perceiver import Perceiver
 
 
@@ -22,6 +26,7 @@ class HeadTracker:
         self.logger = logger or logging.getLogger("HeadTracker")
 
         self._track_id = ""  # 稳定视觉 track_id（visual-track-foundation）
+        self._target_person_id: str | None = None  # 目标身份键：track_id 失配时据此重锁
         self._last_face_seen_at: float = 0.0
         self._interpolation_start_pose: np.ndarray | None = None
         self._face_lost_delay = 2.0        # 人脸丢失等待时间
@@ -49,12 +54,18 @@ class HeadTracker:
         """Resume track_lost alerts and reset timer."""
         self._track_lost_suppressed.clear()
 
-    def set_target_track_id(self, track_id: str):
-        """按稳定 track_id 设置追踪目标。track_id 可为陌生 track。空串清除目标。"""
+    def set_target_track_id(self, track_id: str, person_id: str | None = None):
+        """按稳定 track_id 设置追踪目标。track_id 可为陌生 track。空串清除目标。
+
+        person_id 为已知人的身份键（陌生人传 None）：多人交叉/遮挡/打断重入会让
+        FaceTracker 重建 track_id 导致旧 track_id 失配，此时据 person_id 在当前帧
+        重新解析 live track_id 自动重锁，避免误判为丢失。"""
         if not track_id:
             self._track_id = ""
+            self._target_person_id = None
             return
         self._track_id = track_id
+        self._target_person_id = person_id
         self._last_face_seen_at = time.monotonic()
 
     @property
@@ -87,6 +98,18 @@ class HeadTracker:
                 self._last_perception_version = perception.version
 
                 position = get_position_by_track_id(perception.positions, self._track_id)
+
+                # track_id 失配（多人交叉/遮挡/打断重入致 FaceTracker 重建了 track）→
+                # 用身份键在当前帧重新解析 live track_id，命中即重锁，避免误判丢失。
+                if position is None and self._target_person_id:
+                    position = get_position_by_person_id(
+                        perception.positions, self._target_person_id)
+                    if position is not None and position.track_id:
+                        self.logger.info(
+                            "loop #%d: track_id %s lost, reacquired by person_id=%s → %s",
+                            loop_count, self._track_id, self._target_person_id,
+                            position.track_id)
+                        self._track_id = position.track_id
 
                 if loop_count == 1 or loop_count % 25 == 0:
                     self.logger.info(
@@ -267,7 +290,7 @@ class NullHeadTracker:
     def resume_track_lost(self) -> None:
         return None
 
-    def set_target_track_id(self, track_id: str) -> None:
+    def set_target_track_id(self, track_id: str, person_id: str | None = None) -> None:
         return None
 
     @property

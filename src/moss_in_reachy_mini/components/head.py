@@ -130,7 +130,7 @@ class Head:
         if pos is None or not pos.track_id:
             raise ValueError(f"当前画面里没有看到 '{name}'，无法跟随。")
         self.switch_idle_mode(IdleMode.head_tracking.value)
-        self._head_tracker.set_target_track_id(pos.track_id)
+        self._head_tracker.set_target_track_id(pos.track_id, pos.person_id)
 
     async def stop_tracking_face(self):
         """
