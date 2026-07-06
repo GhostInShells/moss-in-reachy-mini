@@ -24,7 +24,7 @@ from moss_in_reachy_mini.state.abcd import BaseReachyState
 # 把系统感知误当成用户发话来回应。是否出声、说什么，交给模型自行决定。
 def _desc_appeared(e) -> str:
     if e.is_known:
-        return f"视野中出现了 {e.name}"
+        return f"视野中出现了 {e.name}，你猜一下他的身份"
     return "视野中出现了一个不认识的人"
 
 
@@ -37,6 +37,7 @@ def _desc_left(e) -> str:
     name = e.name
     return (
         f"{name} 从视野中消失了。想找回的话，先锁住姿态，再一轮轮转头找，每轮用 branch 判断"
+        f"先说 看不到{name}  再执行下面的找人动作"
         "看到没有——看到就锁定，没看到就换方向继续。可直接照抄下面这段并调整 yaw / 轮数：\n"
         '<reachy_mini:set_idle mode="hold"/>\n'
         '<reachy_mini:head_move yaw="40" duration="1.0"/>\n'
@@ -63,7 +64,7 @@ def _desc_greeting(e) -> str:
 
 _VISION_DESC = {
     "person_appeared": _desc_appeared,
-    "person_left": _desc_left,
+    # "person_left": _desc_left,
     "gesture_open_palm": _desc_greeting,
 }
 
@@ -239,14 +240,23 @@ class WakenState(BaseReachyState):
 
     def _describe(self, evt) -> str | None:
         """把一个感知事件转成第三人称客观文案；被过滤则返回 None。"""
-        # 陌生人 left 是识别抖动噪声，不发 signal
-        if not evt.is_known and evt.type == "person_left":
+        # 只保留认识的人的事件，陌生人一律不发 signal
+        if not evt.is_known:
             return None
 
         # 冗余抑制:打招呼的人若已经是机器人正锁定注视的对象，招呼是多余的（他已被关注），
         # 不再发 signal。感知门（举手+靠近+贴脸）在 Perceiver，这里只做反向去冗余。
         if (
             evt.type.startswith("gesture_")
+            and evt.track_id
+            and evt.track_id == self._head_tracker.track_id
+        ):
+            return None
+
+        # 冗余抑制:正在锁定追踪的用户，其"出现"事件是多余的（本就一直在视野里被注视），
+        # 不再发 signal，避免追踪期间反复刷"视野中出现了 X"。
+        if (
+            evt.type == "person_appeared"
             and evt.track_id
             and evt.track_id == self._head_tracker.track_id
         ):
