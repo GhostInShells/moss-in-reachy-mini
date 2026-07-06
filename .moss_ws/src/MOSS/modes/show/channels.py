@@ -26,5 +26,5 @@ main.import_channels(ZMQChannelProxy(
 # xgo连接点
 main.import_channels(ZMQChannelProxy(
     name="xgo",
-    address="tcp://192.168.1.74:9528",
+    address="tcp://192.168.1.33:9528",
 ))
