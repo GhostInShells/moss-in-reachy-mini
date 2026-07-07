@@ -26,6 +26,7 @@ from ghoshell_container import IoCContainer
 
 from framework.mindflow.vision_nucleus import VisionSignalNucleus
 from framework.mindflow.hold_nucleus import HoldNucleusMeta
+from framework.apps.utility.reminder_nucleus import ReminderNucleusMeta
 
 
 # ── 自定义 Nucleus: 检测"停止"语义的感知核 ──────────────────────────
@@ -153,3 +154,8 @@ vision_nucleus_factory = VisionSignalNucleusMeta()
 # 通用注意力占位核 — 让 app 临时占住 attention 挡住 ASR(如声纹录入),
 # 定义在 framework.mindflow.hold_nucleus,这里只做发现登记。
 hold_nucleus_factory = HoldNucleusMeta()
+
+# 提醒感知核 — 消费 utility/reminder App 发出的 reminder 信号。
+# 没有它 ReminderSignal 在 Mindflow 层无核消费会被静默丢弃。
+# 定义在 framework.apps.utility.reminder_nucleus,这里只做发现登记。
+reminder_nucleus_factory = ReminderNucleusMeta()

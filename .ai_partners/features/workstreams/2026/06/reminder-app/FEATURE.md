@@ -1,9 +1,9 @@
 ---
 title: Reminder App
-status: draft
+status: in-progress
 priority: P2
 created: 2026-06-08
-updated: '2026-06-08'
+updated: '2026-07-07'
 depends: []
 milestone:
 description: >-
@@ -25,14 +25,14 @@ description: >-
 
 > 第一次接手这个 feature 先看这里。
 
-**一句话**：一个后台 App，暴露通用的提醒 Channel（add/list/cancel），到期发送独立的 `ReminderSignal`。场景是 Ghost 的事，App 只做时间调度和信号投递。
+**一句话**：一个后台 App，暴露通用的提醒 Channel（add/list/cancel/ack/snooze），到期发送独立的 `ReminderSignal`。场景是 Ghost 的事，App 只做时间调度和信号投递。
 
 **交互闭环**：
 
 ```
 用户语音 → Ghost 理解意图，决定场景和优先级
                 │
-        CTML 调用 <utility_reminder:add ... priority=3 />
+        CTML 调用 <reminder:add ... priority=3 />
                 │
                 ▼
          App 存储 + 后台定时轮询
@@ -74,7 +74,7 @@ description: >-
 |------|------|------|------|
 | `title` | str | ✅ | 提醒标题 |
 | `content` | str | ❌ | 详细描述 |
-| `scheduled_at` | str | ✅ | 触发时间，ISO 格式 `2026-06-09T08:00:00` 或仅时间 `"08:00"` |
+| `scheduled_at` | str | ✅ | 触发时间，ISO 格式 `2026-06-09T08:00:00+08:00` 或仅时间 `"08:00"` |
 | `minutes` | int | ❌ | 倒计时分钟数（与 scheduled_at 二选一） |
 | `repeat` | str | ❌ | 重复规则：`""` \| `"daily"` \| `"weekday"` \| `"interval:45m"` |
 | `priority` | int | ❌ | 0=INFO, 1=NOTICE, 2=WARNING, 3=ERROR, 4=CRITICAL, 5=FATAL。默认 1 |
@@ -83,7 +83,7 @@ description: >-
 
 **设计要点**：
 - `minutes` > 0 时忽略 `scheduled_at`，按当前时间 + N 分钟计算触发点
-- `scheduled_at` 仅时间（如 `"08:00"`）→ 最近一次该时间；已过则推到明天
+- `scheduled_at` 仅时间（如 `"08:00"`）→ 最近一次该时间；已过则推到明天。需要精确日期时 Ghost 传完整 ISO 字符串
 - `repeat` 为空 → 一次性；有值 → 自动计算下次触发
 - `priority` 直接透传到 Signal，决定抢占行为
 
@@ -95,12 +95,16 @@ description: >-
 
 按 id 取消。id 从 `list` 获取。
 
+### snooze — 推迟提醒
+
+用户被提醒后说「过 N 分钟再提醒我」时调用。终止当前强化追击，N 分钟后重新走完整提醒流程。
+一次性提醒写回列表并落盘（重启不丢）；重复提醒只推迟本次触发（独立一次性 job），不动原 cron/interval 规则。
+
 ### 未来扩展（不在 MVP）
 
 | 命令 | 说明 |
 |------|------|
 | `update` | 修改已有提醒（改时间、改内容） |
-| `snooze` | 延迟 N 分钟 |
 | `pause/resume` | 暂停/恢复某个重复提醒 |
 
 ### P2：微信公众号同步推送
@@ -152,11 +156,14 @@ created_at: "2026-06-08T10:00:00+08:00"
 
 不包含 `type` 字段。Ghost 如果需要在 Signal 中携带场景信息，通过 title/content 或自己约定的模式即可。
 
-### 过期加权
+### 强化与确认（ack）
 
-- 到期后 30s 未被消费 → strength +20（最多 300）
-- 60s 后 → stale_timeout 丢弃
-- 不做 App 层加权，全部由 Signal/Mindflow 机制处理
+- 到期发主信号（stale_timeout=60s），hint 指示 Ghost：播报后**等用户回应**（"知道了"等）再执行 `ack`
+- `ack` 语义是「用户已确认」而非「Ghost 已播报」——播报完就 ack 会把兜底强化提前取消（实测踩过：用户没听到但强化被吞了）
+- 已播报待确认的提醒进入 `pending_acks`，通过 `context_messages` 每回合注入 Ghost 上下文（含精确的 ack/snooze CTML 调用）——否则「等回应再 ack」的指令和 reminder_id 活不过一个回合，实测 Ghost 会忘掉或编造 ID
+- 未 ack → 递进式强化追击：NOTICE 及以下只追一级（60s 后一次）；WARNING 及以上走完整序列 60s → 2min → 5min，每级 strength 120/140/160、priority 逐级 +1（上限 CRITICAL），stale_timeout=30s。首级 60s 而非 30s：强化信号若撞上用户回应窗口，会抢占 in-flight 的 ack/snooze 命令（实测踩过，snooze 被掐死整链丢失）
+- `ack` / `snooze` / `cancel` 任意时刻终止整个追击序列（序列 job 复用同一 id `reinforce_{id}`，一次 remove_job 全清）
+- 最后一级仍无响应 → stale 丢弃，等下一个提醒周期（重复提醒）或不再提醒（一次性）
 
 ---
 
@@ -168,7 +175,7 @@ created_at: "2026-06-08T10:00:00+08:00"
 |---|------|---------|---------|
 | 1 | 闹钟 | `add(title="起床", scheduled_at="07:00", repeat="daily", priority=2)` | 每天 7:00 WARNING 信号，Ghost 语音叫醒 |
 | 2 | 倒计时 | `add(title="关火", minutes=5, priority=1)` | 5 分钟后 NOTICE 信号 |
-| 3 | 定时备忘 | `add(title="打电话给爸妈", scheduled_at="2026-06-09T15:00:00", priority=1)` | 指定时刻 NOTICE 信号 |
+| 3 | 定时备忘 | `add(title="打电话给爸妈", scheduled_at="2026-06-09T15:00:00+08:00", priority=1)` | 指定时刻 NOTICE 信号 |
 | 4 | 吃药 | `add(title="吃降压药", scheduled_at="08:00", repeat="daily", priority=4)` | 每天 8:00 CRITICAL 信号，强制抢占 |
 | 5 | 休息 | `add(title="起身活动", scheduled_at="09:00", repeat="interval:45m", priority=0)` | 每 45 分钟 INFO 信号，不抢占 |
 
@@ -192,8 +199,8 @@ Channel 层 (Ghost 可调用)
 ├── list    — 查看所有待触发
 └── cancel  — 按 ID 取消
 
-Timer 层 (后台轮询)
-└── 每秒检查 → 到期发送 ReminderSignal
+Scheduler 层 (APScheduler AsyncIOScheduler)
+└── 每条提醒独立 job → 到期精确触发 ReminderSignal
 
 持久化
 └── JSON 文件 (runtime/reminders.json)
@@ -202,7 +209,7 @@ Timer 层 (后台轮询)
 ### 生命周期
 
 - Mode 配置声明 `utility/reminder` 为 bringup_app（桌面陪伴模式自动启动）
-- respawn: false（暂定）
+- respawn: true（静默失效风险：崩溃后 JSON 数据保留，_load() 重建状态，基本无损）
 
 ---
 
@@ -227,13 +234,27 @@ daily / weekday / interval:Nm。原因：
 - 这三种覆盖了 90% 的桌面陪伴场景
 - 复杂规则可以通过"两个独立提醒"组合
 
-### 4. 第一版不自定义 Nucleus
+### 4. 自定义 ReminderNucleus（必需，非可选）
 
-复用默认的 InputSignalNucleus（它监听所有 signal name，包括 "reminder"）。后续如有特殊需求（如连续忽略后自动升级优先级），再自定义 ReminderNucleus。
+~~复用默认的 InputSignalNucleus~~ 原设计有误：InputSignalNucleus 只监听 name="input" 的信号（`add_signal` 中 `signal.name != target` 直接丢弃），"reminder" 信号没有核消费会被 Mindflow 静默丢弃——集成测试实测确认。
+
+实现：`framework.apps.utility.reminder_nucleus.ReminderNucleus` 继承 InputSignalNucleus（复用 FIFO 聚合，多条提醒不丢），仅把 target 改为 "reminder"；`ReminderNucleusMeta` 在全局 `MOSS/manifests/nuclei.py` 登记，所有 mode 继承。
 
 ### 5. JSON 持久化而非数据库
 
 提醒列表规模小（< 100 条），JSON 文件足够。内存中持有 list，写操作同步落盘。
+
+### 6. Timer 用 APScheduler，每条提醒独立 job
+
+**为什么**：每秒轮询在列表小时开销可忽略，但调度语义不自然——cron/interval 规则天然映射到 APScheduler 的 CronTrigger/IntervalTrigger，不需要手动计算下次触发时间。一次性提醒用 DateTrigger，触发精确到秒级。
+
+**做法**：`add` 时直接向 `AsyncIOScheduler` 注册 job，`cancel` 时移除。重启时 `_load()` 重建 reminders 列表，再逐条 `_schedule_reminder()`。
+
+### 7. `scheduled_at` 支持裸时间 shorthand，需要精确日期时用完整 ISO
+
+**为什么**：裸时间（如 `"08:00"`）对重复提醒（`repeat="daily"`）完全自然，Ghost 不需要计算具体日期。App 的启发式逻辑（已过当天时间则推到明天）对这类场景行为正确。
+
+**做法**：App 解析 `"08:00"` 时取最近一次该时间，已过则推到明天。Ghost 在需要精确日期（如"明天下午 3 点"一次性提醒）时自己传完整 ISO 字符串（如 `2026-06-09T15:00:00+08:00`）。
 
 ---
 
@@ -248,10 +269,12 @@ daily / weekday / interval:Nm。原因：
 | 自动重复排期 | ✅ | daily/weekday/interval 三种规则 |
 | JSON 持久化 | ✅ | |
 | `update` 修改提醒 | ❌ | cancel + add 可替代 |
-| `snooze` 稍后提醒 | ❌ | P2 |
+| `snooze` 稍后提醒 | ✅ | 2026-07-07 实现 — 终止追击 + N 分钟后重新提醒 |
+| 递进式 reinforce | ✅ | 2026-07-07 实现 — WARNING+ 走 60s→2min→5min 追击序列 |
 | 番茄钟 | ❌ | P2 |
+| 重启补问 | ❌ | P2 — 重启时发现过期提醒（一次性或重复），发带 `missed=True` 的 ReminderSignal，Ghost 改为补问"xxx 的时间过了，你做了吗？"。过期超过 2 小时跳过，避免离线过久后批量轰炸 |
 | 微信公众号同步推送 | ❌ | P2 — 打通公众号，提醒到期时同步推送微信消息 |
-| 自定义 ReminderNucleus | ❌ | 复用默认 |
+| 自定义 ReminderNucleus | ✅ | 必需 — 无核消费的信号会被 Mindflow 丢弃（见 Key Decision #4） |
 | Cron 表达式 | ❌ | Ghost 组合替代 |
 
 ---
@@ -263,3 +286,64 @@ daily / weekday / interval:Nm。原因：
 - **Mindflow**：ReminderSignal 进入感知循环，按 priority 抢占 Attention
 - **TTS**：Ghost 响应提醒时调用语音播报
 - **微信公众号 (P2)**：提醒到期时同步推送微信模板消息，覆盖不在电脑前的场景
+
+---
+
+## 后续优化（来自 2026-07 竞品调研）
+
+> 调研结论一句话：纯计时/提醒不构成价值点，价值在「不响应就追着提醒」（Due 的 Auto Snooze 是付费级刚需，验证了我们的 reinforce/ack 方向）和「专注有正反馈」。强制锁机/白名单是手机场景专属，跳过。
+
+### ~~P2：`snooze` 命令~~ ✅ 已实现（2026-07-07）
+
+用户被提醒后说「过 10 分钟再提醒我」。
+
+**实现**（实际落地）：
+- channel command `snooze(reminder_id: str, minutes: int = 10)`
+- 终止追击：pop `pending_acks` + remove `reinforce_{id}` job
+- 一次性提醒：写回 reminders 重挂主 job 并 `_save()`（重启不丢）；已触发的从 `pending_acks` 快照恢复数据
+- 重复提醒只影响本次触发：独立 `snooze_{id}` 一次性 job 重走 `_fire_signal`，不动原 cron/interval job；未触发的重复提醒不可 snooze（提示 cancel+add）
+- `context_messages` 的待确认列表携带精确的 snooze CTML 调用，MODE.md 告知 Ghost 用 snooze 而不是 cancel+add
+
+### ~~P2：递进式 reinforce~~ ✅ 已实现（2026-07-07）
+
+高优先级提醒（吃药 priority=4）不响应就该追着提醒。
+
+**实现**（实际落地）：
+- 序列由 priority 决定：NOTICE 及以下一次（60s）；WARNING 及以上完整序列 `60s → 2min → 5min`
+- 每级 strength 120/140/160，priority 逐级 +1（上限 CRITICAL）
+- `_fire_reinforce_signal` 链式接力：未到最后一级则注册下一级 job（携带 level 索引）
+- `ack` / `snooze` / `cancel` 均终止整个序列（序列 job 复用同一 id `reinforce_{id}`）
+- 序列上限 3 级（`_REINFORCE_DELAYS` 长度），避免无限骚扰
+
+### P3：番茄钟场景（零代码）
+
+不新造计时器，用现有原语组合 + prompt 层引导。
+
+**实现**：
+- 只改 MODE.md：用户说「进入专注/番茄钟」时，Ghost 依次 `add(title="专注结束", minutes=25)` → 到期播报并问一句本轮做了什么（reflection）→ `add(title="休息结束", minutes=5)` → 循环
+- 开始前 Ghost 问一句「这轮打算做什么」（intention），写进 reminder 的 content，到期播报时带出来
+- 无 App 代码改动
+
+### P3：专注陪伴模式
+
+实体在场感是相对纯软件番茄钟的差异化：专注期间机器人「陪着你」。
+
+**实现**：
+- 依赖番茄钟场景。专注期间 Ghost 切换身体状态：头部低垂/缓慢、灯光冷色低亮度、不主动说话
+- 专注结束给即时正反馈：语音 + emotion 动作（已有能力，prompt 层的事）
+- 涉及 body channel 调用，写进对应 MODE.md 的场景指引即可，同样无 App 代码改动
+
+### P3：时段与情景模式（勿扰/工作/娱乐）
+
+类比 iPhone 专注模式 / Apple Watch 站立提醒：用户主动进入某种模式，或按时间段自动切换，提醒行为随模式变化。
+
+| 模式 | 行为 |
+|------|------|
+| 睡眠模式 | 时段内不打扰：抑制所有提醒信号，到期的延后到时段结束统一补报（或直接静默丢弃） |
+| 工作模式 | 进入时批量挂一组周期提醒（喝水 `interval:45m`、站立 `interval:60m`、活动休息），退出时批量取消 |
+| 娱乐模式 | 只放行高优先级提醒（如吃药 CRITICAL），其余静默 |
+
+**实现分两层**：
+- **Ghost/prompt 层（零代码起步）**：模式的进入/退出由 Ghost 理解意图后用现有原语组合——工作模式就是批量 `add`/`cancel`，写进 MODE.md 场景指引即可
+- **App 层（需要新原语）**：勿扰/按优先级静默需要 App 支持，如 `quiet(start, end, min_priority)` 配置或未来扩展里的 `pause/resume` 命令——时段内到期的提醒不发信号或只发高优先级，时段结束后补报（与「重启补问」共享补报机制）
+- 按时间段自动切换可以用本 App 自举：模式切换本身就是一条 daily 提醒，Ghost 收到后执行模式进入动作
