@@ -238,7 +238,7 @@ daily / weekday / interval:Nm。原因：
 
 ~~复用默认的 InputSignalNucleus~~ 原设计有误：InputSignalNucleus 只监听 name="input" 的信号（`add_signal` 中 `signal.name != target` 直接丢弃），"reminder" 信号没有核消费会被 Mindflow 静默丢弃——集成测试实测确认。
 
-实现：`framework.apps.utility.reminder_nucleus.ReminderNucleus` 继承 InputSignalNucleus（复用 FIFO 聚合，多条提醒不丢），仅把 target 改为 "reminder"；`ReminderNucleusMeta` 在全局 `MOSS/manifests/nuclei.py` 登记，所有 mode 继承。
+实现：`framework.mindflow.reminder_nucleus.ReminderNucleus` 继承 InputSignalNucleus（复用 FIFO 聚合，多条提醒不丢），仅把 target 改为 "reminder"；`ReminderNucleusMeta` 在全局 `MOSS/manifests/nuclei.py` 登记，所有 mode 继承。
 
 ### 5. JSON 持久化而非数据库
 
