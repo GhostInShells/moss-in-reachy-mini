@@ -1,17 +1,32 @@
 ---
-title: Gesture Face Association
-status: draft
-priority: P2
 created: 2026-06-22
-updated: 2026-06-22
 depends:
 - visual-track-foundation
-milestone:
-description: >-
-  把挥手等手势归属到具体的 face track_id，让 Lynn 知道"是谁在挥手/谁被指向"，为现场认识消歧和主动问候提供可归属的手势证据。
+description: 把挥手等手势归属到具体的 face track_id，让 Lynn 知道"是谁在挥手/谁被指向"，为现场认识消歧和主动问候提供可归属的手势证据。
+milestone: null
+priority: P2
+status: abandoned
+status_note: 设计基于已删除的 WaveDetector(FFT 挥手)+detect()->bool;deploy-dev-board 已转向静态手型
+  detect()->str|None(MediaPipe/HaGRID YOLO)。手势归属到 track 的意图仍有价值,但需基于新手部 bbox 重写设计,届时另开
+  feature。
+title: Gesture Face Association
+updated: '2026-07-09'
 ---
 
 # Gesture Face Association
+
+## 关闭原因（2026-07-09，abandoned）
+
+本 feature 写于 2026-06-22，整篇设计建立在**已被删除的挥手检测链路**上，不再可实施。
+
+1. **地基已删除**：`WaveDetector`（FFT 挥手判定）、`MediaPipeWaveBackend` 及 `GestureBackend.detect() -> bool` 已在 deploy-dev-board 的手势转向中整体移除（2026-06-28）。本文的"当前缺口"（暴露手腕 `wx,wy`、`_hands.clear()` 时机、bool 返回值改造）全部失效。
+2. **手势识别范式已变**：现方案是静态手型识别 `detect() -> str | None`（Mac: MediaPipe Gesture Recognizer；板上: HaGRID YOLOv10n 检测器）。"挥手"作为动态动作已不存在，对应静态手型 `open_palm`。
+3. **核心意图仍有价值，但设计需推倒重写**：把手势归属到 face `track_id`（"是谁在挥手"）依然是多人消歧的好证据——且新的 HaGRID YOLO 是检测器，直接输出**手部 bbox**，归属计算（手 bbox × face bbox 空间关联）比原方案的 mediapipe 手腕单点更稳、更简单。届时应基于新 backend 另开 feature，本文的"手腕落 bbox 法"、坐标统一方案不再适用。
+4. **主要消费方也已关闭**：`conversational-person-acquaintance`（挥手确认身份的消歧场景）已于同日 abandoned，短期内无下游需求。
+
+以下原文保留作历史参考。
+
+---
 
 ## 目标
 

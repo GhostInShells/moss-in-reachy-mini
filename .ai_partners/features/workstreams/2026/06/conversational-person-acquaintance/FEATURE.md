@@ -1,17 +1,31 @@
 ---
-title: Conversational Person Acquaintance
-status: draft
-priority: P1
 created: 2026-06-19
-updated: 2026-06-22
 depends:
 - visual-track-foundation
-milestone:
-description: >-
-  让 Lynn 在多人现场对话中通过自我介绍、第三方引荐、称呼和语境，把临时视觉人物与姓名及人物信息关联起来，并在置信度允许时自然延续交流。
+description: 让 Lynn 在多人现场对话中通过自我介绍、第三方引荐、称呼和语境，把临时视觉人物与姓名及人物信息关联起来，并在置信度允许时自然延续交流。
+milestone: null
+priority: P1
+status: abandoned
+status_note: 被 unified-identity 以另一套哲学覆盖:remember/note/relate + pin 池 + 多陌生人直接拒绝,不做证据/置信度状态机;所引用的
+  FaceEnrollmentState/visitor_N 已删除。剩余价值(多人消歧)如需要再作为 identity 后续小 feature 重开。
+title: Conversational Person Acquaintance
+updated: '2026-07-09'
 ---
 
 # Conversational Person Acquaintance
+
+## 关闭原因（2026-07-09，abandoned）
+
+本 feature 写于 2026-06-22，其设想的核心场景已被 `unified-identity`（2026-06-30 起交付）以**另一套哲学**覆盖，且本文引用的多处代码地基已被删除。不按本文实施。
+
+1. **核心场景已交付，但走的是轻路径而非证据状态机**。本文设计了 Encounter / PersonCard / EncounterBinding / IdentityEvidence / PersonHypothesis 一整套确定性证据链与置信度仲裁；unified-identity 实际交付的是：`remember` 一句话录入（取 track 现成 embedding）、`note`/`relate` 记认知与关系、pin 池认知注入、没录入的人纯内存不落盘。"谁是谁"的判断交给 ghost 实时决策，不建证据/置信度状态服务。
+2. **多人歧义的处理哲学相反**。本文方案是保留多候选 + 置信度门槛 + 主动消歧；已落地方案是**硬限制直接拒绝**（`remember` 仅在画面恰好一个陌生人时录入，两个以上陌生面孔拒绝）——理由：错绑名字污染认知层，宁可拒绝也不猜。
+3. **引用的地基已删除/过时**：`FaceEnrollmentState`（本文的"强身份录入"边界参照）已整段删除；`visitor_N` 已被 track_id 取代；`WakenState` 过滤陌生人事件的描述已过时（waken 视觉 signal 已收敛重做）。
+4. **剩余未覆盖的价值只有一块**：多人在场时的引荐消歧（"三人中谁是张伟"——说话者归属、位置指定、挥手确认）。该需求依赖 spatial-listening（active speaker track）等尚未落地的基础；确有需要时，应作为 identity 之下的小 feature 重开，直接基于 person_id / meta.md / pin 池设计，而不是复活本文的数据模型。
+
+以下原文保留作历史参考。
+
+---
 
 ## 目标
 
