@@ -18,7 +18,7 @@ from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import Priority
 
-from framework.apps.utility.reminder_nucleus import ReminderSignal
+from framework.mindflow.reminder_nucleus import ReminderSignal
 
 _STALE_TIMEOUT = 60.0
 # 强化追击序列：每级在上一次播报后 N 秒触发。NOTICE 及以下只追第一级，WARNING 及以上走完整序列。
