@@ -310,6 +310,55 @@ effort 分层的整体思路：**静态默认值打底（信号本性）→ 小�
 这是一个粒度非常细、需要长期打磨的方向，本 feature 只交付开关与管道，
 分层策略留给后续 feature。
 
+## 模型/端点验证（2026-07-11，进行中——DeepSeek 实测未做）
+
+供给侧路由表的政策数字必须按真实端点行为校准。验证工具：
+`scripts/benchmarks/thinking_probe.py`——对齐 lynn 调用姿势（AnthropicModel +
+per-call settings + `run_stream(event_stream_handler=...)`），在当前
+`ANTHROPIC_*` 环境指向的端点上对照 lynn 现行 budget 方案与 effort 候选方案
+（disabled / budget=1024 / budget=16384 / budget+effort=max / adaptive+effort=max），
+观测 output_tokens / ThinkingPart 事件 / 耗时。**跑之前先
+`echo $ANTHROPIC_MODEL $ANTHROPIC_BASE_URL` 确认链路**——Claude Code 会话
+shell 与开发者终端的 env 可能不同（前者 claude-fable-5/clawfeeder，后者
+deepseek-v4-pro 官方端点），曾因此得出互相矛盾的结论。
+
+### 文档依据（DeepSeek 官方文档，未经探针实测）
+
+- Anthropic 兼容端点：`thinking` "Supported (**budget_tokens is ignored**)"，
+  `output_config` "Only effort is supported"，`anthropic-beta` header Ignored。
+- Thinking Mode：effort 实档只有 high/max（low/medium 映射到 high，默认
+  high；复杂 agent 请求自动 max）。
+- 若文档属实，含义是：`_EFFORT_BUDGET` 四档在 DeepSeek 上行为塌缩为
+  Think-High 一档，`max` 档够不着 Think-Max——正是本文档忌讳的"序关系
+  塌缩"，只是发生在服务端而非协议层。**以探针实测为准。**
+
+### 他链路实测（claude-fable-5 / clawfeeder 代理，2026-07-11，N=4/组）
+
+- **pydantic-ai 2.0 对新 Anthropic 模型客户端禁用 budget**：claude-fable-5 /
+  claude-mythos-5 / claude-opus-4-7 / 4-8 的 profile 标记
+  `anthropic_disallows_budget_thinking`，发 enabled+budget 直接抛 UserError
+  （不出网络），要求 `anthropic_thinking={"type":"adaptive"}` +
+  `anthropic_effort`（low/medium/high/xhigh/max，wire 上即
+  `output_config.effort`）。把 lynn 指到这类模型名会运行时崩溃（这条与
+  端点无关，是客户端行为，确定）。
+- effort 在该链路是真实深度旋钮：low vs max 的 output_tokens median
+  3596 vs 16320，耗时 40s vs 135-317s；disabled 拦不住思考（照样 ~2600
+  字符）。
+- ThinkingPart 事件经 pydantic-ai（beta 路径）可达 handler；裸 SDK 非 beta
+  路径在该代理上收不到 thinking 块。
+- 该代理对 `AnthropicProvider()` 自建 client 返回 401，注入
+  `AsyncAnthropic()` 可通。
+- **以上仅证明该代理链路的行为，不能外推到 DeepSeek。**
+
+### 待实测（开发者终端，deepseek-v4-pro 官方端点）
+
+跑探针确认：budget 是否真被忽略（1024 vs 16384 分布）/ effort=max 能否
+解锁 Think-Max / `adaptive` 类型 DeepSeek 接不接受 / thinking 事件是否回传
+（决定 `_stream_thinking_to_session` 外显是否有效）/ disabled 是否真不思考。
+候选改法（等实测后定）：`max` 档叠加 `anthropic_effort="max"`（budget
+保留，兼容老 Claude 模型）；`.env` 配 `LYNN_FLASH_MODEL=deepseek-v4-flash`
+让 flash 档路由真正生效。
+
 ## Implementation Notes
 
 - 落点：`.moss_ws/src/MOSS/ghosts/lynn.py`（LynnMeta.build_agent 覆写、
@@ -333,4 +382,5 @@ effort 分层的整体思路：**静态默认值打底（信号本性）→ 小�
 - [x] LynnGhost.articulate 接入 effort settings + thinking 外显
 - [x] .env.example 更新
 - [x] 测试（dry_run 门 + env 矩阵 + flash 路由，`tests/ghosts/test_lynn_thinking.py` 24 passed）
+- [ ] DeepSeek 官方端点 thinking 行为实测（`scripts/benchmarks/thinking_probe.py`，开发者终端跑）
 - [ ] 实机验证（reachy mini）
