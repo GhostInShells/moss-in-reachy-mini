@@ -1,8 +1,8 @@
 """手势 backend 工厂:把「选哪个 backend」的判断从 channel.py 收敛到一处。
 
 通过环境变量 ``MOSS_GESTURE_BACKEND`` 选择实现:
-- 默认 ``mediapipe``:MediaPipe Gesture Recognizer(Mac 阶段,7 静态手型,零训练)。
-- ``yolo``:HaGRIDv2 YOLOv10n 检测(纯 onnxruntime,ARM/BPU 友好,开发板用)。
+- 默认 ``yolo``:HaGRIDv2 YOLOv10n 检测(纯 onnxruntime,ARM/BPU 友好)。
+- ``mediapipe``:MediaPipe Gesture Recognizer(7 静态手型,零训练)。
 
 新增 backend 只需在 ``_GESTURE_BACKEND_BUILDERS`` 注册一个 builder,无需改 channel.py。
 """
@@ -16,7 +16,7 @@ from framework.vision.backends.gesture.yolo_gesture_backend import YoloGestureBa
 from framework.vision.gesture_backend import GestureBackend
 
 _ENV_VAR = "MOSS_GESTURE_BACKEND"
-_DEFAULT_KIND = "mediapipe"
+_DEFAULT_KIND = "yolo"
 
 # builder 签名:(model_dir, logger) -> backend 实例
 _Builder = Callable[[str, logging.Logger], GestureBackend]
@@ -37,7 +37,7 @@ _GESTURE_BACKEND_BUILDERS: dict[str, _Builder] = {
 
 
 def resolve_gesture_backend_kind() -> str:
-    """读取 ``MOSS_GESTURE_BACKEND``(小写、去空白),缺省返回 ``mediapipe``。"""
+    """读取 ``MOSS_GESTURE_BACKEND``(小写、去空白),缺省返回 ``yolo``。"""
     return os.environ.get(_ENV_VAR, _DEFAULT_KIND).strip().lower() or _DEFAULT_KIND
 
 
@@ -49,7 +49,7 @@ def create_gesture_backend(
 ) -> GestureBackend:
     """构造手势 backend。
 
-    ``kind`` 为 None 时读环境变量;未知 kind 记 warning 并回退到默认 ``mediapipe``。
+    ``kind`` 为 None 时读环境变量;未知 kind 记 warning 并回退到默认 ``yolo``。
     """
     logger = logger or logging.getLogger("gesture_backend_factory")
     kind = kind or resolve_gesture_backend_kind()
