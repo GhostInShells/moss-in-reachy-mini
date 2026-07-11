@@ -102,15 +102,13 @@ class TestEnvSwitches:
         agent, settings = self._build()
         assert settings["anthropic_thinking"]["type"] == "disabled"
 
-    @pytest.mark.parametrize(
-        "level,budget",
-        [("low", 1024), ("medium", 4096), ("high", 8192), ("max", 16384)],
-    )
-    def test_default_projects_to_level(self, monkeypatch, level, budget):
+    @pytest.mark.parametrize("level", ["low", "medium", "high", "max"])
+    def test_default_projects_to_level(self, monkeypatch, level):
         monkeypatch.setenv(DEFAULT_THINKING_ENV, level)
         agent, settings = self._build()
-        assert settings["anthropic_thinking"]["type"] == "enabled"
-        assert settings["anthropic_thinking"]["budget_tokens"] == budget
+        assert settings["anthropic_thinking"]["type"] == "adaptive"
+        assert settings["anthropic_effort"] == level
+        assert settings["max_tokens"] == 32000
         assert "anthropic_betas" not in settings
         assert agent._function_toolset.tools == {}
 
@@ -130,7 +128,7 @@ class TestEnvSwitches:
         monkeypatch.setenv(DEFAULT_THINKING_ENV, "medium")
         monkeypatch.setenv(INTERLEAVED_ENV, "yes")
         agent, settings = self._build()
-        assert settings["anthropic_thinking"]["type"] == "enabled"
+        assert settings["anthropic_thinking"]["type"] == "adaptive"
         assert "interleaved-thinking-2025-05-14" in settings["anthropic_betas"]
         assert "moss_execute_ctml" in agent._function_toolset.tools
 
@@ -195,16 +193,15 @@ class TestThinkingSettings:
     def test_low_effort_disables_thinking(self, effort):
         settings = LynnGhost._thinking_settings(effort)
         assert settings["anthropic_thinking"]["type"] == "disabled"
+        # 键级合并下必须显式中和烘焙默认里的 effort 键
+        assert settings["anthropic_effort"] is None
 
-    @pytest.mark.parametrize(
-        "effort,budget",
-        [("low", 1024), ("medium", 4096), ("high", 8192), ("max", 16384)],
-    )
-    def test_effort_maps_to_budget(self, effort, budget):
+    @pytest.mark.parametrize("effort", ["low", "medium", "high", "max"])
+    def test_effort_passes_through_as_adaptive(self, effort):
         settings = LynnGhost._thinking_settings(effort)
-        thinking = settings["anthropic_thinking"]
-        assert thinking["type"] == "enabled"
-        assert thinking["budget_tokens"] == budget
+        assert settings["anthropic_thinking"]["type"] == "adaptive"
+        assert settings["anthropic_effort"] == effort
+        assert settings["max_tokens"] == 32000
 
 
 # ── moss_execute_ctml dry_run 门 ─────────────────────

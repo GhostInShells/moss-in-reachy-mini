@@ -179,11 +179,18 @@ Anthropic 端点本身也不支持，不做。
 |---|---|---|
 | `none` | 不思考，甚至不该进大模型 | 内核对 `'none'` 走提前返回路径 |
 | `flash` | **快比好重要**——寒暄、附和、条件反射式应答，用户在等的是响应本身 | 路由到快模型（配置 `LYNN_FLASH_MODEL`，整轮 per-call 换模型、thinking 关）；未配置退化为主模型关 thinking |
-| `low` | **值得思考，但浅想即可**——问题简单但答案要对 | thinking 开，budget 1024（Anthropic 下限，"浅想"的自然映射） |
+| `low` | **值得思考，但浅想即可**——问题简单但答案要对 | thinking 开，effort=low（DeepSeek 服务端折叠到 high） |
 | `''` | 无意见，**用开发者配置的默认** | 投影到 `LYNN_DEFAULT_THINKING` 档位（见下）；协议不承诺思考与否，默认权在配置 |
-| `medium` | 常规深思 | thinking 开，budget 4096 |
-| `high` | 深思 | thinking 开，budget 8192 |
-| `max` | 极限深思 | thinking 开，budget 16384 |
+| `medium` | 常规深思 | thinking 开，effort=medium（DeepSeek 服务端折叠到 high） |
+| `high` | 深思 | thinking 开，effort=high |
+| `max` | 极限深思 | thinking 开，effort=max |
+
+- **演进备注（2026-07-11 实测后）**：档位实现从 budget_tokens 阶梯
+  （1024/4096/8192/16384）改为 adaptive + 直传 anthropic effort——实测
+  DeepSeek 端点忽略 budget、pydantic-ai 对新 Claude 模型客户端禁用
+  enabled+budget，effort 才是两条链路都真实生效的深度旋钮（见"模型/端点
+  验证"节）。表中行为列已按新实现更新；下方两条关于 budget 的 bullet
+  是原设计的记录，保留供追溯。
 
 - **`low`~`max` 全部带 thinking，单调递增**。曾有提案让 low 也关 thinking
   （省首包延迟），最终否决：那样在路由表落地前 low 与 flash 行为完全重合，
@@ -258,6 +265,13 @@ ghost，是四象限里的不同格子。把 interleaved 塞进阶梯 = 把两�
   原型阶段宁缺勿滥。
 
 ### _EFFORT_BUDGET 的设计思想
+
+> **已退役（2026-07-11）**：实测 budget 在 DeepSeek 端点被忽略、在新 Claude
+> 模型上被 pydantic-ai 客户端禁用，档位改为 adaptive + 直传 effort（见
+> "模型/端点验证"结论节），代码中 `_EFFORT_BUDGET` 已由
+> `_THINKING_EFFORTS` + `_THINKING_MAX_TOKENS` 取代。本节保留为历史设计
+> 记录——其核心思想（"多少 token 是 Ghost 层政策，不进协议"）由 effort
+> 直传映射继承。
 
 ```python
 _EFFORT_BUDGET = {"low": 1024, "medium": 4096, "high": 8192, "max": 16384}
@@ -350,20 +364,70 @@ deepseek-v4-pro 官方端点），曾因此得出互相矛盾的结论。
   `AsyncAnthropic()` 可通。
 - **以上仅证明该代理链路的行为，不能外推到 DeepSeek。**
 
-### 待实测（开发者终端，deepseek-v4-pro 官方端点）
+### DeepSeek 官方端点实测（deepseek-v4-pro，2026-07-11，探针第一轮 N=3/组）
 
-跑探针确认：budget 是否真被忽略（1024 vs 16384 分布）/ effort=max 能否
-解锁 Think-Max / `adaptive` 类型 DeepSeek 接不接受 / thinking 事件是否回传
-（决定 `_stream_thinking_to_session` 外显是否有效）/ disabled 是否真不思考。
-候选改法（等实测后定）：`max` 档叠加 `anthropic_effort="max"`（budget
-保留，兼容老 Claude 模型）；`.env` 配 `LYNN_FLASH_MODEL=deepseek-v4-flash`
-让 flash 档路由真正生效。
+- **budget_tokens 被忽略——文档说法证实**：budget=1024 组 thinking_chars
+  中位数 11854（远超 1024 token），与 budget=16384 组（15982）分布重叠。
+  **lynn 现行 low~max 四档 budget 阶梯在 DeepSeek 上塌缩为一档**（约
+  Think-High，out_tokens 中位 9k-12k，耗时 100-150s/hard prompt）。
+- **disabled 真关思考**（0 thinking events，~1k tokens，18s）——none/flash
+  档语义正确。注意这与 clawfeeder 链路相反（那边 disabled 拦不住）。
+- **`adaptive` 类型被接受**，`effort=max` 真实解锁更深思考（thinking
+  ~21k chars vs budget 组 ~15k）；enabled+budget+effort 与 adaptive+effort
+  行为一致（budget 反正被忽略）。
+- **thinking 事件正常回传** handler（每组数千 events）——
+  `_stream_thinking_to_session` 外显在 DeepSeek 上有效。
+- **max_tokens 是 thinking+正文的总上限**：effort=max 三次把 20000
+  max_tokens 全部吃光、正文零字（pydantic-ai 报 token limit exceeded）。
+  lynn 将来开 effort=max 时 max_tokens 必须给足，否则"想了三分钟一个字
+  没说"。
+
+### DeepSeek 官方端点实测第二轮：effort 扫档（deepseek-v4-pro，2026-07-11，N=3/组）
+
+统一 adaptive+effort 姿势扫 `low/medium/high/xhigh/max`，max_tokens=32000，
+跨组轮转派发（同题 hard prompt，5×5 骑士题）：
+
+| 组 | out_tokens 中位 | thinking_chars 中位 | 1st_text 中位 | elapsed 中位 |
+|---|---|---|---|---|
+| disabled | 1748 | 0 | **0.9s** | 28s |
+| effort:low | 12086 | 15829 | 167s | 179s |
+| effort:medium | 11257 | 14429 | 136s | 148s |
+| effort:high | 9418 | 12255 | 121s | 131s |
+| effort:xhigh | 19862 | 25811 | 283s | 298s |
+| effort:max | 23421 | 31539 | 339s | 348s |
+
+- **文档属实：effort 实档只有 high / max 两级**。low/medium/high 三组分布
+  完全重叠（low 中位甚至高于 high，纯噪声），证实 low/medium 折叠到 high；
+  xhigh/max 明显分离出第二档（thinking 约 2 倍），xhigh 折叠到 max。
+  **DeepSeek 上 lynn 的有效阶梯 = {off, high, max} 三级**，协议的
+  low~max 序关系在服务端塌缩成两级（单调不减，序不逆转，可接受）。
+- **1st_think 0.1~0.5s**：thinking 立即开始流出——thinking 外显 / 伴随
+  表达有实时素材。
+- **1st_text 量级**（hard prompt）：high 档开口前静默 ~2 分钟，max 档
+  ~5.5 分钟，disabled 0.9s。日常对话会短很多，但量级关系不变——语音
+  场景 `LYNN_DEFAULT_THINKING=off` 出厂值被数据强力支持；nucleus 声明
+  低~max 档应留给"用户预期等待"的回合。
+- max_tokens=32000 本轮零截断（max 档最高 27k）。
+
+### 结论：`_thinking_settings` 最终改法（已实施 2026-07-11）
+
+- wire 姿势换成 `anthropic_thinking={"type": "adaptive"}` +
+  `anthropic_effort=<effort>`（low→low、medium→medium、high→high、
+  max→max 直传）：DeepSeek 接受且真实生效；同时兼容 pydantic-ai 对
+  claude-fable-5/opus-4-7+ 的客户端限制（enabled+budget 会 UserError），
+  开发链路（clawfeeder）与实机链路（DeepSeek）同一份代码都能跑。
+  代价：enabled+budget 的老 Claude 兼容路径放弃——本项目两条链路都不需要。
+- `_EFFORT_BUDGET` 退役（budget 在两条链路上都无效/被禁）。
+- `LYNN_DEFAULT_THINKING` 语义不变（投影到 effort 档位而非 budget）。
+- max_tokens 给足：开 thinking 的回合建议 ≥32000（max 档实测吃到 27k）。
+- `.env` 配 `LYNN_FLASH_MODEL=deepseek-v4-flash` 让 flash 档路由生效。
 
 ## Implementation Notes
 
 - 落点：`.moss_ws/src/MOSS/ghosts/lynn.py`（LynnMeta.build_agent 覆写、
   LynnGhost.articulate 增强、_build_moss_tools、_thinking_settings、
-  _EFFORT_BUDGET、_stream_thinking_to_session、_output_thinking、_log_round）。
+  _THINKING_EFFORTS / _THINKING_MAX_TOKENS（原 _EFFORT_BUDGET，已退役）、
+  _stream_thinking_to_session、_output_thinking、_log_round）。
 - `stream.usage` 在 pydantic-ai 2.0 是属性不是方法，别写 `stream.usage()`。
 - anthropic 兼容端点（如 DeepSeek）会忽略陌生 beta header，interleaved 开关
   打开对它们无害；`anthropic_thinking` settings 对非 anthropic model 自动忽略。
@@ -381,6 +445,7 @@ deepseek-v4-pro 官方端点），曾因此得出互相矛盾的结论。
 - [x] moss_execute_ctml（dry_run 门 + fire-and-forget）
 - [x] LynnGhost.articulate 接入 effort settings + thinking 外显
 - [x] .env.example 更新
-- [x] 测试（dry_run 门 + env 矩阵 + flash 路由，`tests/ghosts/test_lynn_thinking.py` 24 passed）
-- [ ] DeepSeek 官方端点 thinking 行为实测（`scripts/benchmarks/thinking_probe.py`，开发者终端跑）
+- [x] 测试（dry_run 门 + env 矩阵 + flash 路由，`tests/ghosts/test_lynn_thinking.py` 26 passed）
+- [x] DeepSeek 官方端点 thinking 行为实测（`scripts/benchmarks/thinking_probe.py` 两轮：budget 被忽略、effort 实档 high/max 两级）
+- [x] `_thinking_settings` 按实测结论改为 adaptive+effort（见"结论"节）
 - [ ] 实机验证（reachy mini）

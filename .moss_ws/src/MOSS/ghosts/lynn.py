@@ -5,8 +5,8 @@ import re
 from typing import AsyncIterator
 
 from anthropic.types.beta import (
+    BetaThinkingConfigAdaptiveParam,
     BetaThinkingConfigDisabledParam,
-    BetaThinkingConfigEnabledParam,
 )
 from ghoshell_container import IoCContainer
 from ghoshell_moss.core.blueprint.ghost import GhostWorkspace
@@ -40,7 +40,7 @@ __all__ = ["LynnMeta", "LynnGhost", "ghost"]
 # ── thinking 配置（环境变量） ────────────────────────
 #
 # LYNN_DEFAULT_THINKING: nucleus 无意见（thinking_effort=''）时的默认思考档位。
-#   off = '' 不思考（现状零变化）；low~max = '' 投影到对应 budget。
+#   off = '' 不思考（现状零变化）；low~max = '' 投影到对应 effort 档。
 #   不是总闸：nucleus 显式声明的 low~max 永远生效。
 # LYNN_ENABLE_INTERLEAVED_THINKING: 是否启用 interleaved thinking beta +
 #   注册 moss_execute_ctml tool（thinking 期伴随表达）。仅在默认档位非 off 时生效。
@@ -54,13 +54,15 @@ FLASH_MODEL_ENV = "LYNN_FLASH_MODEL"
 _TRUTHY = {"1", "true", "yes", "on"}
 _THINKING_OFF = "off"
 
-# interleaved beta 下 budget 是整回合总预算, 允许超过单次 max_tokens.
-_EFFORT_BUDGET: dict[str, int] = {
-    "low": 1024,
-    "medium": 4096,
-    "high": 8192,
-    "max": 16384,
-}
+# 档位直传 anthropic_effort（wire 上是 output_config.effort）。不用 budget_tokens:
+# 2026-07-11 实测（FEATURE"模型/端点验证"节）DeepSeek 端点忽略 budget，
+# pydantic-ai 对 claude-fable-5/opus-4-7+ 客户端禁用 enabled+budget；effort 是
+# 两条链路都真实生效的深度旋钮。DeepSeek 服务端折叠 low/medium→high —
+# 序关系单调不减，可接受。
+_THINKING_EFFORTS = ("low", "medium", "high", "max")
+# max_tokens 是 thinking+正文的总上限: max 档实测思考吃到 27k, 给不足会
+# "想满 max_tokens 后正文零字".
+_THINKING_MAX_TOKENS = 32000
 
 
 def _env_enabled(name: str) -> bool:
@@ -71,7 +73,7 @@ def _default_thinking() -> str:
     value = os.environ.get(DEFAULT_THINKING_ENV, "").strip().lower()
     if not value or value == _THINKING_OFF:
         return _THINKING_OFF
-    if value in _EFFORT_BUDGET:
+    if value in _THINKING_EFFORTS:
         return value
     get_moss_logger().warning(
         "[lynn] %s=%r is not one of off/low/medium/high/max — treated as off",
@@ -159,15 +161,19 @@ class LynnGhost(Atom):
             return None
         # flash 的模型路由在 articulate 里做 (配置 LYNN_FLASH_MODEL 则整轮换
         # 快模型), settings 一律关 thinking — 未配置时即退化为主模型关 thinking;
-        # low 起进入思考阶梯(1024 起步), 保证 low~max 的序关系有行为区分.
+        # per-call 与烘焙默认是键级合并, anthropic_effort=None 显式中和默认
+        # 档位残留的 effort 键.
         if effort in ("none", "flash"):
             return AnthropicModelSettings(
                 anthropic_thinking=BetaThinkingConfigDisabledParam(type="disabled"),
+                anthropic_effort=None,
             )
+        # low 起进入思考阶梯, 保证 low~max 的序关系有行为区分 (服务端可能折叠,
+        # 但不逆转).
         return AnthropicModelSettings(
-            anthropic_thinking=BetaThinkingConfigEnabledParam(
-                type="enabled", budget_tokens=_EFFORT_BUDGET[effort],
-            ),
+            max_tokens=_THINKING_MAX_TOKENS,
+            anthropic_thinking=BetaThinkingConfigAdaptiveParam(type="adaptive"),
+            anthropic_effort=effort,
         )
 
     # ── 覆写：打断安全的流式 articulate ──────────────
@@ -361,12 +367,12 @@ class LynnMeta(AtomMeta):
                     "Set it or pass model= explicitly."
                 )
             if default != _THINKING_OFF:
-                # 烘焙默认 = 默认档位的 budget, 承接 effort='' 的回合;
+                # 烘焙默认 = 默认档位的 effort, 承接 effort='' 的回合;
                 # 显式 effort 由 LynnGhost.articulate() 做 per-call 覆盖.
                 settings = AnthropicModelSettings(
-                    anthropic_thinking=BetaThinkingConfigEnabledParam(
-                        type="enabled", budget_tokens=_EFFORT_BUDGET[default],
-                    ),
+                    max_tokens=_THINKING_MAX_TOKENS,
+                    anthropic_thinking=BetaThinkingConfigAdaptiveParam(type="adaptive"),
+                    anthropic_effort=default,
                 )
                 if interleaved:
                     # 官方端点在 tool 循环间保留思考; anthropic 兼容端点
