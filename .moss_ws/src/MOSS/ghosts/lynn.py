@@ -1,28 +1,101 @@
 import asyncio
 import contextlib
+import os
+import re
 from typing import AsyncIterator
 
+from anthropic.types.beta import (
+    BetaThinkingConfigDisabledParam,
+    BetaThinkingConfigEnabledParam,
+)
 from ghoshell_container import IoCContainer
-from ghoshell_moss.core.blueprint.mindflow import Articulator, Moment
+from ghoshell_moss.core.blueprint.ghost import GhostWorkspace
+from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_moss.core.blueprint.mindflow import Articulator, Moment, ThinkingEffort
+from ghoshell_moss.core.concepts.errors import InterpretError
+from ghoshell_moss.core.concepts.shell import MOSShell
+from ghoshell_moss.contracts.logger import LoggerItf, get_moss_logger
 from ghoshell_moss.ghosts.atom import Atom, AtomMeta
-from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart
+from ghoshell_moss.message import Message
+from pydantic_ai import Agent, RunContext, ToolReturn
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    PartDeltaEvent,
+    PartEndEvent,
+    PartStartEvent,
+    TextPart,
+    ThinkingPart,
+    ThinkingPartDelta,
+    ToolCallPart,
+)
+from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from framework.apps.conversation import LocalConversationStore
 
 __all__ = ["LynnMeta", "LynnGhost", "ghost"]
 
+# ── thinking 配置（环境变量） ────────────────────────
+#
+# LYNN_DEFAULT_THINKING: nucleus 无意见（thinking_effort=''）时的默认思考档位。
+#   off = '' 不思考（现状零变化）；low~max = '' 投影到对应 budget。
+#   不是总闸：nucleus 显式声明的 low~max 永远生效。
+# LYNN_ENABLE_INTERLEAVED_THINKING: 是否启用 interleaved thinking beta +
+#   注册 moss_execute_ctml tool（thinking 期伴随表达）。仅在默认档位非 off 时生效。
+# LYNN_FLASH_MODEL: flash 档的供给侧路由——快模型名（与主模型共用
+#   ANTHROPIC_BASE_URL/API_KEY）。未配置时 flash 退化为主模型关 thinking。
+
+DEFAULT_THINKING_ENV = "LYNN_DEFAULT_THINKING"
+INTERLEAVED_ENV = "LYNN_ENABLE_INTERLEAVED_THINKING"
+FLASH_MODEL_ENV = "LYNN_FLASH_MODEL"
+
+_TRUTHY = {"1", "true", "yes", "on"}
+_THINKING_OFF = "off"
+
+# interleaved beta 下 budget 是整回合总预算, 允许超过单次 max_tokens.
+_EFFORT_BUDGET: dict[str, int] = {
+    "low": 1024,
+    "medium": 4096,
+    "high": 8192,
+    "max": 16384,
+}
+
+
+def _env_enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUTHY
+
+
+def _default_thinking() -> str:
+    value = os.environ.get(DEFAULT_THINKING_ENV, "").strip().lower()
+    if not value or value == _THINKING_OFF:
+        return _THINKING_OFF
+    if value in _EFFORT_BUDGET:
+        return value
+    get_moss_logger().warning(
+        "[lynn] %s=%r is not one of off/low/medium/high/max — treated as off",
+        DEFAULT_THINKING_ENV, value,
+    )
+    return _THINKING_OFF
+
 
 class LynnGhost(Atom):
-    """Lynn Ghost — 在 Atom 基础上接入 ConversationStore，提供持久化和轮次管理。"""
+    """Lynn Ghost — 在 Atom 基础上接入 ConversationStore，提供持久化和轮次管理。
+
+    thinking / interleaved thinking 逻辑迁移自上游 MOSShell atom 原型
+    （安装版 0.1.0b0 的 atom 是旧版），上游发新版后可退役这些覆写。
+    """
 
     def __init__(
         self,
-        meta: "AtomMeta",
+        meta: "LynnMeta",
         agent: Agent[IoCContainer],
         container: IoCContainer,
     ):
         super().__init__(meta=meta, agent=agent, container=container)
+        self._lynn_meta = meta
+        self._flash_model = meta.build_flash_model()
         self._store: LocalConversationStore | None = None
         self._conversation = None
 
@@ -58,13 +131,44 @@ class LynnGhost(Atom):
 
     def save_model_request(self, moment: Moment, response: ModelResponse) -> None:
         convo = self._get_conversation()
+        # 只取 TextPart: thinking 开启时 response.parts 里可能混有 ThinkingPart
+        # (也有 content 属性), 不能泄漏进持久化的 logos.
         logos = "".join(
             part.content
             for part in response.parts
-            if hasattr(part, "content")
+            if isinstance(part, TextPart)
         )
         convo.append_with_logos(moment, logos)
         convo.save()
+
+    def on_articulate_exit(self, articulator, logos, error) -> None:
+        # Atom 版统计内存 _history — Lynn 的历史在 ConversationStore,
+        # _history 永远为空, 继承会让 inspect 恒报 history_turns=0.
+        self._last_context = {
+            "system": self.system_prompt(),
+            "history_turns": len(self._get_conversation().turns),
+        }
+
+    # ── thinking effort → per-call settings ─────────
+
+    @staticmethod
+    def _thinking_settings(effort: ThinkingEffort) -> AnthropicModelSettings | None:
+        """thinking_effort → per-call model settings. anthropic_ 前缀字段
+        对非 anthropic model 自动忽略, 映射是 model-agnostic 安全的."""
+        if effort == "":
+            return None
+        # flash 的模型路由在 articulate 里做 (配置 LYNN_FLASH_MODEL 则整轮换
+        # 快模型), settings 一律关 thinking — 未配置时即退化为主模型关 thinking;
+        # low 起进入思考阶梯(1024 起步), 保证 low~max 的序关系有行为区分.
+        if effort in ("none", "flash"):
+            return AnthropicModelSettings(
+                anthropic_thinking=BetaThinkingConfigDisabledParam(type="disabled"),
+            )
+        return AnthropicModelSettings(
+            anthropic_thinking=BetaThinkingConfigEnabledParam(
+                type="enabled", budget_tokens=_EFFORT_BUDGET[effort],
+            ),
+        )
 
     # ── 覆写：打断安全的流式 articulate ──────────────
     #
@@ -84,6 +188,21 @@ class LynnGhost(Atom):
         request = self.to_model_request(moment)
         history = self.model_history()
 
+        # 不设总闸: '' 走烘焙默认 (LYNN_DEFAULT_THINKING 档位),
+        # 显式 effort 无论默认档位是什么都按声明生效.
+        # flash 是唯一带模型路由的档位: 配置了 LYNN_FLASH_MODEL 则整轮换快模型.
+        effort = articulator.thinking_effort()
+        settings = self._thinking_settings(effort)
+        model = self._flash_model if effort == "flash" else None
+        if settings is not None or self._lynn_meta.default_thinking != _THINKING_OFF:
+            self._logger.info(
+                "[lynn:%s] articulate start: moment=%s effort=%r thinking=%s model=%s history=%d msgs",
+                self._meta.name(), moment.id, effort,
+                settings.get("anthropic_thinking") if settings else "<default>",
+                model.model_name if model else "<main>",
+                len(history),
+            )
+
         queue: asyncio.Queue = asyncio.Queue()
         _DONE = object()
 
@@ -94,10 +213,14 @@ class LynnGhost(Atom):
                     user_prompt=request.parts,
                     message_history=history,
                     deps=self._container,
+                    model=model,
+                    model_settings=settings,
+                    event_stream_handler=self._stream_thinking_to_session,
                 ) as stream:
                     async for text in stream.stream_text(delta=True, debounce_by=None):
                         await queue.put(text)
                     self.save_model_request(moment, stream.response)
+                    self._log_round(moment.id, stream.new_messages(), stream.usage)
             except asyncio.CancelledError:
                 raise
             except BaseException as e:  # noqa: BLE001 - 传回外层统一处理
@@ -120,6 +243,62 @@ class LynnGhost(Atom):
             with contextlib.suppress(asyncio.CancelledError):
                 await producer
 
+    # ── thinking 外显 ────────────────────────────────
+
+    async def _stream_thinking_to_session(self, ctx, events) -> None:
+        """把 thinking 事件实时输出到 session, TUI 可见 (与 tool:exec 同一路径).
+
+        run_stream 的 event_stream_handler 在 final result 出现后不再收到事件,
+        末尾 thinking part 可能收不到 PartEndEvent, 因此 finally 中 flush 残余缓冲.
+        """
+        pending: dict[int, str] = {}
+        try:
+            async for event in events:
+                if isinstance(event, PartStartEvent) and isinstance(event.part, ThinkingPart):
+                    pending[event.index] = event.part.content or ""
+                elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, ThinkingPartDelta):
+                    if event.index in pending and event.delta.content_delta:
+                        pending[event.index] += event.delta.content_delta
+                elif isinstance(event, PartEndEvent) and isinstance(event.part, ThinkingPart):
+                    pending.pop(event.index, None)
+                    self._output_thinking(event.part.content)
+        finally:
+            for content in pending.values():
+                self._output_thinking(content)
+
+    def _output_thinking(self, content: str) -> None:
+        content = (content or "").strip()
+        if not content:
+            return
+        self._logger.info("[lynn:%s] thinking: %.200s", self._meta.name(), content)
+        # matrix.session 就是 TUI 订阅的 session.
+        matrix = self._container.get(Matrix)
+        if matrix is not None:
+            matrix.session.output(
+                "thinking",
+                Message.new().with_content(content),
+                log="model thinking",
+            )
+
+    def _log_round(self, moment_id: str, new_messages: list[ModelMessage], usage) -> None:
+        tool_calls: list[str] = []
+        thinking_parts = 0
+        for m in new_messages:
+            if not isinstance(m, ModelResponse):
+                continue
+            for part in m.parts:
+                if isinstance(part, ToolCallPart):
+                    tool_calls.append(part.tool_name)
+                elif isinstance(part, ThinkingPart):
+                    thinking_parts += 1
+        self._logger.info(
+            "[lynn:%s] articulate done: moment=%s new_messages=%d "
+            "tool_calls=%s thinking_parts=%d usage=%s turns=%d",
+            self._meta.name(), moment_id, len(new_messages),
+            tool_calls or "[]", thinking_parts, usage,
+            len(self._get_conversation().turns),
+        )
+
     # ── 生命周期 ────────────────────────────────────
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -129,7 +308,188 @@ class LynnGhost(Atom):
 
 
 class LynnMeta(AtomMeta):
-    """Lynn Ghost 元数据 — 使用 LynnGhost 运行时（替代 Atom），接入 ConversationStore。"""
+    """Lynn Ghost 元数据 — 使用 LynnGhost 运行时（替代 Atom），接入 ConversationStore。
+
+    覆写 build_agent: 安装版 AtomMeta.build_agent 写死 thinking disabled 且无
+    tools, 无法参数化. 按环境变量决定 thinking / interleaved thinking / tool.
+    """
+
+    @property
+    def default_thinking(self) -> str:
+        return _default_thinking()
+
+    @property
+    def interleaved_enabled(self) -> bool:
+        return self.default_thinking != _THINKING_OFF and _env_enabled(INTERLEAVED_ENV)
+
+    def build_flash_model(self) -> AnthropicModel | None:
+        """flash 档的供给侧路由: 快模型承接"快比好重要"的回合.
+
+        effort → (model, settings) 路由表的第一格. 未配置时返回 None,
+        flash 退化为主模型关 thinking (per-call settings 已保证).
+        """
+        model_name = os.environ.get(FLASH_MODEL_ENV, "").strip()
+        if not model_name:
+            return None
+        return AnthropicModel(
+            model_name=model_name,
+            provider=self._provider or AnthropicProvider(),
+            settings=AnthropicModelSettings(
+                anthropic_thinking=BetaThinkingConfigDisabledParam(type="disabled"),
+            ),
+        )
+
+    def build_agent(self, container: IoCContainer) -> Agent[IoCContainer]:
+        ghost_workspace = container.get(GhostWorkspace)
+        if ghost_workspace is not None:
+            self._load_soul(ghost_workspace)
+
+        default = self.default_thinking
+        interleaved = self.interleaved_enabled
+        if default == _THINKING_OFF and _env_enabled(INTERLEAVED_ENV):
+            get_moss_logger().warning(
+                "[lynn:%s] %s is set but %s is off — interleaved thinking ignored",
+                self._name, INTERLEAVED_ENV, DEFAULT_THINKING_ENV,
+            )
+
+        model = self._model
+        if model is None:
+            model_name = os.environ.get("ANTHROPIC_MODEL")
+            if not model_name:
+                raise RuntimeError(
+                    "ANTHROPIC_MODEL env var not set. "
+                    "Set it or pass model= explicitly."
+                )
+            if default != _THINKING_OFF:
+                # 烘焙默认 = 默认档位的 budget, 承接 effort='' 的回合;
+                # 显式 effort 由 LynnGhost.articulate() 做 per-call 覆盖.
+                settings = AnthropicModelSettings(
+                    anthropic_thinking=BetaThinkingConfigEnabledParam(
+                        type="enabled", budget_tokens=_EFFORT_BUDGET[default],
+                    ),
+                )
+                if interleaved:
+                    # 官方端点在 tool 循环间保留思考; anthropic 兼容端点
+                    # (如 DeepSeek) 会忽略陌生 beta header, 无害.
+                    settings["anthropic_betas"] = ["interleaved-thinking-2025-05-14"]
+            else:
+                settings = AnthropicModelSettings(
+                    anthropic_thinking=BetaThinkingConfigDisabledParam(type="disabled"),
+                )
+            model = AnthropicModel(
+                model_name=model_name,
+                provider=self._provider or AnthropicProvider(),
+                settings=settings,
+            )
+
+        agent = Agent[IoCContainer](
+            name=self._name,
+            description=self._description,
+            instructions=self.build_instruction,
+            model=model,
+            # tool 的全部意义是 thinking 期伴随表达, 没有 interleaved 时注册
+            # 它只会诱导旧式 tool-loop, 因此与 interleaved 绑定同一开关.
+            tools=self._build_moss_tools() if interleaved else [],
+        )
+        if self._on_agent_build is not None:
+            self._on_agent_build(agent)
+        return agent
+
+    @staticmethod
+    def _build_moss_tools() -> list:
+        """思考期的伴随表达工具. 正式动作走正文流式 CTML (跨 channel 并行与时序语义);
+        tool 只承载 thinking 过程中即发即忘的轻量表达, 不提供等待/观察语义 —
+        执行结果与失败通过 Mindflow 在后续 Moment 回流.
+
+        硬约束 (dry_run 门): 返回 Observe 的命令, 其结果回流通道只存在于外循环
+        (Mindflow Moment 间), thinking 内循环没有接收观察的通道 — 在 tool 中提交
+        它们, 返回通道悬空, 模型只能幻觉或轮询. 因此先 dry_run 编译, 按命令自身的
+        CommandMeta 声明 (always_observe / interface 返回 Observe) 拒绝提交.
+        声明在命令上, 政策在 Ghost 原型层 — 无中心化注册, 与 channel 可插拔兼容."""
+
+        def _returns_observe(interface: str) -> bool:
+            matched = re.search(r"\)\s*->\s*([^\n:]+)", interface)
+            return bool(matched and "Observe" in matched.group(1))
+
+        async def moss_execute_ctml(
+            ctx: RunContext[IoCContainer], ctml: str,
+        ) -> ToolReturn:
+            """Express yourself while thinking (fire-and-forget).
+
+            Submit CTML as lightweight accompanying expressions during your
+            thinking — a spoken filler, a glance, a gesture. Commands are
+            appended after currently running ones and execute asynchronously.
+            There is NO result to wait for; do not poll. Failures will
+            surface later as new perceptions.
+
+            Commands whose results flow back as Observations (world-driving
+            or context-changing commands) are REJECTED here: their results
+            can never reach you inside thinking. Write them as CTML in your
+            final response text — results arrive as perceptions next turn.
+            """
+            logger = ctx.deps.get(LoggerItf) or get_moss_logger()
+            # 窄依赖: MOSShell 做解析/提交, Matrix.session 做 TUI 外显.
+            shell = ctx.deps.get(MOSShell)
+            if shell is None:
+                logger.warning("[lynn tool] moss_execute_ctml: MOSShell not in container")
+                return ToolReturn(
+                    return_value="MOSS shell is not available in this environment.",
+                )
+            logger.info("[lynn tool] moss_execute_ctml called: %.200s", ctml)
+
+            # dry_run 门: 纯解析零副作用 (callback=None), 检查每个 task 的
+            # CommandMeta 自声明. 解析失败不在此处报错 — 真实提交路径统一反馈.
+            try:
+                dry = await shell.interpreter(
+                    kind='dry_run', clear_after_exit=False,
+                )
+                async with dry:
+                    dry.feed(ctml)
+                    await dry.wait_compiled(timeout=5.0, throw=False)
+                    compiled = dry.compiled_tasks()
+            except Exception as e:
+                logger.warning("[lynn tool] dry_run gate failed, deferring to submit: %s", e)
+                compiled = {}
+            violating = sorted({
+                f"{task.chan}:{task.meta.name}" if task.chan else task.meta.name
+                for task in compiled.values()
+                if task.meta.always_observe or _returns_observe(task.meta.interface)
+            })
+            if violating:
+                names = ", ".join(violating)
+                logger.info("[lynn tool] moss_execute_ctml rejected: %s", names)
+                return ToolReturn(return_value=(
+                    f"REJECTED: [{names}] return results as Observations, which flow back "
+                    "only between turns — inside thinking you can never receive them. "
+                    "Write these commands as CTML in your final response text; "
+                    "their results will arrive as new perceptions next turn."
+                ))
+
+            matrix = ctx.deps.get(Matrix)
+            if matrix is not None:
+                matrix.session.output(
+                    'tool:exec',
+                    Message.new().with_content(ctml),
+                    log="moss_execute_ctml submitted",
+                )
+            # append + 只等 compile 不等运行结束 (fire-and-forget),
+            # 语法错误以 InterpretError 反馈给模型.
+            try:
+                interpreter = await shell.interpreter(
+                    kind='append', clear_after_exit=False,
+                )
+                async with interpreter:
+                    interpreter.feed(ctml)
+                    await interpreter.wait_compiled()
+            except InterpretError as e:
+                logger.info("[lynn tool] moss_execute_ctml compile error: %s", e)
+                return ToolReturn(return_value=f"compile error: {e}")
+            # fire-and-forget: 只确认提交, 不回传 ongoing 状态 — 未完成感是
+            # 等待/轮询的诱饵.
+            logger.info("[lynn tool] moss_execute_ctml submitted")
+            return ToolReturn(return_value="submitted")
+
+        return [moss_execute_ctml]
 
     def factory(self, container: IoCContainer) -> "LynnGhost":
         agent = self.build_agent(container)

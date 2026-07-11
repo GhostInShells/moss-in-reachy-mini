@@ -100,7 +100,7 @@ class LocalConversation(Conversation):
     @staticmethod
     def _extract_user_input(moment: Moment) -> str:
         parts: list[str] = []
-        for msg in moment.percepts:
+        for msg in moment.percepts_messages():
             if msg.meta.tag == "system":
                 continue
             text = msg.to_content_string().strip()
