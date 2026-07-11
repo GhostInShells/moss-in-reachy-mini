@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-deep==0.2.2",
     "pynput==1.8.1",
     "aiohttp",
+    "scipy==1.17.1",  # sensors/listener 重采样用；与 reachy_mini extra 同版本
 ]
 
 [project.optional-dependencies]
@@ -74,6 +75,20 @@ speaker = [
 [tool.uv.sources]
 blivedm = { git = "https://github.com/xfgryujk/blivedm", branch = "master" }
 ghoshell-moss = { path = "./dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" }
+
+# pygobject/pycairo 的 sdist 是 meson-python 动态元数据，uv lock 时需要本机源码构建
+# （依赖系统 pkg-config/cairo，Mac 开发机默认没有）。此处静态声明其依赖，
+# 让 resolve 阶段跳过构建；真正安装只发生在装 reachy_mini extra 的机器上。
+[[tool.uv.dependency-metadata]]
+name = "pygobject"
+version = "3.46.0"
+requires-dist = ["pycairo>=1.16"]
+requires-python = ">=3.8"
+
+[[tool.uv.dependency-metadata]]
+name = "pycairo"
+requires-dist = []
+requires-python = ">=3.9"
 
 [tool.setuptools]
 packages = ["src"]

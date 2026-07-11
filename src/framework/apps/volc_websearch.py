@@ -2,7 +2,7 @@ import json
 import os
 from typing import List, Dict
 
-import aiohttp
+
 from ghoshell_container import IoCContainer, Provider, INSTANCE
 from ghoshell_moss import new_channel
 from ghoshell_moss.core import CommandUtil
@@ -14,6 +14,7 @@ class VolcWebsearchService:
         self._api_key = api_key
 
     async def websearch(self, q: str, count: int) -> List[Dict]:
+        import aiohttp
         url = "https://open.feedcoopapi.com/search_api/web_search"
         headers = {
             "Content-Type": "application/json",

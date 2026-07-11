@@ -12,5 +12,10 @@
 # 深入：moss howtos read host-dev/add-a-resource-storage.md
 
 from ghoshell_moss.core.resources.local_image import LocalImageResourceMeta
+from framework.resources.local_audio import LocalAudioResourceMeta
+from framework.resources.local_video import LocalVideoResourceMeta
+
+local_audio_storage_meta = LocalAudioResourceMeta()
+local_video_storage_meta = LocalVideoResourceMeta()
 
 local_image_storage_meta = LocalImageResourceMeta()
