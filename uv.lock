@@ -16,6 +16,16 @@ resolution-markers = [
 [manifest]
 overrides = [{ name = "huggingface-hub", specifier = ">=0.34.0,<1.0" }]
 
+[[manifest.dependency-metadata]]
+name = "pycairo"
+requires-python = ">=3.9"
+
+[[manifest.dependency-metadata]]
+name = "pygobject"
+version = "3.46.0"
+requires-dist = ["pycairo>=1.16"]
+requires-python = ">=3.8"
+
 [[package]]
 name = "absl-py"
 version = "2.4.0"
@@ -2725,6 +2735,7 @@ dependencies = [
     { name = "pydantic-ai-backend" },
     { name = "pydantic-deep" },
     { name = "pynput" },
+    { name = "scipy" },
 ]
 
 [package.optional-dependencies]
@@ -2802,6 +2813,7 @@ requires-dist = [
     { name = "reachy-mini", marker = "extra == 'reachy-mini'", specifier = "==1.8.0" },
     { name = "reachy-mini-dances-library", marker = "extra == 'reachy-mini'", specifier = "==0.2.1" },
     { name = "requests", marker = "extra == 'douyin-live'", specifier = ">=2.33.0" },
+    { name = "scipy", specifier = "==1.17.1" },
     { name = "scipy", marker = "extra == 'reachy-mini'", specifier = "==1.17.1" },
     { name = "sounddevice", marker = "extra == 'speaker'", specifier = "==0.5.5" },
     { name = "soundfile", marker = "extra == 'speaker'", specifier = ">=0.14.0" },
