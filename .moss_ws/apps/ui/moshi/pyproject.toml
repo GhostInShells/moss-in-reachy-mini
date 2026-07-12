@@ -19,3 +19,8 @@ includes = []
 [build-system]
 requires = ["pdm-backend"]
 build-backend = "pdm.backend"
+
+[[tool.uv.index]]
+name = "aliyun"  # 可选，为源起一个名字[reference:2]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true   # 将阿里云设为默认源，替换PyPI[reference:3][reference:4]
