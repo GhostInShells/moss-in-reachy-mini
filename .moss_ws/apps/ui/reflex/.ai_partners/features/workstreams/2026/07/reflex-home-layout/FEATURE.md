@@ -42,6 +42,23 @@ HomeLayout 是 AI 驱动 UI 的主舞台（心核 orb + 轨道图标 + 毛玻璃
   辅点卡在绝对定位层由 JS 每帧摆位（与 orbit chip 同模式）。
 - **PIL Image 体系不动**：`images: list[Image.Image]` 是 Reflex 特性依赖，外部 locator
   转换已有，不折腾。
+- **docstring 即 prompt，命令示例必须写全路径 CTML**（2026-07-13 实机 bad case 后改）：
+  HomeLayout 的类 docstring 被 `event_generator.build()` 经 `inspect.getdoc` 当作
+  channel state description 原样注入模型上下文。曾用 Python 调用风格的裸名示例
+  （`set_orb_mood("speaking")`），实机 Ghost 照抄成 `<set_orb_mood/>`（空 channel），
+  而 CTML 解释器按 channel 精确匹配无回退（MOSShell `ctml/elements.py` `_find_command`），
+  报 `INTERPRET_ERROR: command not found` 且不提示正确名字 → 模型反复重试同一错误。
+  现在 docstring 示例统一为 `<apps.ui_reflex:cmd .../>` 完整路径，且只给正确用法、
+  不写错误示例。
+- **orb_mood 对 AI 完全不可见（OrbMoodMixin，2026-07-13）**：心核状态不再由 AI 切换
+  （后续接 Topic 原生驱动）。实现用 Reflex mixin：`OrbMoodMixin(rx.State, mixin=True)`
+  持有 `orb_mood`，mixin 字段不进子类 `__annotations__`，而 `build()` 命令生成、
+  `LayoutSnapshot` 快照采集、`_apply_event_to_state` 事件应用全部按 annotations 扫描
+  ——命令面和状态快照两条暴露路径同时切断，通用逻辑零改动，前端渲染
+  （`cls.orb_mood`）不受影响。否决过：改 `event_generator.build()` 加排除机制
+  （不想动通用逻辑）。注意副作用：事件队列的 `SetEvent(field="orb_mood")` 也会被
+  `_apply_event_to_state` 忽略，Topic 驱动落地时需走 mixin 自己的 handler /
+  Reflex 状态更新，别走 AI 命令队列。
 
 ## Implementation Notes
 
@@ -64,7 +81,9 @@ HomeLayout 是 AI 驱动 UI 的主舞台（心核 orb + 轨道图标 + 毛玻璃
 - **焦点窗弹出起点**：layoutOrbit 每帧记录 chip 屏幕坐标（CHIP_POS），实例焦点
   `"kind:index"` 回退到类型图标位置：`CHIP_POS[pane] || CHIP_POS[pane.split(':')[0]]`。
 - 离线单测在 `tests/test_home_layout.py`：组件编译、handler 齐全性、hook 纯逻辑
-  （鸭子类型 FakeState 借用 HomeLayout 方法体，不依赖 Reflex 运行时）、映射表一致性。
+  （鸭子类型 FakeState 借用 HomeLayout 方法体，不依赖 Reflex 运行时）、映射表一致性、
+  orb_mood 对 AI 隐身的回归守护（`test_orb_mood_hidden_from_ai`：不在 annotations、
+  不生成命令、仍在 `state_cls.vars`）。
 - 调试时别用本地 dev server 长期占 3000/8000——用户栈里的 reflex 会退到 3001，
   MOSHI 固定连 3000，看到的是错误实例。
 
