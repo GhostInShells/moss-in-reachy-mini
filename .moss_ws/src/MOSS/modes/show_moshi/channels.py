@@ -23,8 +23,8 @@ main = new_default_shell_main_channel()
 
 main.import_channels(
     AppStoreChannel(name='apps'),
-    new_mac_control_channel(name='mac'),
-    new_mermaid_channel(name='mermaid'),
+    # new_mac_control_channel(name='mac'),
+    # new_mermaid_channel(name='mermaid'),
     # new_terminal_channel(name='bash'),
-    new_web_bookmark_channel(name='web_bookmark'),
+    # new_web_bookmark_channel(name='web_bookmark'),
 )
