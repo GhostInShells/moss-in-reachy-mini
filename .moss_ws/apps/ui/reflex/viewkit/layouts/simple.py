@@ -1,6 +1,6 @@
 import reflex as rx
 
-from framework.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import NameMixin
 
 
 class SimpleLayout(rx.ComponentState, NameMixin):

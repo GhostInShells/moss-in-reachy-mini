@@ -11,7 +11,7 @@ from ghoshell_moss import CommandError, CommandErrorCode, new_channel_state
 from ghoshell_moss.contracts import ResourceRegistry
 from ghoshell_moss.core import PyCommand, ChannelCtx
 
-from framework.events import StreamEvent, ClearEvent, AppendEvent, PopEvent, UpdateEvent, SetEvent, LayoutEvent, EventModel, VideoLocator
+from viewkit.events import StreamEvent, ClearEvent, AppendEvent, PopEvent, UpdateEvent, SetEvent, LayoutEvent, EventModel, VideoLocator, RemoveEvent
 
 _CMD_TIMEOUT = 5.0  # 非流式命令等待 UI 处理的超时秒数
 _RESOURCE_BASE = "http://127.0.0.1:20880/resources"
@@ -179,22 +179,30 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
         else:
             l[index] = t
 
+    async def remove(state: state_class, index: int):  # type: ignore[valid-type]
+        l = getattr(state, name)
+        if 0 <= index < len(l):
+            del l[index]
+
     # 2. 动态修改函数名（符合 stream_{title} 格式）
     append.__name__ = append.__qualname__  = f"append_{name}"
     pop.__name__ = pop.__qualname__  = f"pop_{name}"
     clear.__name__ = clear.__qualname__ = f"clear_{name}"
     stream_append.__name__ = stream_append.__qualname__ = f"stream_{name}"
     update.__name__ = update.__qualname__ = f"update_{name}"
+    remove.__name__ = remove.__qualname__ = f"remove_{name}"
 
     append_decorated = rx.event(append)
     pop_decorated = rx.event(pop)
     clear_decorated = rx.event(clear)
     stream_last_decorated = rx.event(stream_append)
     update_decorated = rx.event(update)
+    remove_decorated = rx.event(remove)
 
     setattr(state_class, f"append_{name}", append_decorated)
     setattr(state_class, f"pop_{name}", pop_decorated)
     setattr(state_class, f"clear_{name}", clear_decorated)
+    setattr(state_class, f"remove_{name}", remove_decorated)
 
     if field_type == str:
         setattr(state_class, f"stream_{name}", stream_last_decorated)
@@ -219,6 +227,9 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
 
     async def clear_command():
         await _await_event(queue, ClearEvent(field=name))
+
+    async def remove_command(index: int):
+        await _await_event(queue, RemoveEvent(field=name, index=index))
 
     async def update_command(index: int, text__):
         try:
@@ -266,9 +277,22 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
             name=f"clear_{name}",
             doc=f"清空{name}列表",
         ),
+        PyCommand(
+            func=remove_command,
+            name=f"remove_{name}",
+            doc=f"删除{name}列表中指定索引的元素",
+        ),
     ]
 
     if field_type == str:
+        async def append_str_command(t: str):
+            await _await_event(queue, AppendEvent(field=name, data=t))
+
+        commands.append(PyCommand(
+            func=append_str_command,
+            name=f"append_{name}",
+            doc=f"追加一个元素到{name}列表",
+        ))
         commands.append(PyCommand(
             func=stream_command,
             name=f"stream_{name}",
@@ -450,16 +474,24 @@ def generate_video_list_command(name: str, state_class: type[rx.State], queue: a
     async def clear(state: state_class):  # type: ignore[valid-type]
         getattr(state, name).clear()
 
+    async def remove(state: state_class, index: int):  # type: ignore[valid-type]
+        ll = getattr(state, name)
+        if 0 <= index < len(ll):
+            del ll[index]
+
     append.__name__ = append.__qualname__ = f"append_{name}"
     pop.__name__ = pop.__qualname__ = f"pop_{name}"
     clear.__name__ = clear.__qualname__ = f"clear_{name}"
+    remove.__name__ = remove.__qualname__ = f"remove_{name}"
 
     append_decorated = rx.event(append)
     pop_decorated = rx.event(pop)
     clear_decorated = rx.event(clear)
+    remove_decorated = rx.event(remove)
     setattr(state_class, f"append_{name}", append_decorated)
     setattr(state_class, f"pop_{name}", pop_decorated)
     setattr(state_class, f"clear_{name}", clear_decorated)
+    setattr(state_class, f"remove_{name}", remove_decorated)
 
     async def append_command(locator: str):
         url = _locator_to_url(locator)
@@ -470,6 +502,9 @@ def generate_video_list_command(name: str, state_class: type[rx.State], queue: a
 
     async def clear_command():
         await _await_event(queue, ClearEvent(field=name))
+
+    async def remove_command(index: int):
+        await _await_event(queue, RemoveEvent(field=name, index=index))
 
     return [
         PyCommand(
@@ -486,5 +521,10 @@ def generate_video_list_command(name: str, state_class: type[rx.State], queue: a
             func=clear_command,
             name=f"clear_{name}",
             doc=f"清空{name}列表",
+        ),
+        PyCommand(
+            func=remove_command,
+            name=f"remove_{name}",
+            doc=f"删除{name}列表中指定索引的元素",
         ),
     ]

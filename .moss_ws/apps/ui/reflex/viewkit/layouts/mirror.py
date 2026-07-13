@@ -6,7 +6,7 @@
 
 import reflex as rx
 
-from framework.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import NameMixin
 
 _PARTICLE_SCRIPT = """
 (function S(){

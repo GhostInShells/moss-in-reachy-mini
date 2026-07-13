@@ -13,8 +13,8 @@ AI 法官是暗空间中央的失重光团流体（8 个径向渐变 orb，scree
 光环呼吸旋转 + 椭圆变形 + 光线核心三层密度多速旋转 + 浮动 + 脉冲呼吸。
 暗角强制聚拢视觉重心。
 
-CSS 外置到 framework.components.courtroom_styles，
-计时器外置到 framework.components.countdown_timer。
+CSS 外置到 viewkit.components.courtroom_styles，
+计时器外置到 viewkit.components.countdown_timer。
 """
 
 from PIL import Image
@@ -22,10 +22,10 @@ from PIL import Image
 import reflex as rx
 from pydantic import BaseModel, Field
 
-from framework.components.courtroom_styles import COURTROOM_CSS
-from framework.components.countdown_timer import TIMER_SCRIPT, timer_elements
-from framework.events import VideoLocator
-from framework.helpers.mixin import NameMixin
+from viewkit.components.courtroom_styles import COURTROOM_CSS
+from viewkit.components.countdown_timer import TIMER_SCRIPT, timer_elements
+from viewkit.events import VideoLocator
+from viewkit.helpers.mixin import NameMixin
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

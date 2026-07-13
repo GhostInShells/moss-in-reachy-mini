@@ -29,10 +29,10 @@ MOSS Agent (ZMQ)  --->  Moss in Reflex (Reflex App)  --->  Browser
 | 模块 | 说明 |
 |------|------|
 | `moss_in_reflex/moss_in_reflex.py` | 应用入口，包含 Reflex App、State、MOSS 通信和生命周期管理 |
-| `framework/events.py` | 事件模型定义（`StreamEvent`、`SetEvent`、`AppendEvent`、`PopEvent`、`ClearEvent`、`LayoutEvent`） |
-| `framework/layouts/simple.py` | 示例布局组件，展示标题、副标题、标签、段落和 Markdown 内容 |
-| `framework/layouts/helpers/mixin.py` | 布局组件的 `NameMixin` 抽象基类 |
-| `framework/runtime/event_generator.py` | 根据 State 类的类型注解动态生成事件处理方法 |
+| `viewkit/events.py` | 事件模型定义（`StreamEvent`、`SetEvent`、`AppendEvent`、`PopEvent`、`ClearEvent`、`LayoutEvent`） |
+| `viewkit/layouts/simple.py` | 示例布局组件，展示标题、副标题、标签、段落和 Markdown 内容 |
+| `viewkit/layouts/helpers/mixin.py` | 布局组件的 `NameMixin` 抽象基类 |
+| `viewkit/runtime/event_generator.py` | 根据 State 类的类型注解动态生成事件处理方法 |
 | `examples/run_with_simple_agent.py` | 示例：启动一个 MOSS SimpleAgent 并通过 ZMQ 连接到本前端 |
 
 ## 事件类型
@@ -98,12 +98,12 @@ python examples/run_with_simple_agent.py
 
 ## 扩展布局
 
-1. 在 `framework/layouts/` 下创建新的布局类，继承 `rx.ComponentState` 和 `NameMixin`：
+1. 在 `viewkit/layouts/` 下创建新的布局类，继承 `rx.ComponentState` 和 `NameMixin`：
 
 ```python
 import reflex as rx
 from pydantic import BaseModel, Field
-from framework.layouts.helpers.mixin import NameMixin
+from viewkit.layouts.helpers.mixin import NameMixin
 
 # 可选：定义 Pydantic 模型用于结构化数据
 class CardData(BaseModel):
@@ -143,8 +143,8 @@ class MyLayout(rx.ComponentState, NameMixin):
 
 ```toml
 layouts = [
-    "framework.layouts.simple.SimpleLayout",
-    "framework.layouts.my_layout.MyLayout",
+    "viewkit.layouts.simple.SimpleLayout",
+    "viewkit.layouts.my_layout.MyLayout",
 ]
 ```
 

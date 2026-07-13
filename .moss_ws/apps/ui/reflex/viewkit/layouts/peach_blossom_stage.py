@@ -13,9 +13,9 @@ MutationObserver → window.__PEACH_* → Canvas rAF 每帧读取。
 from PIL import Image
 
 import reflex as rx
-from framework.events import VideoLocator
-from framework.helpers.mixin import NameMixin
-from framework.components.peach_assets import (
+from viewkit.events import VideoLocator
+from viewkit.helpers.mixin import NameMixin
+from viewkit.components.peach_assets import (
     DEFAULT_MOOD,
     MOOD,
     PEACH_CSS,
