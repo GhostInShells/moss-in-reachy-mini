@@ -7,10 +7,11 @@ description: Mask 3-5s cloud-LLM latency by speaking a neutral filler (text + em
 milestone: null
 priority: P2
 status: completed
-status_note: Shipped + live-tested on robot. Intent-classification tuning split out
-  to filler-intent-refinement.
+status_note: Shipped + live-tested；2026-07-08 整机复验：快速响应全链路 ✅（当次 Ollama 未起，走兜底池）；打断边界=思考期可打断、TTS
+  播放期被 gate 挡（无 AEC，架构边界），播放期 barge-in 并入 spatial-listening/AEC 讨论；2026-07-13 m1-voice-track
+  T2：filler_audio_nucleus 按 channel 分流（ambient 只感知，不触发垫话/打断），部署面设 FILLER_QWEN=0 纯随机模板试效果
 title: Fast Response Filler
-updated: '2026-06-30'
+updated: '2026-07-13'
 ---
 
 # Fast Response Filler
@@ -155,6 +156,23 @@ the *same* explanation stream at t1. One utterance, two brains.
 
 Shipped and live-tested on the robot (filler voice naturalness, motion timing
 inside the window, slow brain continues with no duplicate emoji/restart).
+
+2026-07-08 整机复验（home mode + funasr 后端）划清了打断能力的边界：
+
+- **快速响应 ✅**：SPEECH_FINAL → 垫话 → 慢脑接续，全链路工作。当次测试 Ollama
+  未启动，垫话全部来自 `DEFAULT_FILLERS` 兜底池——兜底路径按设计工作，但意图分桶
+  未被体验；完整体验需先起 Ollama（qwen2.5:1.5b）。
+- **聆听反馈的实际语义是"思考期可打断"**：慢脑生成中用户开口 → SPEECH_STARTED →
+  incomplete impulse（interrupt=True）→ 让位，整机已验证（`stop_reason: interrupted`）。
+- **TTS 播放期不可打断（架构边界，非 bug）**：播放期间 listener 的 TTS gate
+  （`sensors/listener` main.py pre-call gate）丢弃全部麦克风音频——无 AEC 时不 gate
+  机器人会听到自己说话→自我打断循环。播放期 barge-in 需要回声消除（AEC，参考信号取
+  TTS 播放流）或声纹判别过滤，与 spatial-listening 的硬件麦克风阵列方案合并考虑，
+  另立范围。（2026-07-08，与用户确认按此收口）
+  - 已另立（2026-07-09）→ `../../07/m1-voice-track/`：F1 播放期打断的主解改为
+    T2 双麦架构的**蓝牙私有麦**（近讲、回声弱，私有麦 listener 实例以
+    `LISTENER_DISABLE_TTS_GATE=1` 在播放期保持监听）；XVF3800 硬件 AEC 降为
+    开放麦播放期监听的增强项。
 
 Further intent-classification tuning — merging/removing weak buckets (ATTENTIVE,
 CHECK) and trimming presumptuous phrases (EXCITED / PROUD / GRATEFUL) — moved to

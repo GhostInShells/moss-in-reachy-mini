@@ -6,10 +6,11 @@ description: 'Advanced tuning of the fast-response filler: refine the reflex bra
 milestone: null
 priority: P2
 status: draft
-status_note: Split from completed fast-response-filler. Advanced intent-classification
-  tuning; not started yet.
+status_note: 措辞收敛（EXCITED/PROUD/GRATEFUL 越权预设清理）也吸并入 m1-voice-track 基3（垫话体验调优步骤）；本线只保留需改分类
+  prompt 的桶合并（ATTENTIVE 删除、CHECK/THINK 合并）+ eval harness 重建；2026-07-13 前提变化：部署面已 FILLER_QWEN=0
+  纯随机模板试效果，若可接受则本线的分类桶合并可能整体不再需要
 title: Filler Intent Refinement
-updated: '2026-06-30'
+updated: '2026-07-13'
 ---
 
 # Filler Intent Refinement

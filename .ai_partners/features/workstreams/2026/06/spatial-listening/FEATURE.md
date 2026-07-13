@@ -1,14 +1,15 @@
 ---
-title: Spatial Listening
-status: draft
-priority: P1
 created: 2026-06-19
-updated: 2026-06-22
 depends:
 - visual-track-foundation
-milestone:
-description: >-
-  先在 Reachy Mini Lite 上统一 DoA、硬件 VAD、视觉人物 track、注视转头和固定波束，让 Lynn 能稳定判断声音来自哪里并自然看向当前说话者。
+description: 先在 Reachy Mini Lite 上统一 DoA、硬件 VAD、视觉人物 track、注视转头和固定波束，让 Lynn 能稳定判断声音来自哪里并自然看向当前说话者。
+milestone: null
+priority: P1
+status: draft
+status_note: M1 移出：主讲人戴蓝牙耳机场景下 DoA 假设（说话者=最强声源）不成立，A1 聆听反馈改为通道触发姿态+屏幕同拍（见 m1-voice-track
+  T3）；本设计保持 draft，待有可靠定位手段的场景再转正
+title: Spatial Listening
+updated: '2026-07-09'
 ---
 
 # Spatial Listening

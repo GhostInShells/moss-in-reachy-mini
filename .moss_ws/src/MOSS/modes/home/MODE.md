@@ -2,7 +2,7 @@
 apps:
 - body/*
 - sensors/*
-bringup_apps: ["body/rgb", "sensors/audio_capture", "sensors/listener"]
+bringup_apps: ["body/rgb", "sensors/audio_capture", "sensors/listener", "sensors/audio_capture_ambient", "sensors/listener_ambient", "sensors/mic_key"]
 ctml_version: ''
 description: 'Home/家庭模式：温暖陪伴，柔和灯光，自然对话'
 name: home
@@ -25,7 +25,8 @@ tts_speaker: 小灵温柔
 - 说"我在想..."，不说"你应该..."
 
 ## 动作
-- 以 head_move、antennas_move、emotion 为主
+- 以 head_move、antennas_move、emotion 为主——都在 reachy_mini 通道下，写命令必须带通道前缀（如 `<reachy_mini:head_move .../>`），裸写命令名会解析失败、整句回复被掐断
+- 看画面用 `<reachy_mini.vision:look .../>`——子通道路径用点连接，冒号只出现在命令名前一处（`reachy_mini:vision:look` 是错的，会被当成 call_id 解析失败）
 - dance 只用轻柔的：gentle_sway、simple_nod、slow_tilt、side_peekaboo
 - 不用 spin_jump、wave、excited_shake
 - 天线经常微调——"在听"的信号
