@@ -162,6 +162,11 @@ show_moshi 那份甚至靠注释行当注册表，不优雅。
   一致性测试直接 `set(state.own_commands())`。
 - 并行会话曾在 event_generator.py 加过 `_validate_append_*` hook 又回滚,
   本 feature 改动不含它。
+- **layouts/CLAUDE.md 开发规范（2026-07-14 收尾追加）**：目录+LAYOUT.md
+  定为唯一规范,单文件 layout 全部视为历史待迁移;顺手迁移纪律——
+  改到哪个 layout 先目录化补 LAYOUT.md 再做手头改动,不允许在旧形态堆代码。
+  含最小契约骨架、字段类型→命令面对照表、MD 写作纪律、资产拆文件、
+  `_on_content_event` 钩子协议。
 
 ## Related
 
