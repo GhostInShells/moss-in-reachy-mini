@@ -3,7 +3,7 @@ title: Moshi Shell UI
 status: in-progress
 priority: P1
 created: 2026-07-13
-updated: 2026-07-13
+updated: 2026-07-14
 depends: []
 milestone:
 description: >-
@@ -161,6 +161,9 @@ matrix 存活。moshi `pyproject.toml` 为此引入根项目 editable 依赖
 - 文本 append 50ms 合并节流（`_TL_FLUSH_MS`）；FlowTimeline 行保尾部 280 字符、
   自动换行（原 96 字符单行 ElideLeft 刷得太快，2026-07-13 用户反馈后改）；
   时间线浮层从 y=48 起（让开状态栏下缘）；视觉帧计划 10–15fps 上限（未实现）。
+- FlowTimeline 字号面向观众距离：正文 17px、席位名 13px（原 12px/10px 观众
+  看着痛苦，2026-07-14 用户反馈后调大），时间线最大宽度同步 560 → 680
+  给大字留换行空间；现场屏更大/更远可再往 20px 走。
 - `main.py` 数据面现状：logos → 字幕条 + logos 席位；SpeechTopic(human) → voice 席位；
   Vision PiP 仍为占位无数据源。
 

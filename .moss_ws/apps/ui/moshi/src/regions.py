@@ -117,7 +117,7 @@ class _FlowRow(QLabel):
         self.setWordWrap(True)
         self.setStyleSheet(
             "QLabel { background: transparent; border: none;"
-            f"  color: {theme.TEXT_HI}; font-size: 12px; }}"
+            f"  color: {theme.TEXT_HI}; font-size: 17px; }}"
         )
         self._effect = QGraphicsOpacityEffect(self)
         self._effect.setOpacity(1.0)
@@ -133,7 +133,7 @@ class _FlowRow(QLabel):
         self.setText(
             f'<span style="color:{self.slot.accent}">●</span>'
             f'&nbsp;<span style="color:{theme.TEXT_MID};'
-            f' font-family:{theme.FONT_MONO}; font-size:10px;">{name}</span>'
+            f' font-family:{theme.FONT_MONO}; font-size:13px;">{name}</span>'
             f'&nbsp;&nbsp;{html.escape(single_line)}'
         )
 

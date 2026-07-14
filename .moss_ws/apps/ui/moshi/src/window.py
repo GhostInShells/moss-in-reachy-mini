@@ -189,7 +189,7 @@ class StageContainer(QWidget):
             pip.raise_()
             y += pip.height() + 10
         # 时间线浮层：左下角、贴底向上生长，底缘让开输入条/字幕纵区
-        tl_width = min(int(self.width() * 0.5), 560)
+        tl_width = min(int(self.width() * 0.5), 680)
         tl_height = min(int(self.height() * 0.45), 380)
         tl_bottom = (
             self.height() - self.subtitle.height() - 20
