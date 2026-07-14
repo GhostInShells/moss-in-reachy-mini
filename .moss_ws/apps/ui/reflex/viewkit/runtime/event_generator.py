@@ -1,5 +1,4 @@
 import asyncio
-import inspect
 import json
 import types
 import typing
@@ -12,6 +11,7 @@ from ghoshell_moss.contracts import ResourceRegistry
 from ghoshell_moss.core import PyCommand, ChannelCtx
 
 from viewkit.events import StreamEvent, ClearEvent, AppendEvent, PopEvent, UpdateEvent, SetEvent, LayoutEvent, EventModel, VideoLocator, RemoveEvent
+from viewkit.runtime.manifest import layout_description
 
 _CMD_TIMEOUT = 5.0  # 非流式命令等待 UI 处理的超时秒数
 _RESOURCE_BASE = "http://127.0.0.1:20880/resources"
@@ -81,7 +81,8 @@ def build(state_name, state_class: type[rx.State], layout_state_class: type[rx.C
                 generate_image_command(name, state_class, queue)
             )
 
-    layout_doc = inspect.getdoc(layout_state_class) or ""
+    # 层级1 披露: LAYOUT.md 正文优先,回退类 docstring(见 viewkit.runtime.manifest)
+    layout_doc = layout_description(layout_state_class)
     state = new_channel_state(name=state_name, description=layout_doc)
 
     async def state_startup():

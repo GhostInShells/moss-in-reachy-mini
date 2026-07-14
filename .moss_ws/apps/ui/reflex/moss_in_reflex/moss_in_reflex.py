@@ -1,6 +1,5 @@
 import asyncio
 import importlib
-import inspect
 import json
 import logging
 import os
@@ -24,6 +23,7 @@ from viewkit.events import EventModel, LayoutEvent, StreamEvent, SetEvent, Appen
 from viewkit.helpers.layout_snapshot import LayoutSnapshot
 from viewkit.runtime.bus import QUEUE
 from viewkit.runtime.event_generator import build
+from viewkit.runtime.manifest import catalog_line, layout_description
 from ghoshell_moss.core.concepts.topic import TopicModel
 
 
@@ -74,7 +74,7 @@ def _load_config() -> Config:
 CONFIG = _load_config()
 
 def load_layouts() -> list:
-    """从 layouts.toml 动态加载 Layout 类。"""
+    """从 config 按 Python 类路径动态加载 Layout 类。"""
     layouts = []
     for module_path in CONFIG.layouts:
         module_name, class_name = module_path.rsplit(".", 1)
@@ -271,7 +271,7 @@ class State(rx.State):
                                 # （如 home 的「内容冒头」），返回 {字段: 新值} 用于快照同步。
                                 hook = getattr(substate, "_on_content_event", None)
                                 if hook is not None:
-                                    for f, v in (hook(event.field) or {}).items():
+                                    for f, v in (hook(event.field, event) or {}).items():
                                         _SNAPSHOTS[_LAYOUT.name].update_field(f, v)
                     else:
                         logger.warning("Layout %r has no field %r", _LAYOUT.name, event.field)
@@ -307,18 +307,17 @@ def index() -> rx.Component:
 
 # =========================== MOSS ===========================
 async def context_messages():
-    messages = []
-
+    # 层级1 披露:当前 layout 的使用说明(LAYOUT.md 正文,回退 docstring)
+    usage = ""
     for l in LAYOUTS:
         if l.name() == _LAYOUT.name:
-            module = inspect.getmodule(l)
-            source_code = inspect.getsource(module)
-            messages.append(
-                Message.new(tag="current-layout").with_content(
-                    Text(text=f"当前layout为name: {l.name()}"),
-                    # Text(text=f"reflex源代码如下\n {source_code}"),
-                )
-            )
+            usage = layout_description(l)
+            break
+    messages = [
+        Message.new(tag="current-layout").with_content(
+            Text(text=f"当前layout为name: {_LAYOUT.name}" + (f"\n{usage}" if usage else ""))
+        )
+    ]
 
     snap = _SNAPSHOTS.get(_LAYOUT.name)
     if snap is not None:
@@ -370,6 +369,16 @@ def _frontend_url():
     return f"当前前端页面地址为 http://{host}:{port}"
 
 
+def _instruction() -> str:
+    """channel instruction:前端地址 + 层级0 layout 目录(常驻可见的清单)。
+
+    每行「name (status): summary」来自各 layout 的 LAYOUT.md frontmatter
+    (无 MD 回退 docstring 首行);正文只在进入该 layout 时注入。
+    """
+    catalog = "\n".join(f"- {catalog_line(l)}" for l in LAYOUTS)
+    return f"{_frontend_url()}\n可用 layouts(用 switch_layout 切换):\n{catalog}"
+
+
 async def switch_layout(layout_name: str) -> Observe:
     """切换当前布局和 ChannelState，并强制模型观察新上下文，调用当前command后，需要等待返回值才能继续渲染"""
     valid = {l.name() for l in LAYOUTS}
@@ -390,7 +399,7 @@ async def switch_layout(layout_name: str) -> Observe:
 
 async def moss():
     chan = PyChannel(name="reflex", description="提供基于Reflex框架的流式GUI页面，用于AI实时渲染")
-    chan.build.instruction(_frontend_url)
+    chan.build.instruction(_instruction)
     chan.build.context_messages(context_messages)
 
     first = True

@@ -1,0 +1,573 @@
+// 心核动画 —— 由 layout.py 读入,经 _HelmetSync(defer=False)同步注入 <head>。
+//
+// ⚠ 版本纪律:任何修改必须递增下方 IIFE 内的 VER,否则版本化单例守卫
+//   (__mossHomeOrbVer)会让旧循环继续运行、新代码永不接管。
+//
+// 单例守卫 + 每帧重查 DOM:hot-reload / layout 切换后无需重启动画循环。
+// mood 参数表可直接加新条目扩展状态;未知 mood 回退 idle。
+// 三维轨道:canvas 轨道线与 DOM 图标共用同一组几何参数(YF / 进动角 / 半径),
+// 轨道线在球后的一段被真实遮挡(canvas 内先画后段再画球体),图标靠缩放/明暗/
+// 失焦表现深度,且轨道纵向半径 > 球体投影半径,后侧图标从球顶外缘经过、永不被挡。
+(function () {
+  // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
+  // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
+  var VER = 6;
+  if (window.__mossHomeOrbVer === VER) return;
+  window.__mossHomeOrbVer = VER;
+  var myVer = VER;
+
+  // ── 焦点窗弹出起点 ──
+  // 统一从「焦点 pane 的 icon 实时位置」推导，点击与自动冒头走同一条路：
+  // layoutOrbit 每帧记录各 chip 屏幕坐标；辅点卡点击另记点击位置（此时轨道已隐藏）。
+  // win-pop 元素挂载瞬间（MutationObserver，先于首帧绘制）把起点写入 CSS 变量。
+  var CHIP_POS = {};
+  if (window.__mossPopClick) document.removeEventListener('click', window.__mossPopClick, true);
+  window.__mossPopClick = function (e) {
+    var src = e.target.closest && e.target.closest('.aux-card');
+    if (!src) return;
+    var r = src.getBoundingClientRect();
+    window.__mossPopFrom = [r.left + r.width / 2, r.top + r.height / 2, Date.now()];
+  };
+  document.addEventListener('click', window.__mossPopClick, true);
+
+  function setPopOrigin() {
+    var bridge = document.getElementById('home-orb-data');
+    var pane = bridge && bridge.dataset.focus;
+    var from = null;
+    var c = window.__mossPopFrom;
+    if (c && Date.now() - c[2] < 900) from = c;
+    else if (pane) {
+      // 实例焦点 "kind:index" 回退到类型图标位置
+      from = CHIP_POS[pane] || CHIP_POS[pane.split(':')[0]] || null;
+    }
+    var st = document.documentElement.style;
+    st.setProperty('--pop-dx', (from ? from[0] - window.innerWidth / 2 : 0) + 'px');
+    st.setProperty('--pop-dy', (from ? from[1] - window.innerHeight / 2 : 0) + 'px');
+  }
+  if (window.__mossPopObs) window.__mossPopObs.disconnect();
+  window.__mossPopObs = new MutationObserver(function (muts) {
+    for (var m = 0; m < muts.length; m++) {
+      var added = muts[m].addedNodes;
+      for (var n = 0; n < added.length; n++) {
+        var el = added[n];
+        if (el.nodeType !== 1) continue;
+        if (el.classList.contains('win-pop') || (el.querySelector && el.querySelector('.win-pop'))) {
+          setPopOrigin();
+          return;
+        }
+      }
+    }
+  });
+  // observe(document.body) 必须等 body 存在：helmet 把本脚本注入 <head>，
+  // SSR 页面解析期同步执行时 body 还是 null，直接 observe 会抛 TypeError
+  // 杀死整个 IIFE（版本号已写入，重试被单例守卫挡掉）→ 球体与轨道全灭。
+
+  var MOODS = {
+    idle:      { a: [138, 152, 255], b: [70, 76, 168],  c: [120, 240, 220], breath: 6.0, ring: 0.05, wobble: 0.14, dust: 26, energy: 0.22, fil: 3 },
+    listening: { a: [94, 234, 212],  b: [26, 138, 152], c: [200, 255, 240], breath: 4.0, ring: 0.10, wobble: 0.30, dust: 44, energy: 0.50, fil: 5 },
+    thinking:  { a: [176, 150, 255], b: [92, 88, 220],  c: [255, 170, 240], breath: 3.2, ring: 0.22, wobble: 0.44, dust: 60, energy: 0.62, fil: 8 },
+    speaking:  { a: [255, 168, 104], b: [238, 80, 140], c: [255, 230, 170], breath: 2.4, ring: 0.13, wobble: 0.55, dust: 50, energy: 0.92, fil: 6 },
+    executing: { a: [84, 226, 175],  b: [22, 142, 132], c: [190, 255, 220], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7 }
+  };
+  var MAX_DUST = 72;
+  var YF = 0.46;              // 轨道纵向压扁率（canvas 轨道线与 DOM 图标共用）
+  var BALL = 0.145;           // 球体半径系数（须 < YF * 轨道半径系数，保证后侧图标不被挡）
+
+  var cur = {
+    a: MOODS.idle.a.slice(), b: MOODS.idle.b.slice(), c: MOODS.idle.c.slice(),
+    breath: MOODS.idle.breath, ring: MOODS.idle.ring, wobble: MOODS.idle.wobble,
+    dust: MOODS.idle.dust, energy: MOODS.idle.energy, fil: MOODS.idle.fil
+  };
+  var scale = 1, alpha = 1, pulse = 0;
+
+  var dust = [];
+  for (var i = 0; i < MAX_DUST; i++) {
+    dust.push({
+      ang: Math.random() * 6.283,
+      rad: 1.35 + Math.random() * 1.1,
+      yf: 0.4 + Math.random() * 0.5,
+      sp: (0.10 + Math.random() * 0.35) * (Math.random() < 0.5 ? 1 : -1),
+      sz: 0.6 + Math.random() * 1.7,
+      ph: Math.random() * 6.283
+    });
+  }
+  var sparks = [];
+
+  function lerp(x, y, k) { return x + (y - x) * k; }
+  function lerp3(u, v, k) { u[0] = lerp(u[0], v[0], k); u[1] = lerp(u[1], v[1], k); u[2] = lerp(u[2], v[2], k); }
+  function rgba(c, a) { return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + a + ')'; }
+  function precess(t) { return 0.10 * Math.sin(t * 0.10) - 0.06; }
+
+  // 倾斜椭圆轨道的半边（front=true 画前段），亮度随深度渐变
+  function ringPass(ctx, cx, cy, R, cosP, sinP, color, width, alphaMax, front) {
+    var steps = 96, prev = null;
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    for (var i = 0; i <= steps; i++) {
+      var a = (i / steps) * 6.283;
+      var d = Math.sin(a);
+      if ((d > 0) !== front) { prev = null; continue; }
+      var px = Math.cos(a) * R, py = d * R * YF;
+      var x = cx + px * cosP - py * sinP;
+      var y = cy + px * sinP + py * cosP;
+      if (prev) {
+        ctx.beginPath();
+        ctx.moveTo(prev[0], prev[1]);
+        ctx.lineTo(x, y);
+        ctx.strokeStyle = rgba(color, alphaMax * (0.30 + 0.70 * (d + 1) / 2));
+        ctx.stroke();
+      }
+      prev = [x, y];
+    }
+  }
+
+  // 轨道上巡游的彗星流光（带渐亮尾迹）
+  function ringComets(ctx, cx, cy, R, cosP, sinP, color, t, front, count, speed) {
+    for (var j = 0; j < count; j++) {
+      var a0 = t * speed + j * 6.283 / count;
+      if ((Math.sin(a0 + 0.18) > 0) !== front) continue;
+      var prev = null;
+      ctx.lineCap = 'round';
+      for (var s = 0; s <= 10; s++) {
+        var a = a0 + s * 0.035;
+        var d = Math.sin(a);
+        var px = Math.cos(a) * R, py = d * R * YF;
+        var x = cx + px * cosP - py * sinP;
+        var y = cy + px * sinP + py * cosP;
+        if (prev) {
+          ctx.beginPath();
+          ctx.moveTo(prev[0], prev[1]);
+          ctx.lineTo(x, y);
+          ctx.lineWidth = 0.5 + s * 0.18;
+          ctx.strokeStyle = rgba(color, (s / 10) * 0.6 * (0.3 + 0.7 * (d + 1) / 2));
+          ctx.stroke();
+        }
+        prev = [x, y];
+      }
+    }
+  }
+
+  function drawDust(ctx, cx, cy, R, t, front) {
+    var nd = cur.dust | 0;
+    for (var i = 0; i < nd && i < MAX_DUST; i++) {
+      var d = dust[i];
+      var a = d.ang + t * d.sp;
+      var dep = Math.sin(a);
+      if ((dep > 0) !== front) continue;
+      var r = R * d.rad * (1 + 0.06 * Math.sin(t * 0.7 + d.ph));
+      var x = cx + Math.cos(a) * r;
+      var y = cy + dep * r * d.yf;
+      var tw = 0.5 + 0.5 * Math.sin(t * 2 + d.ph * 5);
+      var f = (dep + 1) / 2;
+      ctx.beginPath();
+      ctx.arc(x, y, d.sz * (0.6 + 0.5 * f), 0, 6.283);
+      ctx.fillStyle = rgba(cur.a, (0.06 + 0.20 * tw) * (0.35 + 0.65 * f));
+      ctx.fill();
+    }
+  }
+
+  function frame(now) {
+    if (window.__mossHomeOrbVer !== myVer) return;
+    // 同一帧的重复回调只跑一个且不再排队：watchdog 补挂多余循环时在此自然衰减回单循环
+    if (now === window.__mossHomeOrbLastNow) return;
+    window.__mossHomeOrbLastNow = now;
+    requestAnimationFrame(frame);
+    window.__mossHomeOrbTick = Date.now();
+    // 单帧绘制异常不许杀死循环（rAF 已重排队，下一帧重试）
+    try { drawFrame(now); } catch (e) {}
+  }
+
+  function drawFrame(now) {
+    var canvas = document.getElementById('home-orb');
+    if (!canvas) return;
+
+    var bridge = document.getElementById('home-orb-data');
+    var mood = (bridge && bridge.dataset.mood) || 'idle';
+    var focused = !!(bridge && bridge.dataset.focused === '1');
+    var target = MOODS[mood] || MOODS.idle;
+
+    var k = 0.035;
+    lerp3(cur.a, target.a, k);
+    lerp3(cur.b, target.b, k);
+    lerp3(cur.c, target.c, k);
+    cur.breath = lerp(cur.breath, target.breath, k);
+    cur.ring = lerp(cur.ring, target.ring, k);
+    cur.wobble = lerp(cur.wobble, target.wobble, k);
+    cur.dust = lerp(cur.dust, target.dust, k);
+    cur.energy = lerp(cur.energy, target.energy, k);
+    cur.fil = lerp(cur.fil, target.fil, k);
+    scale = lerp(scale, focused ? 0.55 : 1, 0.06);
+    alpha = lerp(alpha, focused ? 0.45 : 1, 0.06);
+
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var W = window.innerWidth, H = window.innerHeight;
+    if (canvas.width !== (W * dpr | 0) || canvas.height !== (H * dpr | 0)) {
+      canvas.width = W * dpr | 0;
+      canvas.height = H * dpr | 0;
+    }
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    var t = now / 1000;
+    var cx = W / 2, cy = H / 2;
+    // 能量脉动：平滑整流（无 max(0,·) 折点）+ 低通，消除缩放的顿挫感
+    var rawP = Math.sin(t * 4.2) * 0.6 + Math.sin(t * 2.3) * 0.4;
+    rawP = (rawP + Math.sqrt(rawP * rawP + 0.16)) / 2;
+    pulse = lerp(pulse, rawP * cur.energy, 0.12);
+    // 呼吸：主频叠加半频副波（错相），打破单一正弦的节拍器感
+    var bph = t * 6.283 / cur.breath;
+    var breath = (Math.sin(bph) * 0.7 + Math.sin(bph * 0.5 + 1.2) * 0.3) * 0.05;
+    var R = Math.min(W, H) * BALL * scale * (1 + breath + pulse * 0.06);
+    var pr = precess(t), cosP = Math.cos(pr), sinP = Math.sin(pr);
+    var orbitEl = document.getElementById('home-orbit');
+    var Rt = Math.min(W, H) * 0.36 + 30;
+    var Rt2 = Rt * 1.42;                 // 外环：更大半径、反向倾斜、反向公转
+
+    ctx.globalAlpha = alpha;
+
+    // 外层辉光星云
+    var glow = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 2.8);
+    glow.addColorStop(0, rgba(cur.a, 0.22 + pulse * 0.14));
+    glow.addColorStop(0.5, rgba(cur.b, 0.08));
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+
+    // ── 后段：被球体遮住的部分先画 ──
+    ctx.globalCompositeOperation = 'lighter';
+    if (orbitEl) {
+      ringPass(ctx, cx, cy, Rt, cosP, sinP, cur.a, 1.0, 0.16, false);
+      ringComets(ctx, cx, cy, Rt, cosP, sinP, cur.c, t, false, 3, 0.14);
+      ringPass(ctx, cx, cy, Rt2, cosP, -sinP, cur.b, 0.9, 0.13, false);
+      ringComets(ctx, cx, cy, Rt2, cosP, -sinP, cur.a, t, false, 2, -0.10);
+    }
+    ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.30 + pulse * 0.2, false);
+    ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.20, false);
+    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, t, false, 2, cur.ring * 4);
+    ctx.globalCompositeOperation = 'source-over';
+    drawDust(ctx, cx, cy, R, t, false);
+
+    // ── 球体 ──
+    var wob = cur.wobble * (0.6 + pulse * 0.8);
+
+    // 外层柔膜（加色混合、反相扰动）
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.beginPath();
+    var STEPS = 90;
+    for (var s = 0; s <= STEPS; s++) {
+      var th = (s / STEPS) * 6.283;
+      var rr = R * (1.10
+        + wob * 0.07 * Math.sin(4 * th - t * 1.1)
+        + wob * 0.04 * Math.sin(7 * th + t * 1.6));
+      var px = cx + Math.cos(th) * rr;
+      var py = cy + Math.sin(th) * rr;
+      if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = rgba(cur.b, 0.16 + pulse * 0.08);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+
+    // 主膜：多重正弦扰动的闭合曲线
+    ctx.beginPath();
+    for (var s2 = 0; s2 <= STEPS; s2++) {
+      var th2 = (s2 / STEPS) * 6.283;
+      var rr2 = R * (1
+        + wob * 0.10 * Math.sin(3 * th2 + t * 1.3)
+        + wob * 0.06 * Math.sin(5 * th2 - t * 0.9)
+        + wob * 0.035 * Math.sin(8 * th2 + t * 2.1));
+      var px2 = cx + Math.cos(th2) * rr2;
+      var py2 = cy + Math.sin(th2) * rr2;
+      if (s2 === 0) ctx.moveTo(px2, py2); else ctx.lineTo(px2, py2);
+    }
+    ctx.closePath();
+    var core = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.3, R * 0.1, cx, cy, R * 1.15);
+    core.addColorStop(0, 'rgba(240,244,255,' + (0.85 + pulse * 0.15) + ')');
+    core.addColorStop(0.35, rgba(cur.a, 0.78));
+    core.addColorStop(1, rgba(cur.b, 0.30));
+    ctx.fillStyle = core;
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = rgba(cur.a, 0.5 + pulse * 0.3);
+    ctx.stroke();
+
+    ctx.globalCompositeOperation = 'lighter';
+
+    // 内部能量丝：从核心涌向膜面的弧线，数量/亮度随 mood 与 pulse
+    var na = Math.max(1, cur.fil | 0);
+    for (var f2 = 0; f2 < na; f2++) {
+      var base = t * (0.35 + 0.13 * (f2 % 3)) + f2 * 6.283 / na;
+      var a1 = base, a2 = base + 1.3 + 0.5 * Math.sin(t * 0.9 + f2 * 2);
+      var r1 = R * 0.18, r2 = R * (0.52 + 0.26 * Math.sin(t * 1.7 + f2));
+      var x1 = cx + Math.cos(a1) * r1, y1 = cy + Math.sin(a1) * r1;
+      var x2 = cx + Math.cos(a2) * r2, y2 = cy + Math.sin(a2) * r2 * 0.9;
+      var mx = cx + Math.cos((a1 + a2) / 2) * r2 * 0.75;
+      var my = cy + Math.sin((a1 + a2) / 2) * r2 * 0.75;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(mx, my, x2, y2);
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = rgba(cur.c, 0.08 + 0.22 * pulse + 0.06 * Math.sin(t * 3 + f2));
+      ctx.stroke();
+    }
+
+    // 亮核
+    var nuc = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * (0.30 + pulse * 0.10));
+    nuc.addColorStop(0, 'rgba(255,255,255,' + (0.55 + pulse * 0.35) + ')');
+    nuc.addColorStop(0.5, rgba(cur.c, 0.30 + pulse * 0.2));
+    nuc.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = nuc;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * (0.32 + pulse * 0.10), 0, 6.283);
+    ctx.fill();
+
+    // 高光 + 下缘轮辉
+    var spec = ctx.createRadialGradient(cx - R * 0.34, cy - R * 0.40, 0, cx - R * 0.34, cy - R * 0.40, R * 0.4);
+    spec.addColorStop(0, 'rgba(255,255,255,0.35)');
+    spec.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = spec;
+    ctx.beginPath();
+    ctx.arc(cx - R * 0.34, cy - R * 0.40, R * 0.4, 0, 6.283);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * 1.02, 0.5, 2.2);
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = rgba(cur.c, 0.16 + pulse * 0.18);
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
+
+    // ── 前段 ──
+    drawDust(ctx, cx, cy, R, t, true);
+    ctx.globalCompositeOperation = 'lighter';
+    ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.42 + pulse * 0.25, true);
+    ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.28, true);
+    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, t, true, 2, cur.ring * 4);
+    if (orbitEl) {
+      ringPass(ctx, cx, cy, Rt, cosP, sinP, cur.a, 1.0, 0.26, true);
+      ringComets(ctx, cx, cy, Rt, cosP, sinP, cur.c, t, true, 3, 0.14);
+      ringPass(ctx, cx, cy, Rt2, cosP, -sinP, cur.b, 0.9, 0.20, true);
+      ringComets(ctx, cx, cy, Rt2, cosP, -sinP, cur.a, t, true, 2, -0.10);
+    }
+
+    // 火花：能量高（如 speaking）时从膜面喷出
+    if (Math.random() < cur.energy * 0.25 + pulse * 0.35 - 0.15 && sparks.length < 60) {
+      var sa = Math.random() * 6.283, sv = 0.6 + Math.random() * 1.6;
+      sparks.push({
+        x: cx + Math.cos(sa) * R * 0.95, y: cy + Math.sin(sa) * R * 0.95,
+        vx: Math.cos(sa) * sv, vy: Math.sin(sa) * sv - 0.25,
+        life: 1, sz: 0.8 + Math.random() * 1.4
+      });
+    }
+    for (var sp = sparks.length - 1; sp >= 0; sp--) {
+      var s3 = sparks[sp];
+      s3.x += s3.vx; s3.y += s3.vy;
+      s3.vx *= 0.985; s3.vy *= 0.985;
+      s3.life -= 0.018;
+      if (s3.life <= 0) { sparks.splice(sp, 1); continue; }
+      ctx.beginPath();
+      ctx.moveTo(s3.x - s3.vx * 4, s3.y - s3.vy * 4);
+      ctx.lineTo(s3.x, s3.y);
+      ctx.lineWidth = s3.sz * s3.life;
+      ctx.strokeStyle = rgba(cur.c, 0.5 * s3.life);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+
+    ctx.globalAlpha = 1;
+
+    // 顶栏状态点着色
+    var dot = document.getElementById('home-mood-dot');
+    if (dot) {
+      dot.style.background = rgba(cur.a, 1);
+      dot.style.boxShadow = '0 0 10px ' + rgba(cur.a, 0.8);
+    }
+
+    layoutOrbit(now, t, cosP, sinP);
+    layoutAux(t);
+    fitWebIframe();
+    wireWebLoading();
+  }
+
+  // iframe 加载覆盖层：load 后给宿主容器打 web-loaded（CSS 淡出遮罩）。
+  // 每帧扫描 + 元素自身挂标记：React 复用元素改 src 时（焦点切换）检测到
+  // src 变化即撤掉 web-loaded 重新遮罩；12s 兜底强制揭开（防 load 永不触发）。
+  function wireWebLoading() {
+    var frames = document.querySelectorAll('.focus-web > iframe, .aux-web > iframe');
+    for (var i = 0; i < frames.length; i++) {
+      var f = frames[i];
+      if (!f.__wlWired) {
+        f.__wlWired = true;
+        f.__wlT0 = Date.now();
+        f.addEventListener('load', function (e) {
+          var el = e.target;
+          el.__wlSrc = el.src;
+          if (el.parentElement) el.parentElement.classList.add('web-loaded');
+        });
+      }
+      if (f.__wlSrc && f.src !== f.__wlSrc) {
+        f.__wlSrc = null;
+        f.__wlT0 = Date.now();
+        f.parentElement.classList.remove('web-loaded');
+      }
+      if (!f.__wlSrc && Date.now() - f.__wlT0 > 12000) {
+        f.__wlSrc = f.src;
+        f.parentElement.classList.add('web-loaded');
+      }
+    }
+  }
+
+  // 网页 iframe 宽度优先适配：内部按固定设计宽度排版，整体缩放到容器宽，
+  // 页面永远横向撑满、只留纵向滚动（AI 无法拖横向滚动条，宽度必须一次到位）
+  var WEB_DESIGN_W = 1180;
+  function fitWebIframe() {
+    var ifr = document.querySelector('.focus-iframe');
+    if (!ifr) return;
+    var box = ifr.parentElement;
+    var cw = box.clientWidth, chh = box.clientHeight;
+    if (!cw || !chh) return;
+    var s = cw / WEB_DESIGN_W;
+    var w = WEB_DESIGN_W + 'px';
+    var h = (chh / s).toFixed(1) + 'px';
+    var tr = 'scale(' + s.toFixed(4) + ')';
+    if (ifr.style.width !== w) ifr.style.width = w;
+    if (ifr.style.height !== h) ifr.style.height = h;
+    if (ifr.style.transform !== tr) ifr.style.transform = tr;
+  }
+
+  // 三维轨道图标布局：深度→缩放/透明度/失焦/层级；几何与 canvas 轨道线一致
+  // 双轨道：data-ring 分组，内环正转、外环反向公转 + 反向倾斜（镜像轨道面）
+  var RING_CFG = [
+    { rk: 1.0,  spin: 0.00006,   mir: 1,  phase: 0   },
+    { rk: 1.42, spin: -0.000042, mir: -1, phase: 1.1 }
+  ];
+  function layoutOrbit(now, t, cosP, sinP) {
+    var orbit = document.getElementById('home-orbit');
+    if (!orbit) return;
+    var kids = orbit.children;
+    if (!kids.length) return;
+    var groups = [[], []];
+    for (var i = 0; i < kids.length; i++) {
+      groups[kids[i].getAttribute('data-ring') === '1' ? 1 : 0].push(kids[i]);
+    }
+    var w = window.innerWidth, h = window.innerHeight;
+    var cx = w / 2, cy = h / 2;
+    var Rbase = Math.min(w, h) * 0.36 + 30;
+    for (var g = 0; g < 2; g++) {
+      var n = groups[g].length;
+      if (!n) continue;
+      var cfg = RING_CFG[g];
+      var R = Rbase * cfg.rk;
+      var sP = sinP * cfg.mir;
+      var spin = now * cfg.spin + cfg.phase;
+      for (var j = 0; j < n; j++) {
+        var a = spin + (j / n) * 6.283;
+        var d = Math.sin(a);                 // 深度：>0 前侧
+        var px = Math.cos(a) * R, py = d * R * YF;
+        var x = cx + px * cosP - py * sP;
+        var y = cy + px * sP + py * cosP + Math.sin(now * 0.001 + j * 2.1 + g * 3) * 5;
+        var f = (d + 1) / 2;
+        var kid = groups[g][j];
+        var pid = kid.getAttribute('data-pane');
+        if (pid) CHIP_POS[pid] = [x, y];
+        kid.style.transform = 'translate(' + x + 'px,' + y + 'px) translate(-50%,-50%) scale(' + (0.62 + 0.5 * f) + ')';
+        kid.style.opacity = (0.42 + 0.58 * f).toFixed(3);
+        kid.style.zIndex = 120 + Math.round(d * 40);
+        kid.style.filter = d < -0.2 ? 'blur(' + ((-d - 0.2) * 1.6).toFixed(2) + 'px)' : 'none';
+      }
+    }
+  }
+  // ── 辅点窗散布：焦点窗四周的确定性槽位 + 实例种子抖动 + 缓慢漂浮 ──
+  // 槽位保证不重叠；随机感来自种子 jitter；同一实例位置稳定（空间记忆）。
+  function hashSeed(s) {
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h * 16777619) >>> 0;
+    }
+    return h;
+  }
+  function layoutAux(t) {
+    var layer = document.getElementById('home-aux');
+    if (!layer) return;
+    var kids = layer.children;
+    if (!kids.length) return;
+    var w = window.innerWidth, h = window.innerHeight;
+    // 焦点窗矩形（与 .focus-slot CSS 同参数，屏幕正中）
+    var fw = Math.min(1080, w * 0.86), fh = Math.min(h * 0.70, 640);
+    var fx0 = (w - fw) / 2, fx1 = fx0 + fw;
+    var fy0 = (h - fh) / 2, fy1 = fy0 + fh;
+    var M = 26;                          // 焦点窗与辅点窗的间距
+    var CW = 300;                        // 卡片设计宽度
+    var side = fx0;                      // 焦点窗两侧余量
+    var sc = side < CW + M * 2 ? Math.max(0.62, (side - M * 2) / CW) : 1;
+    var rxx = fx1 + M, lxx = fx0 - M - CW * sc;
+    // 优先级：右上、左上、右下、左下、右中、左中；超过 6 个隐藏
+    var slots = [
+      [rxx, fy0],
+      [lxx, fy0],
+      [rxx, fy1 - 220],
+      [lxx, fy1 - 220],
+      [rxx, (fy0 + fy1) / 2 - 110],
+      [lxx, (fy0 + fy1) / 2 - 110]
+    ];
+    for (var i = 0; i < kids.length; i++) {
+      var kid = kids[i];
+      if (i >= slots.length) { kid.style.display = 'none'; continue; }
+      if (kid.style.display) kid.style.display = '';
+      var id = kid.getAttribute('data-pane') || String(i);
+      var seed = hashSeed(id);
+      var jx = ((seed & 255) / 255 - 0.5) * 48;         // 种子抖动 ±24px
+      var jy = (((seed >> 8) & 255) / 255 - 0.5) * 48;
+      var ph = ((seed >> 16) & 255) / 255 * 6.283;
+      var x = slots[i][0] + jx + Math.sin(t * 0.5 + ph) * 6;
+      var y = slots[i][1] + jy + Math.cos(t * 0.4 + ph * 1.7) * 6;
+      var chh = (kid.offsetHeight || 200) * sc;
+      x = Math.max(10, Math.min(x, w - CW * sc - 10));
+      y = Math.max(70, Math.min(y, h - chh - 20));
+      kid.style.transform = 'translate(' + x + 'px,' + y + 'px)' + (sc < 1 ? ' scale(' + sc.toFixed(3) + ')' : '');
+    }
+  }
+
+  // ── 自愈启动：body 就绪后才 observe + 起循环；watchdog 兜底重启停摆的循环 ──
+  // QtWebEngine 陷阱：MOSHI 壳在 QStackedWidget 里后台预热 webview，页面以
+  // document.hidden=true 加载，rAF 被挂起且切前台后排队的回调可能被丢弃。
+  // 所以 watchdog 不看 hidden：停摆时既重挂 rAF，也直接驱动一帧 drawFrame
+  //（timer 在隐藏页仍会跑），并在 visibilitychange/pageshow 时立即踢一脚。
+  function boot() {
+    if (window.__mossHomeOrbVer !== myVer) return;
+    try {
+      window.__mossPopObs.observe(document.body, { childList: true, subtree: true });
+    } catch (e) {}
+    requestAnimationFrame(frame);
+  }
+  if (document.body) boot();
+  else document.addEventListener('DOMContentLoaded', boot);
+
+  function kick() {
+    if (window.__mossHomeOrbVer !== myVer) return;
+    requestAnimationFrame(frame);
+    if (Date.now() - (window.__mossHomeOrbTick || 0) > 300) {
+      try { drawFrame(performance.now()); } catch (e) {}
+    }
+  }
+  window.__mossHomeOrbKick = kick;
+  if (window.__mossHomeOrbVis) {
+    document.removeEventListener('visibilitychange', window.__mossHomeOrbVis);
+    window.removeEventListener('pageshow', window.__mossHomeOrbVis);
+    window.removeEventListener('focus', window.__mossHomeOrbVis);
+  }
+  window.__mossHomeOrbVis = kick;
+  document.addEventListener('visibilitychange', kick);
+  window.addEventListener('pageshow', kick);
+  window.addEventListener('focus', kick);
+
+  if (window.__mossHomeOrbWatch) clearInterval(window.__mossHomeOrbWatch);
+  window.__mossHomeOrbWatch = setInterval(function () {
+    if (window.__mossHomeOrbVer !== myVer) { clearInterval(window.__mossHomeOrbWatch); return; }
+    if (!document.body) return;
+    if (Date.now() - (window.__mossHomeOrbTick || 0) <= 2500) return;
+    requestAnimationFrame(frame);
+    try { drawFrame(performance.now()); } catch (e) {}
+  }, 1500);
+})();
