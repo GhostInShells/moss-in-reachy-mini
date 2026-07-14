@@ -510,6 +510,22 @@
   letter-spacing: 0.32em;
   color: rgba(180, 188, 235, 0.65);
 }
+/* 辅点卡里的倒计时:同一走字逻辑,尺寸收敛到卡片内 */
+.aux-timer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0 2px;
+}
+.aux-timer .timer-display {
+  font-size: 34px;
+  letter-spacing: 0.04em;
+}
+.aux-timer .timer-label {
+  font-size: 11px;
+  letter-spacing: 0.24em;
+}
 
 /* ── 文件夹(只读实时列表,条目状态可视化)── */
 .folder-body {

@@ -93,12 +93,14 @@ class FakeState:
 
     _sync_focus = HomeLayout._sync_focus
     _parse_focus = HomeLayout._parse_focus
+    _aux_panes = HomeLayout._aux_panes
+    _promote_aux = HomeLayout._promote_aux
     _sync_folder_views = HomeLayout._sync_folder_views
     _web_slots = HomeLayout._web_slots
     on_poll = HomeLayout.on_poll
 
     def __init__(self, focus="", texts=(), images=(), videos=(), web_urls=(),
-                 folders=(), timer=""):
+                 folders=(), timer="", panes=DEFAULT_PANES):
         self.focus = focus
         self.texts = list(texts)
         self.images = list(images)
@@ -106,6 +108,7 @@ class FakeState:
         self.web_urls = list(web_urls)
         self.folders = list(folders)
         self.timer = timer
+        self.panes = list(panes)
         self.folder_views = {}
 
 
@@ -171,10 +174,31 @@ def test_focus_repair_clamps_dangling_index():
 
 
 def test_focus_repair_clears_when_kind_empty():
-    # 同类清空 → 回全景
+    # 同类清空且无任何辅点 → 回全景
     st = FakeState(focus="text:0", texts=[])
     st._sync_focus(ClearEvent(field="texts"))
     assert st.focus == ""
+
+
+# ── 3.45 末位晋升(主窗被关不塌方,辅点顶上)──
+
+def test_close_focus_promotes_last_aux():
+    # 关掉主窗(web 清空),timer 在辅点 → 晋升 timer 当新主窗
+    st = FakeState(focus="web:0", web_urls=[], timer="60")
+    st._sync_focus(RemoveEvent(field="web_urls", index=0))
+    assert st.focus == "timer"
+
+
+def test_close_focus_promotes_across_kinds():
+    # 无 timer:晋升 aux_panes 末位(按类型推导序,folder 排最后)
+    st = FakeState(focus="web:0", web_urls=[], texts=["a"], folders=["/tmp"])
+    st._sync_focus(RemoveEvent(field="web_urls", index=0))
+    assert st.focus == "folder:0"
+
+
+def test_promote_aux_empty_returns_panorama():
+    st = FakeState(focus="web:0", web_urls=[])
+    assert st._promote_aux() == ""
 
 
 def test_focus_repair_ignores_other_kind():
@@ -315,6 +339,52 @@ def test_timer_set_empty_no_promote():
     st = FakeState(focus="text:0", texts=["a"], timer="")
     st._sync_focus(SetEvent(field="timer", data=""))
     assert st.focus == "text:0"
+
+
+# ── 3.65 timer 辅点(持续状态:焦点被抢时降级续显,而非蒸发)──
+
+def test_timer_becomes_aux_when_unfocused():
+    st = FakeState(focus="web:0", web_urls=["https://a.com"], timer="300:泡面")
+    aux = st._aux_panes()
+    timers = [a for a in aux if a.kind == "timer"]
+    assert len(timers) == 1
+    t = timers[0]
+    assert (t.id, t.field, t.index) == ("timer", "timer", -1)
+
+
+def test_timer_not_aux_when_focused():
+    st = FakeState(focus="timer", timer="300")
+    assert [a for a in st._aux_panes() if a.kind == "timer"] == []
+
+
+def test_timer_not_aux_when_empty():
+    st = FakeState(focus="web:0", web_urls=["https://a.com"], timer="")
+    assert [a for a in st._aux_panes() if a.kind == "timer"] == []
+
+
+def test_aux_panes_excludes_focus_instance():
+    # 既有推导语义回归:焦点实例不出现在辅点里
+    st = FakeState(focus="text:1", texts=["a", "b"], web_urls=["https://a.com"])
+    ids = [a.id for a in st._aux_panes()]
+    assert "text:1" not in ids
+    assert "text:0" in ids and "web:0" in ids
+
+
+def test_close_scalar_aux_sends_clear(monkeypatch):
+    # 标量辅点(timer)关闭走 ClearEvent;列表实例仍走 RemoveEvent
+    import viewkit.layouts.home.layout as hl
+
+    q = asyncio.Queue()
+    monkeypatch.setattr(hl, "QUEUE", q)
+    fn = getattr(HomeLayout.close_instance, "fn", HomeLayout.close_instance)
+
+    fn(FakeState(timer="300"), "timer", -1)
+    ev = q.get_nowait()
+    assert isinstance(ev, ClearEvent) and ev.field == "timer"
+
+    fn(FakeState(texts=["a"]), "texts", 0)
+    ev = q.get_nowait()
+    assert isinstance(ev, RemoveEvent) and (ev.field, ev.index) == ("texts", 0)
 
 
 # ── 3.7 folder 冒头 + on_poll 周期 ──

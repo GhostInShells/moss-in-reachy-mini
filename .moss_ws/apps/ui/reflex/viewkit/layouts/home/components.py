@@ -217,10 +217,11 @@ def _calendar_body(cls) -> rx.Component:
 
 
 def _timer_body(cls) -> rx.Component:
-    # JS 驱动(deadline 制走字):data-timer 桥值变化时重置,归零脉冲
+    # JS 驱动(deadline 制走字):data-timer 桥值变化时重置,归零脉冲。
+    # 显示元素用 data 属性寻址(非 id):焦点窗与辅点卡都可承载,tickTimer 全量刷。
     return rx.box(
-        rx.text("--:--", id="home-timer-display", class_name="timer-display"),
-        rx.text("", id="home-timer-label", class_name="timer-label"),
+        rx.text("--:--", class_name="timer-display", custom_attrs={"data-timer-display": "1"}),
+        rx.text("", class_name="timer-label", custom_attrs={"data-timer-label": "1"}),
         class_name="focus-timer",
     )
 
@@ -309,6 +310,22 @@ def _aux_card(cls, item) -> rx.Component:
                             rx.text(cls.folders[item.index], class_name="aux-hint aux-url"),
                             align="center",
                             spacing="2",
+                        ),
+                    ),
+                    (
+                        "timer",
+                        rx.box(
+                            rx.text(
+                                "--:--",
+                                class_name="timer-display",
+                                custom_attrs={"data-timer-display": "1"},
+                            ),
+                            rx.text(
+                                "",
+                                class_name="timer-label",
+                                custom_attrs={"data-timer-label": "1"},
+                            ),
+                            class_name="aux-timer",
                         ),
                     ),
                     rx.text("·", class_name="aux-hint"),

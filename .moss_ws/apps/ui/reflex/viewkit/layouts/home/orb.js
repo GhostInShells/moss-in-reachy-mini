@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 8;
+  var VER = 9;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -447,22 +447,28 @@
       }
       window.__mossHomeTimer = st;
     }
-    var disp = document.getElementById('home-timer-display');
-    if (!disp) return;
-    var lab = document.getElementById('home-timer-label');
-    if (lab && lab.textContent !== st.label) lab.textContent = st.label;
-    if (!st.raw) {
-      if (disp.textContent !== '--:--') disp.textContent = '--:--';
-      disp.className = 'timer-display';
-      return;
+    // data 属性寻址:焦点窗与辅点卡的显示元素全量刷(同一时刻可能各有一份)
+    var disps = document.querySelectorAll('[data-timer-display]');
+    if (!disps.length) return;
+    var labs = document.querySelectorAll('[data-timer-label]');
+    for (var li = 0; li < labs.length; li++) {
+      if (labs[li].textContent !== st.label) labs[li].textContent = st.label;
     }
-    var remain = st.deadline - Date.now();
-    var txt = fmtRemain(remain);
-    if (disp.textContent !== txt) disp.textContent = txt;
-    var cls = 'timer-display ' + (remain <= 0 ? 'timer-done'
-      : remain <= 10000 ? 'timer-danger'
-      : remain <= 60000 ? 'timer-warn' : 'timer-safe');
-    if (disp.className !== cls) disp.className = cls;
+    var txt, cls;
+    if (!st.raw) {
+      txt = '--:--';
+      cls = 'timer-display';
+    } else {
+      var remain = st.deadline - Date.now();
+      txt = fmtRemain(remain);
+      cls = 'timer-display ' + (remain <= 0 ? 'timer-done'
+        : remain <= 10000 ? 'timer-danger'
+        : remain <= 60000 ? 'timer-warn' : 'timer-safe');
+    }
+    for (var di = 0; di < disps.length; di++) {
+      if (disps[di].textContent !== txt) disps[di].textContent = txt;
+      if (disps[di].className !== cls) disps[di].className = cls;
+    }
   }
 
   // iframe 加载覆盖层：load 后给宿主容器打 web-loaded（CSS 淡出遮罩）。

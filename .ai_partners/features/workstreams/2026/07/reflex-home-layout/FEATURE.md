@@ -105,6 +105,16 @@ HomeLayout 是 AI 驱动 UI 的主舞台（心核 orb + 轨道图标 + 毛玻璃
   TypeError）。拆成 `focus_folder_path` / `focus_folder_missing` /
   `focus_folder_entries` 三个 var 绕开——给 BaseModel var 起字段名时避开
   ObjectVar 方法名（keys/values/entries/merge）。
+- **timer 辅点续显 + 末位晋升（2026-07-14）**：timer 是持续状态，焦点被抢时降级为
+  辅点卡续显（此前直接蒸发）。数据来源层特判（标量无列表：`_aux_panes` 循环外补
+  `index=-1` 哨兵项，关闭走 ClearEvent 而非 RemoveEvent），推导成 AuxItem 后与
+  列表辅点完全同构（渲染/摆位/聚焦同一条路）。倒计时显示元素从 id 改
+  `data-timer-display` 属性寻址，orb.js（VER 9）tickTimer 全量刷——焦点窗与辅点卡
+  互斥渲染但 data 属性天然免疫共存。连带修焦点塌方：主窗被关且同类清空时不再直接
+  回全景，而是**晋升 `aux_panes` 末位**当新主窗（实机 bad case：倒计时降辅点后
+  关掉主窗网页，倒计时跟着蒸发），无辅点才回全景。否决过晋升规则给 timer 开小灶
+  （辅点同构，统一末位即可）；严格 MRU 焦点历史栈被搁置——需处理 RemoveEvent
+  索引漂移，等稳定实例 id 动内容模型时一并考虑。
 - **web iframe 座位模式：切焦点永不重载（2026-07-14）**：iframe 重载只有两个
   浏览器级触发点——卸载与换父（React 视角即 remount / reparent）。旧实现焦点窗与
   辅点卡各渲染一份 iframe，焦点⇄辅点切换必然 remount 重载。方案：**iframe 全部

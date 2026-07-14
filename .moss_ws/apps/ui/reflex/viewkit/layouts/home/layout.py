@@ -37,7 +37,7 @@ from pathlib import Path
 import reflex as rx
 from PIL import Image
 
-from viewkit.events import AppendEvent, EventModel, RemoveEvent, ReplaceEvent, SetEvent, VideoLocator
+from viewkit.events import AppendEvent, ClearEvent, EventModel, RemoveEvent, ReplaceEvent, SetEvent, VideoLocator
 from viewkit.helpers.folder_scan import FolderEntry, FolderView, diff_folder, scan_folder
 from viewkit.helpers.mixin import LayoutMixin
 from viewkit.layouts.home.components import focus_area, orbit, topbar, web_layer
@@ -238,9 +238,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
             for p in self.panes
         ]
 
-    @rx.var(deps=["panes", "focus", "texts", "images", "videos", "web_urls", "folders"])
-    def aux_panes(self) -> list[AuxItem]:
-        """辅点 = 所有内容实例 − 焦点实例。"""
+    def _aux_panes(self) -> list[AuxItem]:
+        """辅点 = 所有内容实例 − 焦点实例;进行中的 timer(标量)也算一个辅点。"""
         labels = {p.id: p.label for p in self.panes}
         items = []
         for kind, field in PANE_CONTENT_FIELDS.items():
@@ -258,7 +257,17 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
                     label=f"{labels.get(kind, kind)} {i + 1}",
                     url=url, blocked=blocked,
                 ))
+        # timer 是持续状态:焦点被抢时降级为辅点续显,而非蒸发
+        if self.timer and self.focus != "timer":
+            items.append(AuxItem(
+                id="timer", kind="timer", index=-1, field="timer",
+                label=labels.get("timer", "计时器"),
+            ))
         return items
+
+    @rx.var(deps=["panes", "focus", "texts", "images", "videos", "web_urls", "folders", "timer"])
+    def aux_panes(self) -> list[AuxItem]:
+        return self._aux_panes()
 
     # ── LayoutMixin 覆写:通用 reducer 之后做跨字段联动 ──
     def apply_event(self, event: EventModel) -> None:
@@ -271,7 +280,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
         - 冒头:新内容实例到达(AppendEvent),最新实例直接成为焦点
           ——最新即主窗,无论当前焦点在哪。
         - 修复:焦点实例被删(remove/pop/clear)后索引悬空,
-          钳到同类末尾实例,同类清空则回全景。
+          钳到同类末尾实例;同类清空则晋升末位辅点(辅点不随主窗塌方),
+          辅点也没有才回全景。
         - timer 是标量非内容列表,单独处理:set 非空即弹窗(裸 id 焦点),
           clear 不动焦点(倒计时窗留在原地显示归零态由用户自行收起)。
         """
@@ -300,7 +310,13 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
             return
         kind, idx = self._parse_focus()
         if kind == pane_id and idx >= n:
-            self.focus = f"{pane_id}:{n - 1}" if n > 0 else ""
+            self.focus = f"{pane_id}:{n - 1}" if n > 0 else self._promote_aux()
+
+    def _promote_aux(self) -> str:
+        """主窗被关且同类清空:晋升末位辅点当新主窗,无辅点才回全景。
+        统一按 AuxItem 列表处理(timer 等标量辅点无特判)。"""
+        aux = self._aux_panes()
+        return aux[-1].id if aux else ""
 
     # ── 文件夹视图:AI 不可见的渲染数据,扫描/diff 逻辑在 helpers/folder_scan ──
     def _sync_folder_views(self) -> None:
@@ -338,6 +354,10 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
 
     @rx.event
     def close_instance(self, field: str, index: int):
+        # index < 0 = 标量辅点(timer):无列表可删,清空字段即关窗
+        if index < 0:
+            QUEUE.put_nowait(ClearEvent(field=field))
+            return
         QUEUE.put_nowait(RemoveEvent(field=field, index=index))
 
     # ── 渲染 ──
