@@ -1,7 +1,8 @@
 """Layout state snapshot — 每个 layout 独立管理，支持持久化和版本控制。
 
-通过 Reflex get_state API 一把读取 ComponentState 所有字段值，
-写入内存快照并可选持久化到 JSON 文件。
+事件应用后从运行时 substate 全量投影所有字段值（refresh_from），
+写入内存快照并可选持久化到 JSON 文件。快照 = 状态的只读投影，
+一致性由构造保证，不依赖写方申报。
 """
 
 import json
@@ -29,25 +30,19 @@ class LayoutSnapshot:
 
     # ---- public ----
 
-    async def refresh(self, root_state: rx.State) -> None:
-        """通过 root_state.get_state() 一把读取所有字段运行时值。"""
-        try:
-            layout_state = await root_state.get_state(self._state_class)
-        except Exception:
-            logger.warning("get_state failed for layout %r", self._name, exc_info=True)
-            return
+    def refresh_from(self, layout_state: rx.State) -> None:
+        """从运行时 substate 全量投影所有字段值。
 
+        每次事件应用后调用一把——快照永远是状态的只读投影，
+        layout 联动（apply_event 覆写 / on_poll）随便改 self，
+        无需申报改了哪些字段。
+        """
         for name, type_hint in self._state_class.__annotations__.items():
             val = getattr(layout_state, name, None)
             self._data[name] = self._summarize(val, type_hint)
 
     def get(self) -> dict[str, object]:
         return self._data
-
-    def update_field(self, field: str, value: object) -> None:
-        type_hint = self._state_class.__annotations__.get(field)
-        if type_hint is not None:
-            self._data[field] = self._summarize(value, type_hint)
 
     def save(self) -> None:
         self._storage_path.parent.mkdir(parents=True, exist_ok=True)

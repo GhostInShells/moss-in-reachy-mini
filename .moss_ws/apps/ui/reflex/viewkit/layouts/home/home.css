@@ -53,6 +53,13 @@
   color: rgba(180, 188, 235, 0.55);
   font-weight: 600;
 }
+.home-clock {
+  margin-left: 18px;
+  font-size: 12px;
+  letter-spacing: 0.3em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(180, 188, 235, 0.45);
+}
 .home-mood-dot {
   width: 8px; height: 8px;
   border-radius: 50%;
@@ -192,27 +199,6 @@
   flex-direction: column;
   min-height: 0;
 }
-.win-actions {
-  position: absolute;
-  top: 10px; right: 10px;
-  z-index: 10;
-  display: flex;
-  gap: 6px;
-}
-.win-shrink {
-  width: 34px; height: 34px;
-  padding: 7px;
-  border-radius: 10px;
-  cursor: pointer;
-  color: rgba(190, 197, 240, 0.7);
-  background: rgba(14, 16, 32, 0.55);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: background 0.2s, color 0.2s;
-}
-.win-shrink:hover { background: rgba(255, 255, 255, 0.10); color: #fff; }
-.win-shrink svg { width: 100%; height: 100%; }
 
 /* 内容内嵌：玻璃留窄边，内容最大化 */
 .win-body {
@@ -266,16 +252,8 @@
   height: 100%;
   border-radius: 14px;
   overflow: hidden;
-  box-shadow: 0 18px 50px rgba(0, 0, 5, 0.6);
   background: rgba(10, 12, 24, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.06);
-}
-/* 尺寸与缩放由 JS 按「设计宽度 → 容器宽」实时计算（宽度优先，无横向滚动） */
-.focus-iframe {
-  border: 0;
-  display: block;
-  background: #fff;
-  transform-origin: 0 0;
 }
 .aux-url {
   display: block;
@@ -286,25 +264,44 @@
   white-space: nowrap;
 }
 
-/* 辅点网页预览：按 900px 设计宽排版，整体缩到卡片内容宽（268px），只读不可交互 */
+/* 辅点网页预览座位:固定高度,真 iframe 由常驻层贴上来,只读不可交互 */
 .aux-web {
   position: relative;
   width: 100%;
   height: 170px;
   border-radius: 12px;
   overflow: hidden;
+  background: rgba(10, 12, 24, 0.6);
+}
+
+/* ── 常驻 web iframe 层(seat 模式:iframe 永不卸载,JS 每帧贴到座位上)── */
+.home-web-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.web-frame {
+  position: absolute;
+  top: 0; left: 0;
+  visibility: hidden;            /* JS 找到座位后才揭示 */
+  overflow: hidden;
+  border-radius: 14px;
   background: #fff;
+  pointer-events: auto;
+  will-change: transform, width, height;
+  box-shadow: 0 18px 50px rgba(0, 0, 5, 0.6);
+}
+.web-frame.wf-aux {
+  border-radius: 12px;
+  pointer-events: none;          /* 只读预览:点击穿透到辅点卡 */
   box-shadow: 0 8px 24px rgba(0, 0, 5, 0.45);
 }
-.aux-iframe {
+.wf-iframe {
   border: 0;
   display: block;
-  width: 900px;
-  height: 571px;
-  transform: scale(0.2978);
-  transform-origin: 0 0;
-  pointer-events: none;
   background: #fff;
+  transform-origin: 0 0;
 }
 
 /* ── iframe 加载覆盖层（JS load 后加 web-loaded 淡出）── */
@@ -339,6 +336,41 @@
   letter-spacing: 0.3em;
   color: rgba(180, 188, 235, 0.55);
 }
+
+/* ── 拒嵌降级卡（站点 X-Frame-Options / CSP 拒绝内嵌）── */
+.web-blocked {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 24px;
+}
+.web-blocked-glyph { width: 44px; height: 44px; color: rgba(150, 160, 215, 0.5); }
+.web-blocked-glyph svg { width: 100%; height: 100%; }
+.web-blocked-title {
+  font-size: 15px;
+  letter-spacing: 0.12em;
+  color: rgba(212, 218, 247, 0.85);
+}
+.web-blocked-url {
+  max-width: 80%;
+  font-size: 12px;
+  color: rgba(170, 178, 225, 0.55);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.web-blocked-link {
+  margin-top: 6px;
+  font-size: 13px;
+  color: rgba(150, 168, 255, 0.9);
+}
+.web-blocked-link:hover { color: rgba(180, 195, 255, 1); }
+.aux-blocked-glyph { width: 26px; height: 26px; color: rgba(200, 207, 248, 0.6); }
+.aux-blocked-glyph svg { width: 100%; height: 100%; }
 
 /* ── 辅点窗散布层（JS 每帧定位 .aux-slot）── */
 .home-aux-layer {
@@ -402,6 +434,176 @@
 .aux-video-glyph { width: 26px; height: 26px; color: rgba(200, 207, 248, 0.8); }
 .aux-video-glyph svg { width: 100%; height: 100%; }
 .aux-hint { font-size: 12px; color: rgba(170, 178, 225, 0.6); }
+
+/* ── 日历(JS tickCalendar 填充,跨天自动重绘)── */
+.focus-calendar {
+  width: min(560px, 100%);
+  align-self: center;
+}
+.cal-head {
+  text-align: center;
+  font-size: 17px;
+  letter-spacing: 0.28em;
+  color: rgba(220, 226, 255, 0.9);
+  margin-bottom: 22px;
+}
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+.cal-dow {
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 0.2em;
+  color: rgba(160, 168, 215, 0.5);
+  padding-bottom: 8px;
+}
+.cal-day {
+  aspect-ratio: 1.35;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(212, 218, 247, 0.85);
+  border-radius: 10px;
+}
+.cal-out { color: rgba(160, 168, 215, 0.22); }
+.cal-today {
+  background: rgba(88, 245, 200, 0.14);
+  border: 1px solid rgba(88, 245, 200, 0.45);
+  color: #7dffd9;
+  font-weight: 700;
+  box-shadow: 0 0 18px rgba(88, 245, 200, 0.25);
+}
+
+/* ── 倒计时(JS tickTimer 驱动,deadline 制)── */
+.focus-timer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.timer-display {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: clamp(64px, 12vw, 128px);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  color: rgba(200, 207, 245, 0.5);
+  transition: color 0.4s, text-shadow 0.4s;
+}
+.timer-safe { color: #a8e8ff; text-shadow: 0 0 30px rgba(120, 200, 255, 0.35); }
+.timer-warn { color: #ffd884; text-shadow: 0 0 30px rgba(255, 200, 100, 0.4); }
+.timer-danger { color: #ff8896; text-shadow: 0 0 34px rgba(255, 110, 130, 0.5); }
+.timer-done {
+  color: #7dffd9;
+  text-shadow: 0 0 40px rgba(88, 245, 200, 0.7);
+  animation: timer-pulse 1.1s ease-in-out infinite;
+}
+@keyframes timer-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.05); opacity: 0.75; }
+}
+.timer-label {
+  font-size: 15px;
+  letter-spacing: 0.32em;
+  color: rgba(180, 188, 235, 0.65);
+}
+
+/* ── 文件夹(只读实时列表,条目状态可视化)── */
+.folder-body {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.folder-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 10px 12px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.folder-head-glyph { width: 17px; height: 17px; color: rgba(200, 207, 248, 0.75); flex-shrink: 0; }
+.folder-head-glyph svg { width: 100%; height: 100%; }
+.folder-path {
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: rgba(200, 207, 245, 0.75);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
+  gap: 4px;
+  align-content: start;
+}
+/* 只读:条目不可点击,容器自身仍可滚动 */
+.folder-scroll * { pointer-events: none; }
+.folder-scroll::-webkit-scrollbar { width: 6px; }
+.folder-scroll::-webkit-scrollbar-thumb {
+  background: rgba(140, 150, 220, 0.25);
+  border-radius: 3px;
+}
+.folder-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 14px 6px 12px 6px;
+  border-radius: 14px;
+  text-align: center;
+}
+.ft-glyph { width: 36px; height: 36px; color: rgba(170, 178, 225, 0.62); }
+.ft-glyph svg { width: 100%; height: 100%; }
+.ft-dir { color: rgba(128, 168, 255, 0.85); }
+.ft-name {
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.4;
+  color: rgba(212, 218, 247, 0.85);
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ft-size {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(160, 168, 215, 0.5);
+}
+.fe-added {
+  animation: fe-in 2.6s ease-out both;
+}
+@keyframes fe-in {
+  0% { opacity: 0; transform: translateX(-8px); background: rgba(88, 245, 200, 0.22); box-shadow: inset 0 0 18px rgba(88, 245, 200, 0.18); }
+  30% { opacity: 1; transform: translateX(0); background: rgba(88, 245, 200, 0.18); }
+  100% { background: transparent; box-shadow: none; }
+}
+.fe-removed {
+  text-decoration: line-through;
+  animation: fe-out 2.6s ease-in both;
+}
+@keyframes fe-out {
+  0% { opacity: 0.8; background: rgba(255, 110, 130, 0.16); }
+  100% { opacity: 0.25; background: transparent; }
+}
+.fe-modified {
+  animation: fe-mod 2.4s ease-in-out both;
+}
+@keyframes fe-mod {
+  0%, 100% { background: transparent; }
+  20%, 60% { background: rgba(150, 168, 255, 0.16); }
+}
 
 /* 滚动条 */
 .text-scroll::-webkit-scrollbar { width: 6px; height: 6px; }

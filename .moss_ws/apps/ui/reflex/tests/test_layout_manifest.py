@@ -101,4 +101,4 @@ def test_home_md_name_matches_folder_and_class():
     m = parse_layout_md(_HOME_DIR / "LAYOUT.md")
     assert m.name == _HOME_DIR.name  # 短名 == 目录名
     assert m.class_name == HomeLayout.__name__
-    assert HomeLayout.name() == m.name  # NameMixin 短名一致
+    assert HomeLayout.name() == m.name  # LayoutMixin 短名一致

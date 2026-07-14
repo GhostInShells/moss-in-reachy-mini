@@ -8,7 +8,7 @@ import reflex as rx
 from PIL import Image
 
 from viewkit.events import VideoLocator
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 _VIDEO_PLAYER_CSS = """
 @keyframes vp-text-coalesce {
@@ -55,7 +55,7 @@ _VIDEO_PLAYER_CSS = """
 """
 
 
-class VideoPlayerLayout(rx.ComponentState, NameMixin):
+class VideoPlayerLayout(rx.ComponentState, LayoutMixin):
     """左右分栏布局：左侧大字文本，右侧图片/视频（自动播放）。
 
     左侧：title / sub_title / body 三级文本，带交错凝聚动画。

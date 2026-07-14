@@ -13,7 +13,7 @@ Ghost 无论对着哪个 layout 写的脚本，命令都能照常工作。
 import reflex as rx
 from PIL import Image
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 # ── Canvas 粒子场 JS ──
 _PARTICLE_SCRIPT = """
@@ -87,7 +87,7 @@ _COHESION_CSS = """
 """
 
 
-class CohesionField(rx.ComponentState, NameMixin):
+class CohesionField(rx.ComponentState, LayoutMixin):
     """凝聚场 — 通用流式内容空间。
 
     字段覆盖 HeroLayout / CourseLayout / StageLayout 所有历史命名，

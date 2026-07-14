@@ -1,17 +1,13 @@
 import asyncio
 import importlib
-import json
 import logging
 import os
 import signal
-import typing
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-import pydantic
 import reflex as rx
-from PIL import Image
 from ghoshell_common.contracts import YamlConfig, WorkspaceConfigs, DefaultFileStorage
 from ghoshell_moss import PyChannel, Message, Text, Matrix, Observe
 from ghoshell_moss.contracts import ResourceRegistry
@@ -19,7 +15,7 @@ from ghoshell_moss.core import ChannelCtx, PyCommand
 from ghoshell_moss.core.concepts.channel import ChannelRuntime
 from pydantic import Field
 
-from viewkit.events import EventModel, LayoutEvent, StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent, RemoveEvent
+from viewkit.events import LayoutEvent, StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent, RemoveEvent, ReplaceEvent
 from viewkit.helpers.layout_snapshot import LayoutSnapshot
 from viewkit.runtime.bus import QUEUE
 from viewkit.runtime.event_generator import build
@@ -113,6 +109,9 @@ class _LayoutMirror:
 
 _LAYOUT = _LayoutMirror()
 
+# layout_poller 周期(秒):LayoutMixin.on_poll 钩子的调用间隔
+_POLL_INTERVAL = 2.5
+
 # Layout 状态快照 — moss_listener 循环末尾一把读，context_messages() 消费
 _SNAPSHOT_DIR = Path(__file__).resolve().parent / "snapshots"
 _SNAPSHOTS: dict[str, LayoutSnapshot] = {
@@ -123,104 +122,35 @@ _SNAPSHOTS: dict[str, LayoutSnapshot] = {
 # =========================== System ===========================
 
 # =========================== Reflex ===========================
-def _apply_event_to_state(substate, event: EventModel, state_class: type[rx.State]) -> object:
-    """在 async with self 内直接操作 substate，返回变更后的新值用于增量 snapshot 更新。"""
-    field = event.field
-    type_hint = state_class.__annotations__.get(field)
-    if type_hint is None:
-        return None
-    origin = typing.get_origin(type_hint)
-    args = typing.get_args(type_hint)
-    elem_type = args[0] if args else None
-
-    if isinstance(event, ClearEvent):
-        if isinstance(type_hint, type) and issubclass(type_hint, str):
-            setattr(substate, field, "")
-            return ""
-        elif origin is list:
-            lst = getattr(substate, field)
-            lst.clear()
-            return list(lst)
-        elif type_hint is Image.Image:
-            setattr(substate, field, None)
-            return None
-        elif isinstance(type_hint, type) and issubclass(type_hint, pydantic.BaseModel):
-            empty = type_hint()
-            setattr(substate, field, empty)
-            return empty
-        else:
-            setattr(substate, field, "")
-            return ""
-
-    elif isinstance(event, StreamEvent):
-        if isinstance(type_hint, type) and issubclass(type_hint, str):
-            val = getattr(substate, field)
-            new_val = val + event.chunk
-            setattr(substate, field, new_val)
-            logger.info("StreamEvent str field=%r old=%r chunk=%r new=%r", field, val, event.chunk, new_val)
-            return new_val
-        elif origin is list and isinstance(elem_type, type) and issubclass(elem_type, str):
-            lst = getattr(substate, field)
-            if lst:
-                lst[-1] += event.chunk
-                return list(lst)
-
-    elif isinstance(event, SetEvent):
-        setattr(substate, field, event.data)
-        return event.data
-
-    elif isinstance(event, AppendEvent):
-        if origin is list:
-            lst = getattr(substate, field)
-            if isinstance(elem_type, type) and issubclass(elem_type, str):
-                lst.append(event.data)
-            elif isinstance(elem_type, type) and issubclass(elem_type, pydantic.BaseModel):
-                parsed = elem_type.model_validate_json(event.data) if isinstance(event.data, str) else event.data
-                lst.append(parsed)
-            elif elem_type is dict:
-                parsed = json.loads(event.data) if isinstance(event.data, str) else event.data
-                lst.append(parsed)
-            elif elem_type is Image.Image:
-                lst.append(event.data)
-            return list(lst)
-
-    elif isinstance(event, UpdateEvent):
-        if origin is list:
-            lst = getattr(substate, field)
-            if isinstance(elem_type, type) and issubclass(elem_type, pydantic.BaseModel):
-                parsed = elem_type.model_validate_json(event.data) if isinstance(event.data, str) else event.data
-            elif elem_type is dict:
-                parsed = json.loads(event.data) if isinstance(event.data, str) else event.data
-            else:
-                parsed = event.data
-
-            if event.index >= len(lst):
-                lst.append(parsed)
-            else:
-                lst[event.index] = parsed
-            return list(lst)
-
-    elif isinstance(event, PopEvent):
-        if origin is list:
-            lst = getattr(substate, field)
-            if lst:
-                lst.pop()
-            return list(lst)
-
-    elif isinstance(event, RemoveEvent):
-        if origin is list:
-            lst = getattr(substate, field)
-            if 0 <= event.index < len(lst):
-                del lst[event.index]
-            return list(lst)
-
-    return None
-
-
 class State(rx.State):
     """The app state."""
 
     layout: str = LAYOUTS[0].name()
+
+    @rx.event(background=True)
+    async def layout_poller(self):
+        """周期协议 hook:调用当前 layout 的 on_poll(LayoutMixin,默认 no-op)。
+
+        用于事件流之外的时间驱动更新(如 home 的文件夹重扫 + diff)。
+        多标签页幂等:state 共享,后来的 poller 看到无 diff 即无操作。
+        """
+        while True:
+            try:
+                await asyncio.sleep(_POLL_INTERVAL)
+            except asyncio.CancelledError:
+                return
+            try:
+                current = _LAYOUT.get_component()
+                if not current:
+                    continue
+                async with self:
+                    substate = await self.get_state(current.State)
+                    substate.on_poll()
+                    _SNAPSHOTS[_LAYOUT.name].refresh_from(substate)
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                logger.exception("layout_poller tick failed")
 
     @rx.event(background=True)
     async def moss_listener(self):
@@ -233,6 +163,10 @@ class State(rx.State):
             _LAYOUT.name = self.layout
             logger.info("Layout 从 Reflex State 恢复: %s", self.layout)
 
+        logger.info(
+            "moss_listener STARTED — queue_id=%s loop_id=%s",
+            id(QUEUE), id(asyncio.get_running_loop()),
+        )
         while True:
             # 先取事件；若 background task 被取消，get() 抛 CancelledError，
             # 此时没有取到 item，直接退出，绝不能调用 task_done()（否则超调）。
@@ -260,19 +194,14 @@ class State(rx.State):
                         fut.set_exception(RuntimeError("no active layout"))
                     continue
 
-                if isinstance(event, (StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent, RemoveEvent)):
+                if isinstance(event, (StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent, RemoveEvent, ReplaceEvent)):
                     if hasattr(current.State, event.field):
                         async with self:
                             substate = await self.get_state(current.State)
-                            new_val = _apply_event_to_state(substate, event, current.State)
-                            if new_val is not None:
-                                _SNAPSHOTS[_LAYOUT.name].update_field(event.field, new_val)
-                                # Layout 协议 hook：字段更新后允许 layout 做自己的联动
-                                # （如 home 的「内容冒头」），返回 {字段: 新值} 用于快照同步。
-                                hook = getattr(substate, "_on_content_event", None)
-                                if hook is not None:
-                                    for f, v in (hook(event.field, event) or {}).items():
-                                        _SNAPSHOTS[_LAYOUT.name].update_field(f, v)
+                            # LayoutMixin 协议:通用 reducer + layout 覆写的跨字段联动
+                            # (如 home 的「内容冒头」)一次完成,快照事后全量投影。
+                            substate.apply_event(event)
+                            _SNAPSHOTS[_LAYOUT.name].refresh_from(substate)
                     else:
                         logger.warning("Layout %r has no field %r", _LAYOUT.name, event.field)
                         if fut and not fut.done():
@@ -495,5 +424,5 @@ async def lifespan():
 
 app = rx.App()
 app.register_lifespan_task(lifespan)
-app.add_page(index, on_load=State.moss_listener)
+app.add_page(index, on_load=[State.moss_listener, State.layout_poller])
 # =========================== Bootstrap ===========================

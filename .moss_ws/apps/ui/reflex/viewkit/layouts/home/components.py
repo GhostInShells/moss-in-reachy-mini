@@ -6,11 +6,14 @@
 import reflex as rx
 
 from viewkit.layouts.home.panes import (
+    GLYPH_CALENDAR,
     GLYPH_CLOSE,
     GLYPH_EXPAND,
+    GLYPH_FILE,
+    GLYPH_FOLDER,
     GLYPH_IMAGE,
-    GLYPH_SHRINK,
     GLYPH_TEXT,
+    GLYPH_TIMER,
     GLYPH_VIDEO,
     GLYPH_WEB,
 )
@@ -23,6 +26,9 @@ def pane_glyph(pane) -> rx.Component:
         ("image", rx.html(GLYPH_IMAGE)),
         ("video", rx.html(GLYPH_VIDEO)),
         ("web", rx.html(GLYPH_WEB)),
+        ("folder", rx.html(GLYPH_FOLDER)),
+        ("calendar", rx.html(GLYPH_CALENDAR)),
+        ("timer", rx.html(GLYPH_TIMER)),
         rx.text(pane.icon),
     )
 
@@ -30,6 +36,7 @@ def pane_glyph(pane) -> rx.Component:
 def topbar(cls) -> rx.Component:
     return rx.hstack(
         rx.text("MOSS · HOME", class_name="home-eyebrow"),
+        rx.text("", id="home-clock", class_name="home-clock"),
         rx.spacer(),
         rx.box(id="home-mood-dot", class_name="home-mood-dot"),
         rx.text(cls.orb_mood, class_name="home-mood-text"),
@@ -65,23 +72,9 @@ def _orbit_chip(cls, chip) -> rx.Component:
     )
 
 
-def _glass_window(cls, body: rx.Component) -> rx.Component:
-    """毛玻璃焦点窗口:无标题栏,内容最大化,收起/关闭按钮悬浮于右上角。"""
+def _glass_window(body: rx.Component) -> rx.Component:
+    """毛玻璃焦点窗口:无标题栏无按钮,内容最大化,收起/关闭由 AI 命令驱动。"""
     return rx.box(
-        rx.hstack(
-            rx.box(
-                rx.html(GLYPH_SHRINK),
-                class_name="win-shrink",
-                on_click=cls.shrink,
-            ),
-            rx.box(
-                rx.html(GLYPH_CLOSE),
-                class_name="win-shrink",
-                on_click=cls.close_focus,
-            ),
-            class_name="win-actions",
-            spacing="1",
-        ),
         rx.box(body, class_name="win-body"),
         class_name="glass-win focus-win win-pop",
     )
@@ -123,14 +116,33 @@ def _video_body(cls) -> rx.Component:
 
 
 def _web_body(cls) -> rx.Component:
+    """焦点网页窗:只渲染空座位,真 iframe 住在常驻层(web_layer),
+    由 orb.js 每帧贴到座位几何上——切焦点只是座位换位置,iframe 永不重载。"""
     return rx.cond(
         cls.focus_web != "",
-        rx.box(
-            rx.el.iframe(src=cls.focus_web, class_name="focus-iframe"),
-            _web_loading(with_text=True),
-            class_name="focus-web",
+        rx.cond(
+            cls.focus_web_blocked,
+            _web_blocked_card(cls.focus_web),
+            rx.box(
+                class_name="focus-web web-seat",
+                custom_attrs={
+                    "data-web-seat": cls.focus_index.to_string(),
+                    "data-seat-mode": "focus",
+                },
+            ),
         ),
         rx.text("等待网址……", class_name="win-empty"),
+    )
+
+
+def _web_blocked_card(url) -> rx.Component:
+    """拒嵌降级卡:站点通过 X-Frame-Options / CSP frame-ancestors 拒绝内嵌时的占位。"""
+    return rx.box(
+        rx.box(rx.html(GLYPH_WEB), class_name="web-blocked-glyph"),
+        rx.text("该站点拒绝被内嵌展示", class_name="web-blocked-title"),
+        rx.text(url, class_name="web-blocked-url"),
+        rx.link("在浏览器中打开 ↗", href=url, is_external=True, class_name="web-blocked-link"),
+        class_name="web-blocked",
     )
 
 
@@ -142,18 +154,89 @@ def _web_loading(with_text: bool = False) -> rx.Component:
     return rx.box(*children, class_name="web-loading")
 
 
+def _web_frame(slot) -> rx.Component:
+    """常驻层里的一个 iframe 容器:src 恒为真实 URL,永不因焦点切换变化。"""
+    return rx.box(
+        rx.el.iframe(src=slot.url, class_name="wf-iframe"),
+        _web_loading(with_text=True),
+        class_name="web-frame",
+        custom_attrs={"data-web-index": slot.index.to_string()},
+    )
+
+
+def web_layer(cls) -> rx.Component:
+    """常驻 web iframe 层:与焦点/全景无关地一直挂载。
+
+    iframe 重载只有两个浏览器级触发点——卸载与换父。此层保证两者都不发生:
+    焦点窗/辅点卡只渲染空座位([data-web-seat]),orb.js 每帧把容器
+    translate/resize 到座位几何;找不到座位(全景/拒嵌/隐藏)则 visibility 隐藏。
+    """
+    return rx.box(
+        rx.foreach(cls.web_slots, _web_frame),
+        id="home-web-layer",
+        class_name="home-web-layer",
+    )
+
+
+def _folder_tile(entry) -> rx.Component:
+    return rx.box(
+        rx.box(
+            rx.cond(entry.is_dir, rx.html(GLYPH_FOLDER), rx.html(GLYPH_FILE)),
+            class_name=rx.cond(entry.is_dir, "ft-glyph ft-dir", "ft-glyph"),
+        ),
+        rx.text(entry.name, class_name="ft-name"),
+        rx.cond(entry.size != "", rx.text(entry.size, class_name="ft-size")),
+        class_name="folder-tile fe-" + entry.status,
+    )
+
+
+def _folder_body(cls) -> rx.Component:
+    """只读目录图标网格:条目状态(增/删/改)由 CSS 类可视化,列表不可交互。"""
+    return rx.box(
+        rx.hstack(
+            rx.box(rx.html(GLYPH_FOLDER), class_name="folder-head-glyph"),
+            rx.text(cls.focus_folder_path, class_name="folder-path"),
+            class_name="folder-head",
+            align="center",
+        ),
+        rx.cond(
+            cls.focus_folder_missing,
+            rx.text("路径不存在", class_name="win-empty"),
+            rx.box(
+                rx.foreach(cls.focus_folder_entries, _folder_tile),
+                class_name="folder-scroll",
+            ),
+        ),
+        class_name="folder-body",
+    )
+
+
+def _calendar_body(cls) -> rx.Component:
+    # 空容器:月网格由 orb.js tickCalendar 填充,跨天/跨月自动重绘
+    return rx.box(id="home-calendar", class_name="focus-calendar")
+
+
+def _timer_body(cls) -> rx.Component:
+    # JS 驱动(deadline 制走字):data-timer 桥值变化时重置,归零脉冲
+    return rx.box(
+        rx.text("--:--", id="home-timer-display", class_name="timer-display"),
+        rx.text("", id="home-timer-label", class_name="timer-label"),
+        class_name="focus-timer",
+    )
+
+
 def _focus_window(cls) -> rx.Component:
     return rx.match(
         cls.focus_kind,
-        ("text", _glass_window(cls, _text_body(cls))),
-        ("image", _glass_window(cls, _image_body(cls))),
-        ("video", _glass_window(cls, _video_body(cls))),
-        ("web", _glass_window(cls, _web_body(cls))),
+        ("text", _glass_window(_text_body(cls))),
+        ("image", _glass_window(_image_body(cls))),
+        ("video", _glass_window(_video_body(cls))),
+        ("web", _glass_window(_web_body(cls))),
+        ("folder", _glass_window(_folder_body(cls))),
+        ("calendar", _glass_window(_calendar_body(cls))),
+        ("timer", _glass_window(_timer_body(cls))),
         # 未知 pane(运行时新增):通用壳窗口
-        _glass_window(
-            cls,
-            rx.text("此面板暂无渲染器", class_name="win-empty"),
-        ),
+        _glass_window(rx.text("此面板暂无渲染器", class_name="win-empty")),
     )
 
 
@@ -200,12 +283,32 @@ def _aux_card(cls, item) -> rx.Component:
                     (
                         "web",
                         rx.box(
-                            rx.box(
-                                rx.el.iframe(src=cls.web_urls[item.index], class_name="aux-iframe"),
-                                _web_loading(),
-                                class_name="aux-web",
+                            rx.cond(
+                                item.blocked,
+                                rx.hstack(
+                                    rx.box(rx.html(GLYPH_WEB), class_name="aux-blocked-glyph"),
+                                    rx.text("站点拒绝内嵌 · 点击展开", class_name="aux-hint"),
+                                    align="center",
+                                    spacing="2",
+                                ),
+                                rx.box(
+                                    class_name="aux-web web-seat",
+                                    custom_attrs={
+                                        "data-web-seat": item.index.to_string(),
+                                        "data-seat-mode": "aux",
+                                    },
+                                ),
                             ),
-                            rx.text(cls.web_urls[item.index], class_name="aux-hint aux-url"),
+                            rx.text(item.url, class_name="aux-hint aux-url"),
+                        ),
+                    ),
+                    (
+                        "folder",
+                        rx.hstack(
+                            rx.box(rx.html(GLYPH_FOLDER), class_name="aux-video-glyph"),
+                            rx.text(cls.folders[item.index], class_name="aux-hint aux-url"),
+                            align="center",
+                            spacing="2",
                         ),
                     ),
                     rx.text("·", class_name="aux-hint"),

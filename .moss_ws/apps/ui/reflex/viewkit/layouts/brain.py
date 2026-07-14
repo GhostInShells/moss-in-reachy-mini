@@ -10,7 +10,7 @@ Ghost 无需修改脚本即可从 matrix 切换到 brain。
 import reflex as rx
 from pydantic import BaseModel, Field
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
 class CellBar(BaseModel):
@@ -238,7 +238,7 @@ def _ambient_dot_css(i: int) -> str:
 _BRAIN_CSS += "\n" + "\n".join(_ambient_dot_css(i) for i in range(24))
 
 
-class BrainLayout(rx.ComponentState, NameMixin):
+class BrainLayout(rx.ComponentState, LayoutMixin):
     """Brain 突触拓扑 —— 中心大脑向外辐射连接各 Cell 节点。
 
     纯 CSS 实现：CSS animation/keyframes 驱动中枢呼吸、节点辉光脉动。

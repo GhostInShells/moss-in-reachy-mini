@@ -1,9 +1,9 @@
 import reflex as rx
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
-class SimpleLayout(rx.ComponentState, NameMixin):
+class SimpleLayout(rx.ComponentState, LayoutMixin):
     """
     A Simple Layout
     """

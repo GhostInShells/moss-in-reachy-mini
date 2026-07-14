@@ -68,6 +68,20 @@ class RemoveEvent(EventModel):
 
 
 @dataclass(kw_only=True)
+class ReplaceEvent(EventModel):
+    """值寻址替换：在 list 字段中找到等于 old 的元素替换为 new，找不到则 no-op。
+
+    面向异步后置校验（探测完成时列表可能已被增删，按值定位不受索引漂移影响）。
+    """
+
+    event_type: ClassVar[str] = "replace"
+
+    field: str = ""
+    old: Any = None
+    new: Any = None
+
+
+@dataclass(kw_only=True)
 class PopEvent(EventModel):
     event_type: ClassVar[str] = "pop"
 

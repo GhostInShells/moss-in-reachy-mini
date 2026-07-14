@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from viewkit.components.courtroom_styles import COURTROOM_CSS
 from viewkit.components.countdown_timer import TIMER_SCRIPT, timer_elements
 from viewkit.events import VideoLocator
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -64,7 +64,7 @@ def _emotion_class(judge_state: rx.Var) -> rx.Var:
 # Layout
 # ═══════════════════════════════════════════════════════════════════════════════
 
-class CourtroomState(rx.ComponentState, NameMixin):
+class CourtroomState(rx.ComponentState, LayoutMixin):
     """审判布局。
 
     光魂中心——三情绪驱动色调联动（calm/mercy/anger），根节点统一驱动所有

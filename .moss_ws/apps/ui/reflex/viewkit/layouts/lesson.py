@@ -1,10 +1,10 @@
 import reflex as rx
 from PIL import Image
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
-class LessonLayout(rx.ComponentState, NameMixin):
+class LessonLayout(rx.ComponentState, LayoutMixin):
     """语文备课布局：课程标题、作者信息、课文插图、正文、注释、赏析。"""
 
     title: str = ""

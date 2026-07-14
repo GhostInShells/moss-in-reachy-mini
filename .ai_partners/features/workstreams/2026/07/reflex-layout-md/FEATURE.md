@@ -6,7 +6,8 @@ description: layout 的 AI 元信息与实现代码分家：每个 layout 一个
 milestone: null
 priority: P2
 status: completed
-status_note: 实机验证通过,已提交 59f021d;层级1经context_messages注入,config保持类路径,home试点目录化
+status_note: LayoutMixin 重构落地:apply_event/on_poll 收编进 mixin,快照 refresh_from 全量投影;75
+  tests passed,随 reflex 主提交入库
 title: Reflex LAYOUT.md
 updated: '2026-07-14'
 ---
@@ -166,7 +167,31 @@ show_moshi 那份甚至靠注释行当注册表，不优雅。
   定为唯一规范,单文件 layout 全部视为历史待迁移;顺手迁移纪律——
   改到哪个 layout 先目录化补 LAYOUT.md 再做手头改动,不允许在旧形态堆代码。
   含最小契约骨架、字段类型→命令面对照表、MD 写作纪律、资产拆文件、
-  `_on_content_event` 钩子协议。
+  LayoutMixin 联动协议。
+- **LayoutMixin 重构（2026-07-14 第五轮,用户质疑 hook 协议「太脏」引发）**：
+  - 病根诊断:旧 `_on_content_event` 鸭子 hook 的 dict 申报契约——快照是
+    写时增量追踪(update_field),hook 偷改的字段快照看不见,只能逼 hook
+    申报 `{字段:新值}`,忘了就静默漂移且无机制可查。
+  - 方案演化:A(快照改投影)→B(reducer 收编为可覆写方法)→ 用户点破
+    「17 个 layout 本来就都继承 NameMixin」——把 apply_event 加进现成
+    mixin 零仪式全员生效,B 的最大反对理由(动 17 个文件挂新基类)消失。
+  - 落地:`NameMixin` 改名 **`LayoutMixin`**(留旧名别名兜底),三个协议位:
+    `name()`(抽象)、`apply_event(event)`(通用 reducer,原
+    moss_in_reflex._apply_event_to_state 100 行收编,layout 覆写做联动)、
+    `on_poll()`(周期钩子转正,原 `_on_poll` 鸭子协议,默认 no-op)。
+  - `LayoutSnapshot` 删 update_field 增量路径,改 `refresh_from(substate)`
+    全量投影——**一致性由构造保证,不靠纪律**;联动随便改 self 无需申报。
+  - moss_listener 事件路径缩为两行:`substate.apply_event(event)` +
+    `refresh_from(substate)`,两处 getattr 鸭子调用点全删。
+  - home 联动改写:`apply_event` 覆写(super 后调 `_sync_focus`),
+    冒头/钳制/timer/folder 首扫逻辑原样保留。
+  - 运行时坑位验证:Reflex 会把 mixin 方法包成 EventHandler 类属性,
+    但 moss_listener 拿到的是 substate **实例**,实例级调用正常走方法
+    解析,冒烟通过。
+  - 否决记录:方案 C(联动走派生事件入队)——派生事件与队列既有事件抢序、
+    可能连锁、future/ack 语义复杂化;联动本该与触发事件同事务原子完成。
+  - 测试:新增 `tests/test_layout_mixin.py`(7 个,直接测通用 reducer);
+    test_home_layout 的 hook 测试改测 `_sync_focus`/`on_poll`;全量 73 passed。
 
 ## Related
 

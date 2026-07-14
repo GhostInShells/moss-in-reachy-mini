@@ -6,7 +6,7 @@
 
 import reflex as rx
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 _PARTICLE_SCRIPT = """
 (function S(){
@@ -85,7 +85,7 @@ _MIRROR_CSS = """
 """
 
 
-class MirrorLayout(rx.ComponentState, NameMixin):
+class MirrorLayout(rx.ComponentState, LayoutMixin):
     """镜像对布局：左右暗空间，内容逐行凝聚浮现。
 
     用于对比演示（传统 OS vs AIOS）。左侧偏冷蓝，右侧偏暖金，

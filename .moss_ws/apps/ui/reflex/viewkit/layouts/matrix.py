@@ -1,7 +1,7 @@
 import reflex as rx
 from pydantic import BaseModel, Field
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
 class CellBar(BaseModel):
@@ -39,7 +39,7 @@ def _cell_bar(bar: CellBar) -> rx.Component:
     )
 
 
-class MatrixLayout(rx.ComponentState, NameMixin):
+class MatrixLayout(rx.ComponentState, LayoutMixin):
     """Matrix 总线拓扑 —— 黑底大号状态条，逐个展示 Cell 接入 Matrix 的过程。
 
     只保留 title 和 status_bars 两个字段，去掉 StageLayout 的正文、图片、

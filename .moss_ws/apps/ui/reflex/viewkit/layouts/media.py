@@ -2,10 +2,10 @@ import reflex as rx
 from PIL import Image
 
 from viewkit.events import VideoLocator
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
-class MediaLayout(rx.ComponentState, NameMixin):
+class MediaLayout(rx.ComponentState, LayoutMixin):
     """文字 + 媒体混排布局。
 
     文字部分（title / sub_title / tags / paragraph / markdown）复用 simple 骨架渲染模式，

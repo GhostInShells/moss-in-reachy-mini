@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 6;
+  var VER = 8;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -385,15 +385,91 @@
 
     layoutOrbit(now, t, cosP, sinP);
     layoutAux(t);
-    fitWebIframe();
+    layoutWebFrames();
     wireWebLoading();
+    tickClock();
+    tickCalendar();
+    tickTimer();
+  }
+
+  // ── 顶栏常驻时钟：HH:MM 变化才写 DOM ──
+  function tickClock() {
+    var el = document.getElementById('home-clock');
+    if (!el) return;
+    var d = new Date();
+    var s = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    if (el.textContent !== s) el.textContent = s;
+  }
+
+  // ── 当月日历：跨天/跨月自动重建网格（页面可能连续跑数天，"今天"不能冻结）──
+  var DOW = ['一', '二', '三', '四', '五', '六', '日'];
+  function tickCalendar() {
+    var el = document.getElementById('home-calendar');
+    if (!el) return;
+    var d = new Date();
+    var key = d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+    if (el.dataset.day === key) return;
+    el.dataset.day = key;
+    var y = d.getFullYear(), m = d.getMonth(), today = d.getDate();
+    var html = '<div class="cal-head">' + y + ' 年 ' + (m + 1) + ' 月</div><div class="cal-grid">';
+    for (var i = 0; i < 7; i++) html += '<div class="cal-dow">' + DOW[i] + '</div>';
+    // 周一起始：first = 当月 1 号在网格中的列偏移
+    var first = (new Date(y, m, 1).getDay() + 6) % 7;
+    var start = new Date(y, m, 1 - first);
+    for (var c = 0; c < 42; c++) {
+      var day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + c);
+      var cls = 'cal-day';
+      if (day.getMonth() !== m) cls += ' cal-out';
+      else if (day.getDate() === today) cls += ' cal-today';
+      html += '<div class="' + cls + '">' + day.getDate() + '</div>';
+    }
+    el.innerHTML = html + '</div>';
+  }
+
+  // ── 倒计时：deadline 制（免疫隐藏页 setInterval 节流），状态存全局续显 ──
+  function fmtRemain(ms) {
+    var s = Math.max(0, Math.ceil(ms / 1000));
+    var h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0, ss = s % 60;
+    var mm = ('0' + m).slice(-2), sss = ('0' + ss).slice(-2);
+    return h > 0 ? h + ':' + mm + ':' + sss : mm + ':' + sss;
+  }
+  function tickTimer() {
+    var bridge = document.getElementById('home-orb-data');
+    var raw = (bridge && bridge.dataset.timer) || '';
+    var st = window.__mossHomeTimer;
+    if (!st || st.raw !== raw) {
+      if (raw) {
+        var ci = raw.indexOf(':');
+        var secs = parseFloat(ci >= 0 ? raw.slice(0, ci) : raw) || 0;
+        st = { raw: raw, deadline: Date.now() + secs * 1000, label: ci >= 0 ? raw.slice(ci + 1) : '' };
+      } else {
+        st = { raw: '', deadline: 0, label: '' };
+      }
+      window.__mossHomeTimer = st;
+    }
+    var disp = document.getElementById('home-timer-display');
+    if (!disp) return;
+    var lab = document.getElementById('home-timer-label');
+    if (lab && lab.textContent !== st.label) lab.textContent = st.label;
+    if (!st.raw) {
+      if (disp.textContent !== '--:--') disp.textContent = '--:--';
+      disp.className = 'timer-display';
+      return;
+    }
+    var remain = st.deadline - Date.now();
+    var txt = fmtRemain(remain);
+    if (disp.textContent !== txt) disp.textContent = txt;
+    var cls = 'timer-display ' + (remain <= 0 ? 'timer-done'
+      : remain <= 10000 ? 'timer-danger'
+      : remain <= 60000 ? 'timer-warn' : 'timer-safe');
+    if (disp.className !== cls) disp.className = cls;
   }
 
   // iframe 加载覆盖层：load 后给宿主容器打 web-loaded（CSS 淡出遮罩）。
-  // 每帧扫描 + 元素自身挂标记：React 复用元素改 src 时（焦点切换）检测到
-  // src 变化即撤掉 web-loaded 重新遮罩；12s 兜底强制揭开（防 load 永不触发）。
+  // 每帧扫描 + 元素自身挂标记：src 真正变化（同一实例换 URL）时撤掉
+  // web-loaded 重新遮罩；12s 兜底强制揭开（防 load 永不触发）。
   function wireWebLoading() {
-    var frames = document.querySelectorAll('.focus-web > iframe, .aux-web > iframe');
+    var frames = document.querySelectorAll('#home-web-layer .web-frame > iframe');
     for (var i = 0; i < frames.length; i++) {
       var f = frames[i];
       if (!f.__wlWired) {
@@ -417,22 +493,61 @@
     }
   }
 
-  // 网页 iframe 宽度优先适配：内部按固定设计宽度排版，整体缩放到容器宽，
-  // 页面永远横向撑满、只留纵向滚动（AI 无法拖横向滚动条，宽度必须一次到位）
-  var WEB_DESIGN_W = 1180;
-  function fitWebIframe() {
-    var ifr = document.querySelector('.focus-iframe');
-    if (!ifr) return;
-    var box = ifr.parentElement;
-    var cw = box.clientWidth, chh = box.clientHeight;
-    if (!cw || !chh) return;
-    var s = cw / WEB_DESIGN_W;
-    var w = WEB_DESIGN_W + 'px';
-    var h = (chh / s).toFixed(1) + 'px';
-    var tr = 'scale(' + s.toFixed(4) + ')';
-    if (ifr.style.width !== w) ifr.style.width = w;
-    if (ifr.style.height !== h) ifr.style.height = h;
-    if (ifr.style.transform !== tr) ifr.style.transform = tr;
+  // ── 常驻 web 层贴座位：iframe 永不卸载/换父（那是仅有的两个浏览器重载触发点）──
+  // 焦点窗/辅点卡只渲染空座位 [data-web-seat]，此处每帧把 #home-web-layer 里的
+  // 容器 translate/resize 到座位几何上；找不到座位（全景/拒嵌）→ visibility 隐藏。
+  // 座位换位置（焦点切换）只是容器移动 + iframe 重排缩放，页面绝不重载。
+  // 内部按固定设计宽排版、整体缩放到座位宽：页面横向撑满、只留纵向滚动
+  //（AI 无法拖横向滚动条，宽度必须一次到位）。位置/尺寸带低通，切换时平滑滑移。
+  var SEAT_DESIGN = { focus: 1180, aux: 900 };
+  function layoutWebFrames() {
+    var layer = document.getElementById('home-web-layer');
+    if (!layer) return;
+    var frames = layer.children;
+    for (var i = 0; i < frames.length; i++) {
+      var fr = frames[i];
+      var seat = document.querySelector('[data-web-seat="' + fr.getAttribute('data-web-index') + '"]');
+      var r = seat ? seat.getBoundingClientRect() : null;
+      if (!r || !r.width || !r.height) {
+        if (fr.style.visibility !== 'hidden') fr.style.visibility = 'hidden';
+        fr.__seat = null;
+        continue;
+      }
+      var mode = seat.getAttribute('data-seat-mode') === 'aux' ? 'aux' : 'focus';
+      fr.classList.toggle('wf-aux', mode === 'aux');
+      var g = fr.__seat;
+      if (!g || fr.style.visibility === 'hidden') {
+        // 首次入座直接贴合（座位自身的入场动画已经在动，不再叠加滑移）
+        g = { x: r.left, y: r.top, w: r.width, h: r.height };
+      } else {
+        var k = 0.35;
+        g.x += (r.left - g.x) * k;
+        g.y += (r.top - g.y) * k;
+        g.w += (r.width - g.w) * k;
+        g.h += (r.height - g.h) * k;
+        if (Math.abs(r.left - g.x) + Math.abs(r.top - g.y) +
+            Math.abs(r.width - g.w) + Math.abs(r.height - g.h) < 1) {
+          g = { x: r.left, y: r.top, w: r.width, h: r.height };
+        }
+      }
+      fr.__seat = g;
+      if (fr.style.visibility !== 'visible') fr.style.visibility = 'visible';
+      var tr = 'translate(' + g.x.toFixed(2) + 'px,' + g.y.toFixed(2) + 'px)';
+      if (fr.style.transform !== tr) fr.style.transform = tr;
+      var w = g.w.toFixed(1) + 'px', h = g.h.toFixed(1) + 'px';
+      if (fr.style.width !== w) fr.style.width = w;
+      if (fr.style.height !== h) fr.style.height = h;
+      var ifr = fr.firstElementChild;
+      if (ifr && ifr.tagName === 'IFRAME') {
+        var s = g.w / SEAT_DESIGN[mode];
+        var iw = SEAT_DESIGN[mode] + 'px';
+        var ih = (g.h / s).toFixed(1) + 'px';
+        var itr = 'scale(' + s.toFixed(4) + ')';
+        if (ifr.style.width !== iw) ifr.style.width = iw;
+        if (ifr.style.height !== ih) ifr.style.height = ih;
+        if (ifr.style.transform !== itr) ifr.style.transform = itr;
+      }
+    }
   }
 
   // 三维轨道图标布局：深度→缩放/透明度/失焦/层级；几何与 canvas 轨道线一致

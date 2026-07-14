@@ -1,10 +1,10 @@
 import reflex as rx
 
 from viewkit.events import VideoLocator
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
-class HeroLayout(rx.ComponentState, NameMixin):
+class HeroLayout(rx.ComponentState, LayoutMixin):
     """沉浸式全屏视频布局。无控制条、autoplay、纯黑背景。"""
 
     videos: list[VideoLocator] = []

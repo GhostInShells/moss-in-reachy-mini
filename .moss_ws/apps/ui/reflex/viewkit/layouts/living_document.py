@@ -13,7 +13,7 @@
 import reflex as rx
 from PIL import Image
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 # ── 纸纹 script（注入 Canvas 做纸纤维噪点叠加）──
 _PAPER_GRAIN_SCRIPT = """
@@ -144,7 +144,7 @@ _LIVING_DOC_CSS = """
 """
 
 
-class LivingDocument(rx.ComponentState, NameMixin):
+class LivingDocument(rx.ComponentState, LayoutMixin):
     """活体手稿 — AI 的手写信。
 
     与凝聚场的暗空间相反：这是温暖的、人本的知识腹地。

@@ -23,9 +23,9 @@ viewkit/layouts/<name>/
 ```python
 # layouts/foo/layout.py
 import reflex as rx
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
-class FooLayout(rx.ComponentState, NameMixin):
+class FooLayout(rx.ComponentState, LayoutMixin):
     """开发者向一句话。模型向说明在 LAYOUT.md，不在这里。"""
 
     title: str = ""              # 每个带注解的字段自动获得一组命令
@@ -47,7 +47,7 @@ frontmatter 四字段 + markdown 正文：
 
 ```markdown
 ---
-name: foo            # = 目录名 = NameMixin 短名
+name: foo            # = 目录名 = LayoutMixin 短名
 class: FooLayout     # = 入口类名，归属互验用，不进模型上下文
 summary: 一行简述     # 进层级 0 常驻目录
 status: stable       # stable / experimental
@@ -90,9 +90,15 @@ status: stable       # stable / experimental
 
 JS/CSS 超过一屏就拆成真文件（`home/orb.js`、`home/home.css` 模式）：`Path(__file__).parent / "x.js"` 读入，编辑器高亮、diff 干净、免 Python 转义。home 拆分前 1483 行中资产占 920 行，是反面教材。
 
-## 联动钩子（可选协议）
+## 联动与周期钩子（LayoutMixin 协议）
 
-State 上定义 `_on_content_event(self, field: str, event) -> dict | None`，字段被命令更新后回调，返回 `{字段: 新值}` 会同步进 LayoutSnapshot（供 `context_messages` 给模型看的状态快照）。home 用它做「新内容到达自动抢焦点」。
+`LayoutMixin`（`viewkit/helpers/mixin.py`）是每个 layout 必须混入的公共契约，提供三个协议位：
+
+- **`name()`**：短名，子类必须实现；
+- **`apply_event(event)`**：通用事件 reducer，按字段注解把总线事件应用到 self。**需要跨字段联动的 layout 覆写它**——`super().apply_event(event)` 之后直接改 self 即可，无需申报改了哪些字段（快照由 moss_listener 事后全量投影 `refresh_from`，永不漂移）。home 用它做「新内容到达自动抢焦点 + 焦点悬空修复」（见 `home/layout.py` 的 `apply_event` / `_sync_focus`）；
+- **`on_poll()`**：周期钩子，layout_poller 定期调用，默认 no-op。用于事件流之外的时间驱动更新（home 的文件夹重扫 + diff）。
+
+两个钩子都在 `async with self` 内被调用，模型命令和页面用户交互走同一条事件总线、同一个入口——联动覆盖所有变更来源。
 
 ## 禁忌
 

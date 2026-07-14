@@ -10,7 +10,7 @@ from PIL import Image
 import reflex as rx
 
 from viewkit.events import VideoLocator
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 粒子场脚本（mirror 同款 IIFE）
@@ -152,7 +152,7 @@ LANE_H = 44
 LANES = 6
 
 
-class DanmakuLayout(rx.ComponentState, NameMixin):
+class DanmakuLayout(rx.ComponentState, LayoutMixin):
     """弹幕图文流布局。
 
     文字弹幕：Reflex rx.foreach 渲染 DOM 元素 → CSS @keyframes 漂移动画。

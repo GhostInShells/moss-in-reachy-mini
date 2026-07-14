@@ -5,6 +5,10 @@ layout.py(hook 推导)与 components.py(渲染)共用的公共底层,不 import 
 
 from pydantic import BaseModel, Field
 
+# web_urls 元素的拒嵌标记前缀:后置探测确认站点拒绝 iframe 内嵌后,
+# 原 URL 被值寻址替换为 "blocked://<url>";前端渲染拒嵌卡片,AI 经快照可见。
+WEB_BLOCKED_PREFIX = "blocked://"
+
 
 # ── Pane 定义 ──
 class PaneSpec(BaseModel):
@@ -37,21 +41,40 @@ class AuxItem(BaseModel):
     field: str  # 承载内容的 state 字段(关闭时定位用)
     label: str
     icon: str = "·"
+    url: str = ""  # web 实例:去掉拒嵌前缀后的真实 URL
+    blocked: bool = False  # web 实例:站点拒绝内嵌
 
 
+class WebSlot(BaseModel):
+    """常驻 web iframe 层的条目(推导,不存储),index 对齐 web_urls。
+
+    url 恒为去掉拒嵌前缀的真实 URL:ReplaceEvent 打 blocked:// 标记时
+    src 不变,iframe 不重载;拒嵌只影响座位侧渲染(卡片替代占位)。
+    """
+
+    index: int
+    url: str
+
+
+# 轨道分类:内环(0) = 流式内容,外环(1) = 窗口/工具
 DEFAULT_PANES = [
     PaneSpec(id="text", label="文本", kind="text"),
     PaneSpec(id="image", label="图片", kind="image"),
     PaneSpec(id="video", label="视频", kind="video"),
     PaneSpec(id="web", label="网页", kind="web", ring=1),
+    PaneSpec(id="folder", label="文件夹", kind="folder", ring=1),
+    PaneSpec(id="calendar", label="日历", kind="calendar", ring=1),
+    PaneSpec(id="timer", label="计时器", kind="timer", ring=1),
 ]
 
 # pane 类型 id → 承载内容实例的 list 字段;冒头/角标/辅点全部由这张表推导
+# (calendar/timer 无内容列表,不在此表:永不产生辅点,shrink 即收回轨道)
 PANE_CONTENT_FIELDS = {
     "text": "texts",
     "image": "images",
     "video": "videos",
     "web": "web_urls",
+    "folder": "folders",
 }
 CONTENT_FIELD_PANES = {v: k for k, v in PANE_CONTENT_FIELDS.items()}
 
@@ -78,10 +101,26 @@ GLYPH_WEB = (
     '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/>'
     '<path d="M12 3c2.5 2.6 3.9 5.7 3.9 9s-1.4 6.4-3.9 9c-2.5-2.6-3.9-5.7-3.9-9S9.5 5.6 12 3z"/></svg>'
 )
-GLYPH_SHRINK = (
+GLYPH_FOLDER = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
     ' stroke-linecap="round" stroke-linejoin="round">'
-    '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>'
+    '<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.4H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>'
+)
+GLYPH_FILE = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M7 2.5h6.5L19 8v11.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2z"/>'
+    '<path d="M13.5 2.5V8H19"/></svg>'
+)
+GLYPH_CALENDAR = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>'
+)
+GLYPH_TIMER = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 10v3.5l2.6 2.6M9.5 2.5h5"/></svg>'
 )
 GLYPH_EXPAND = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'

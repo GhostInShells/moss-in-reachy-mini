@@ -14,7 +14,7 @@ from PIL import Image
 
 import reflex as rx
 from viewkit.events import VideoLocator
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 from viewkit.components.peach_assets import (
     DEFAULT_MOOD,
     MOOD,
@@ -54,7 +54,7 @@ def _safe_mood(mood: rx.Var) -> rx.Var:
     return result
 
 
-class PeachBlossomState(rx.ComponentState, NameMixin):
+class PeachBlossomState(rx.ComponentState, LayoutMixin):
     """桃花源记 — 五层连续动画舞台。13 字段全自动生成命令。"""
 
     # 氛围

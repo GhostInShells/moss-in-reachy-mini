@@ -2,7 +2,7 @@ import reflex as rx
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
 class StatusBar(BaseModel):
@@ -85,7 +85,7 @@ def _channel_card(card: ChannelCard) -> rx.Component:
     )
 
 
-class StageLayout(rx.ComponentState, NameMixin):
+class StageLayout(rx.ComponentState, LayoutMixin):
     """Ghost 的舞台 —— 意识状态、流式意识流、视觉素材、Channel 能力清单。"""
 
     status_bars: list[StatusBar] = []

@@ -23,7 +23,7 @@ from PIL import Image
 
 import reflex as rx
 from viewkit.events import VideoLocator
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Style definitions
@@ -382,7 +382,7 @@ def _safe_style(style: rx.Var) -> rx.Var:
 # Layout State
 # ═══════════════════════════════════════════════════════════════════════════════
 
-class PoetryGridState(rx.ComponentState, NameMixin):
+class PoetryGridState(rx.ComponentState, LayoutMixin):
     """诗文四宫格（2×2）卡片布局 — 章节开场→逐句填卡→转场。
 
     分三阶段：

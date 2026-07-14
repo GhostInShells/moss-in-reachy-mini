@@ -1,10 +1,10 @@
 import reflex as rx
 from PIL import Image
 
-from viewkit.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import LayoutMixin
 
 
-class CourseLayout(rx.ComponentState, NameMixin):
+class CourseLayout(rx.ComponentState, LayoutMixin):
     """课程演示布局：左图右文，全屏适配演示场景。
     """
 
