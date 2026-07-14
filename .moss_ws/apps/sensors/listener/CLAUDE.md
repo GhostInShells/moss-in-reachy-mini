@@ -68,7 +68,12 @@ scenarios, `test_channel` is not enough — read `moss howtos read app-dev/test-
 ## This app: multi-backend ASR
 
 Consumes `sensors/audio_capture` PCM, emits `SpeechTopic` + `AudioSignal`
-(SPEECH_STARTED / SPEECH_FINAL) into mindflow. The ASR backend is chosen at
+(SPEECH_STARTED / SPEECH_FINAL) into mindflow. 合并版 (5→3): 一个进程内按
+`LISTENER_ROLES`(默认 `"primary,ambient"`) 跑双识别 pipeline —— primary 消费
+`audio/pcm/primary`(私有麦, 全反馈+压制发起), ambient 消费 `audio/pcm/ambient`
+(Reachy 板载, 只感知)。ECAPA 声纹模型全进程共享一份(embed 加锁串行, 省 ~235MB),
+每 role 各自一个 SpeakerIdentityService(匿名聚类仍按通道独立)。单 role 调试设
+`LISTENER_ROLES=primary`; 空串=传统单实例(无 role 后缀)。The ASR backend is chosen at
 startup by `LISTENER_ASR_BACKEND`:
 
 - `volcengine` (default) — cloud streaming ASR (`VolcengineASR`). Server-side
