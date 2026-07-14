@@ -7,13 +7,10 @@ description: identity 模块：把"认识一个人"抽象成识别（recognition
 milestone: null
 priority: P1
 status: in-progress
-status_note: 'Phase1+2+3 已交付。pin 池重构+声纹接大脑已提交(04cc75d);console/identity 运行时录入+名册面板
-  GUI 已提交(b5f977d);console 迭代:视觉在场名册+陌生人计数、字幕 UI、退出跟随修复(未提交);
-  录入期间 HoldNucleus 占住 attention 挡 ASR + listener 3s stale(未提交);
-  视频面板弃 iframe 改 MJPEG img 直连 + 氛围模糊双层虚化蒙版(未提交)。剩:listener 端
-  person: 真机验证、认知纠错。'
+status_note: 'Phase3 真机验证后半段完成(2026-07-08)：nan_b323 录入→listener person: 归属(score 0.659)→pin→大脑，整机全链路通。发现认知层缝隙：pin
+  送达但 ghost 不采信声纹身份，需 persona/语义接入。剩：pin 语义接入、认知纠错、ECAPA warmup、三人声纹补录'
 title: Unified Identity
-updated: '2026-07-01'
+updated: '2026-07-08'
 ---
 
 # Unified Identity
@@ -518,9 +515,32 @@ console 录入时朗读提示句会被 listener ASR 当成用户指令,ghost 跟
 - **代价**:两条 MJPEG 连接 + 两路解码(调试面板可忽略);底层重度模糊,两路轻微不同步看不出。跨域 `<img>`
   显示不需 CORS,已带 `referrerpolicy="no-referrer"`。真机刷新看效果,用户已确认「非常好」。
 
+### 声纹整机验收通过 + 发现认知层缝隙（2026-07-08）
+
+**Phase 3 真机验证后半段完成**（funasr 后端 + home mode 整机）：
+
+- 新录入 `nan_b323`（离线脚本 `enroll_voice`，6 段，`HF_ENDPOINT=hf-mirror.com` 解决 ECAPA 模型
+  国内下载卡死）；listener 实跑 `attribute()` 出 `person:nan_b323` + 名字（score 0.659 达阈值）。
+- **机制链全通**：声纹归属 → `<speech name="nan">` → 垫话前 `<identity:pin name="nan"/>` 执行 →
+  认知注入。每句 utterance 都稳定送达。
+
+**但暴露认知层缝隙（机制 ✅ / 认知 ✗）**：`name` 从第一句起就在大脑上下文里，ghost 却连续三轮
+当作不知道（"你是第一次和我说话吧？"/"名字和声音特征还没对上"），直到用户连续提示"我录了声纹、
+存在本地"才开口叫名字——且中间**没有任何本地查询**，是提示后才采信了一直就在上下文里的信息。
+根因：大脑的自我模型里没有"`<speech name>` / pin 来自声纹识别，是可信的说话人身份"这个概念，
+宁可不采信。修法预计很轻：persona/MODE 或 IdentityChannel 说明里讲清语义。
+
+**两个顺手修点（listener 侧）**：
+
+- ECAPA 启动无 warmup：重启后首 1-2 句推理超 `_SPEAKER_ATTRIBUTION_TIMEOUT`（500ms）归属失败，
+  应照 filler 的 Qwen `_warmup` 加启动预热。
+- uv extras 跷跷板：`uv run --extra X` 会剪掉其他 extra 的包，torch 被剪后 listener ECAPA
+  **静默降级** NullEmbeddingBackend（`id=unknown`，无报错）——当天早前整机测试就这样被掩盖过。
+
 ### 未完成（后续）
 
 - Phase 2：认知**纠错**（编辑/覆盖正文，现仅追加）、「记住他」意图识别（轻量）、后台多帧增强 enroll。
-- Phase 3：声纹 `person:` **真机验证的后半段**——离线写盘半边已在盘验证（王世奇 7 wav→192 维 embedding）;
-  剩 **listener 实跑确认吐出 `person:`**（开 listener 让王世奇说话，确认 match 达阈值、`attribute()` 出
-  `person:王世奇_482e` + 名字）。目前只王世奇有声纹，验证限他;另两人待补录。跨进程实时绑定明确不做。
+- **pin/`<speech name>` 语义接入大脑世界观**（2026-07-08 验收发现，见上节）——让 ghost 采信声纹
+  身份而非当作来路不明的标注。
+- listener ECAPA 启动 warmup；uv extras 依赖治理（torch 静默丢失）。
+- 王世奇/孙承昱/李滨声纹补录（当前声纹已验证者：王世奇离线半边、nan 全链路）。跨进程实时绑定明确不做。

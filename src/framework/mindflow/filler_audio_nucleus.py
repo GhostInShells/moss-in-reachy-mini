@@ -13,12 +13,17 @@ from ghoshell_moss.core.blueprint.mindflow import (
     Nucleus,
     NucleusMeta,
     Priority,
+    Signal,
     SignalMeta,
 )
 from ghoshell_moss.core.mindflow.audio_nucleus import AudioNucleus
 from ghoshell_moss.core.mindflow.audio_signal import AudioSignal
 
 __all__ = ["FillerAudioNucleus", "FillerAudioNucleusMeta", "DEFAULT_FILLERS"]
+
+# T2 双通道: ambient = 开放麦(Reachy 板载), 只感知永不响应。
+# listener 把通道标签放 Signal.metadata["channel"] 顶层(契约①)。
+_AMBIENT_CHANNEL = "ambient"
 
 
 # Filler 候选 — 纯口头禅/语气词,内容中性、可被大模型续接而不矛盾。
@@ -44,6 +49,10 @@ _QWEN_TIMEOUT = float(os.environ.get("FILLER_QWEN_TIMEOUT", "0.6"))
 _QWEN_KEEP_ALIVE = os.environ.get("FILLER_QWEN_KEEP_ALIVE", "30m")
 # 设为 0 关闭 Qwen,纯走随机模板(便于 A/B 或离线)。
 _QWEN_ENABLED = os.environ.get("FILLER_QWEN", "1").strip().lower() not in ("0", "false", "no")
+
+# buffer 容量:T2 双通道下 ambient FINAL 带分钟级 stale 常驻 buffer 等待合并,
+# 原默认 5 会被观众闲聊挤掉 primary 的 pending 信号,故调大并留 env 可调。
+_BUFFER_SIZE = int(os.environ.get("AUDIO_NUCLEUS_BUFFER_SIZE", "16"))
 
 
 # Filler 分类桶:小模型只输出一个 CODE,我们查表取该桶的预制垫话 + 表情。
@@ -172,6 +181,12 @@ class FillerAudioNucleus(AudioNucleus):
         self._qwen_keep_alive = qwen_keep_alive
         # 已为哪个 impulse.id 排过 filler 任务,避免 beat loop 重复调度。
         self._filler_scheduled_id: Optional[str] = None
+        # T2-4: ambient 信号的独立缓冲。不进 self._signals —— 主 buffer 会被
+        # pop_impulse 整体清空,而 ghost 常在 primary SPEECH_STARTED(incomplete)
+        # 时就 pop,若 ambient 混在主 buffer 里会被连带清掉,等 SPEECH_FINAL 重建
+        # impulse 时观众内容已丢失(实测 2026-07-13:问"旁边有人说什么"答"没听到
+        # 其他")。side-buffer 只在一条 **complete** impulse 被 pop 后才清。
+        self._ambient_signals: List[Signal] = []
 
     async def __aenter__(self):
         await super().__aenter__()
@@ -189,6 +204,58 @@ class FillerAudioNucleus(AudioNucleus):
         except Exception as e:
             self._logger.warning("Filler Qwen warmup failed (将回退模板): %s", e)
 
+    # -- T2 双通道分流:ambient 只感知、永不触发 ---------------------------------
+
+    @staticmethod
+    def _signal_channel(signal: Signal) -> str:
+        return (signal.metadata or {}).get("channel", "")
+
+    async def _process_signal(self, signal: Signal) -> None:
+        """ambient 通道信号分流(T2-4)。
+
+        - ambient SPEECH_STARTED(incomplete)→ 整个丢弃:不入 buffer、不抢注意力、
+          不派 interrupt。开放麦的"有人开口"不构成打断理由。
+        - ambient SPEECH_FINAL → 只入 ambient side-buffer(不进主 buffer:绕过
+          AudioNucleus 的 incomplete 清洗,也不被 incomplete pop 连带清空),
+          且不走通知步骤 —— 派发权只属于 primary,ambient 内容随下一个 primary
+          impulse 合并进脑。
+        - primary / 无标签 → 原有 AudioNucleus 行为不变。
+        """
+        if self._signal_channel(signal) != _AMBIENT_CHANNEL:
+            await super()._process_signal(signal)
+            return
+        if not signal.complete:
+            return
+        async with self._lock:
+            self._ambient_signals = [s for s in self._ambient_signals if not s.is_stale()]
+            if signal.is_stale():
+                return
+            self._ambient_signals.append(signal)
+            if len(self._ambient_signals) > self._buffer_size:
+                self._ambient_signals.pop(0)
+            # 重建 cache 但绝不通知:主 buffer 里有 pending 的 primary 时,
+            # 让它的 impulse 立即带上新 ambient 内容;没有 primary 时
+            # _rebuild_impulse 返回 None,peek 也拉不到观众话。
+            self._impulse_cache = self._rebuild_impulse()
+            self._logger.debug(
+                "Ambient FINAL buffered (%d ambient pending, no dispatch)",
+                len(self._ambient_signals),
+            )
+
+    def pop_impulse(self, impulse: Impulse) -> None:
+        """complete impulse 被消费时才连带清 ambient side-buffer。
+
+        incomplete pop(ghost 在 SPEECH_STARTED 就抢注意力)只清主 buffer,
+        ambient 内容留到 SPEECH_FINAL 重建的 complete impulse 里送达。
+        """
+        if impulse is not None and impulse.complete and self.is_running():
+            self._event_loop.create_task(self._atomic_clear_ambient())
+        super().pop_impulse(impulse)
+
+    async def _atomic_clear_ambient(self) -> None:
+        async with self._lock:
+            self._ambient_signals.clear()
+
     # -- 两段式打断:incomplete 也带 interrupt ----------------------------------
 
     def _rebuild_impulse(self) -> Optional[Impulse]:
@@ -198,8 +265,28 @@ class FillerAudioNucleus(AudioNucleus):
         # 关键:只动 interrupt,不碰 thinking_effort —— incomplete 保持正常思考力,
         # 这样 SPEECH_FINAL 的 complete impulse 被同 id 吸收后能正常回话。
         impulse = super()._rebuild_impulse()
-        if impulse is not None and not impulse.complete:
+        if impulse is None:
+            # 主 buffer 无 primary 信号 → 无 impulse。ambient 内容留在
+            # side-buffer(长 stale),等下一个 primary 到来时合并。notify、
+            # peek(rank 循环直接拉 cache)、心跳 beat 三个出口都经这里,
+            # 观众话永远不会独自进入仲裁。
+            return None
+        if not impulse.complete:
             impulse.interrupt = True
+
+        # T2-4 合并:把 ambient side-buffer 的消息按时间序织进 impulse。
+        # 语义核心(id/description/hint/触发者)仍由 primary 决定 ——
+        # super() 只从主 buffer 构建,这里只补 messages。
+        self._ambient_signals = [s for s in self._ambient_signals if not s.is_stale()]
+        if self._ambient_signals:
+            merged = sorted(
+                [s for s in self._signals if not s.is_stale()] + self._ambient_signals,
+                key=lambda s: s.created_at.timestamp(),
+            )
+            msgs = []
+            for s in merged:
+                msgs.extend(s.messages)
+            impulse.messages = msgs
         return impulse
 
     # -- 派发拦截:complete impulse 走锁外异步 filler ----------------------------
@@ -369,7 +456,7 @@ class FillerAudioNucleusMeta(NucleusMeta):
             target_signal="audio",
             default_prompt="User spoke via voice input. Process the speech.",
             suppress_seconds=0.5,
-            buffer_size=5,
+            buffer_size=_BUFFER_SIZE,
             min_priority=Priority.WARNING,
             pulse_beat_interval=3.0,
             logger=container.force_fetch(LoggerItf),

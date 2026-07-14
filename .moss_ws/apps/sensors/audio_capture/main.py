@@ -12,13 +12,32 @@ from dotenv import load_dotenv
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
-from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
+
+from framework.audio import RoleAudioTransport
 
 load_dotenv()
 
 # 默认麦克风设备名(子串匹配,大小写不敏感)。Reachy Mini 的 USB 声卡。
 # 用 REACHY_AUDIO_DEVICE 覆盖。
 _DEFAULT_CAPTURE_DEVICE = "reachy mini audio"
+
+
+class _RolePrefixLogger(logging.LoggerAdapter):
+    def process(self, msg, kwargs):
+        return f"[{self.extra['role']}] {msg}", kwargs
+
+
+def _role_env(name: str, role: str) -> str:
+    """role 后缀 env 覆盖全局: REACHY_AUDIO_DEVICE_PRIMARY > REACHY_AUDIO_DEVICE。
+
+    T2 双通道两个实例各接不同物理源(primary=Mic Air 本地, ambient=Reachy 板载),
+    设备/回退策略必须按 role 区分,全局值只作缺省。
+    """
+    if role:
+        v = os.environ.get(f"{name}_{role.upper()}")
+        if v is not None:
+            return v
+    return os.environ.get(name, "")
 
 
 class _DeviceSelectingCaptureSource(MiniAudioCaptureSource):
@@ -31,8 +50,12 @@ class _DeviceSelectingCaptureSource(MiniAudioCaptureSource):
     显式 device_id + 格式打开,顺带避免 USB 麦克风冷启动吐静音。
     """
 
+    def __init__(self, *, transport, config, device_pattern: str = ""):
+        super().__init__(transport=transport, config=config)
+        self._device_pattern = (device_pattern or _DEFAULT_CAPTURE_DEVICE).strip().lower()
+
     def _find_device(self):
-        pattern = os.environ.get("REACHY_AUDIO_DEVICE", _DEFAULT_CAPTURE_DEVICE).strip().lower()
+        pattern = self._device_pattern
         if not pattern:
             return None
         try:
@@ -54,11 +77,18 @@ async def main(matrix: Matrix) -> None:
     logger = matrix.logger or logging.getLogger("moss.audio_capture")
     logger.info("Audio capture app starting")
 
-    transport = MatrixAudioTransport(matrix=matrix)
+    # T2 双通道: primary/ambient 各起一个实例, PCM 流与采集锁按 role 后缀隔离。
+    # 空 role = 传统单实例 (audio/pcm)。listener 侧 LISTENER_ROLE 必须一致。
+    role = os.environ.get("AUDIO_CAPTURE_ROLE", "").strip().lower()
+    transport = RoleAudioTransport(matrix=matrix, role=role)
+    if role:
+        logger.info("Audio capture role=%s (stream audio/pcm/%s)", role, role)
+        # 四路进程共享 moss.log, 不带 role 前缀无法归属日志行
+        logger = _RolePrefixLogger(logger, {"role": role})
     config = AudioCaptureConfig()
 
     # -- select capture source --------------------------------------------------
-    capture = await _create_capture_source(matrix, transport, config, logger)
+    capture = await _create_capture_source(matrix, transport, config, logger, role)
 
     await capture.start()
     logger.info("Audio capture app started (device: %s)", capture.device_explain())
@@ -78,18 +108,24 @@ async def main(matrix: Matrix) -> None:
 
 async def _create_capture_source(
     matrix: Matrix,
-    transport: "MatrixAudioTransport",
+    transport: "RoleAudioTransport",
     config: AudioCaptureConfig,
     logger: logging.Logger,
+    role: str = "",
 ):
-    """Try Reachy Mini WebRTC first; fall back to miniaudio (local mic)."""
+    """Try Reachy Mini WebRTC first; fall back to miniaudio (local mic).
+
+    T2 双通道下按 role 选物理源: primary=私有麦(本地 miniaudio, 强制 local),
+    ambient=Reachy 板载麦(WebRTC)。env 用 role 后缀覆盖全局值。
+    """
 
     # Allow explicit override via env var (for Lite/USB users).
-    force_local = os.environ.get("REACHY_AUDIO_FORCE_LOCAL", "").strip().lower() in ("1", "true", "yes")
+    force_local = _role_env("REACHY_AUDIO_FORCE_LOCAL", role).strip().lower() in ("1", "true", "yes")
+    device_pattern = _role_env("REACHY_AUDIO_DEVICE", role)
 
     if force_local:
-        logger.info("Audio capture: REACHY_AUDIO_FORCE_LOCAL set → using miniaudio (local mic)")
-        return _DeviceSelectingCaptureSource(transport=transport, config=config)
+        logger.info("Audio capture: force local → using miniaudio (role=%s, device=%r)", role or "-", device_pattern)
+        return _DeviceSelectingCaptureSource(transport=transport, config=config, device_pattern=device_pattern)
 
     try:
         from reachy_mini import ReachyMini
@@ -130,7 +166,7 @@ async def _create_capture_source(
     except Exception as e:
         logger.warning("Audio capture: WiFi robot probe failed (%s) → miniaudio fallback", e)
 
-    return _DeviceSelectingCaptureSource(transport=transport, config=config)
+    return _DeviceSelectingCaptureSource(transport=transport, config=config, device_pattern=device_pattern)
 
 
 if __name__ == "__main__":

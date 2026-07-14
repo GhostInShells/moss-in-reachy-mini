@@ -1,9 +1,12 @@
+import threading
 import time
 
 import numpy as np
 from ghoshell_moss.contracts import LoggerItf
 from ghoshell_moss.contracts.speech import AudioFormat
 from ghoshell_moss.core.speech.base_player import BaseAudioStreamPlayer
+from ghoshell_moss.host.speech.capture.audio_transport import AudioTransport
+from ghoshell_moss.topics.audio import AudioRuntimeTopic
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.mixer import AudioMixer
@@ -17,6 +20,7 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
         *,
         logger: LoggerItf | None = None,
         safety_delay: float = 0.5,
+        transport: AudioTransport | None = None,
     ):
         self.mini = mini
         self.mixer = mixer
@@ -26,6 +30,52 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
             logger=logger,
             safety_delay=safety_delay,
         )
+        # 机器人在场时 TTS 走本 player(robot 喇叭),wheel 里只有 Mac 本地
+        # MiniAudioStreamPlayer 会发布 speaker AudioRuntimeTopic —— 不对齐的话
+        # listener 的 TTS gate 全盲,私有麦会把机器人自己的话转写成用户发言
+        # (实测 2026-07-13 自听回环,每句 STARTED 打断上一轮回答)。
+        if transport is not None:
+            self._wire_speaker_topic(transport)
+
+    def _wire_speaker_topic(self, transport: AudioTransport) -> None:
+        """播放状态变化时发布 AudioRuntimeTopic(device_name="speaker")。
+
+        running=False 走 debounce:on_play_done 在 _audio_queue 每次排空时
+        都触发,但 mixer/喇叭缓冲还在响,不消抖 gate 看不到稳定的 True。
+        """
+        _state = {"was_playing": False, "done_timer": None}
+
+        def _publish_done() -> None:
+            if _state["was_playing"]:
+                _state["was_playing"] = False
+                transport.pub_topic(AudioRuntimeTopic(
+                    running=False,
+                    device_name="speaker",
+                    device_explain="Reachy Mini TTS speech output",
+                ))
+
+        def on_play(_data: np.ndarray) -> None:
+            if _state["done_timer"] is not None:
+                _state["done_timer"].cancel()
+                _state["done_timer"] = None
+            if not _state["was_playing"]:
+                _state["was_playing"] = True
+                transport.pub_topic(AudioRuntimeTopic(
+                    running=True,
+                    device_name="speaker",
+                    device_explain="Reachy Mini TTS speech output",
+                ))
+
+        def on_play_done() -> None:
+            if _state["done_timer"] is not None:
+                _state["done_timer"].cancel()
+            delay = self._time_to_wait() + 0.1
+            _state["done_timer"] = threading.Timer(delay, _publish_done)
+            _state["done_timer"].daemon = True
+            _state["done_timer"].start()
+
+        self.on_play(on_play)
+        self.on_play_done(on_play_done)
 
     def add(
         self,
@@ -85,6 +135,8 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
 
 from ghoshell_container import IoCContainer, Provider
 from ghoshell_moss.contracts.speech import StreamAudioPlayer
+from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 
 
 class ReachyMiniStreamPlayerProvider(Provider[StreamAudioPlayer]):
@@ -96,4 +148,6 @@ class ReachyMiniStreamPlayerProvider(Provider[StreamAudioPlayer]):
         logger = con.force_fetch(LoggerItf)
         mini = con.force_fetch(ReachyMini)
         mixer = con.force_fetch(AudioMixer)
-        return ReachyMiniStreamPlayer(mini, mixer, logger=logger)
+        matrix = con.force_fetch(Matrix)
+        transport = MatrixAudioTransport(matrix=matrix)
+        return ReachyMiniStreamPlayer(mini, mixer, logger=logger, transport=transport)
