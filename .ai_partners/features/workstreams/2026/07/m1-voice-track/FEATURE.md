@@ -305,10 +305,11 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
      │ [翻页笔双键 HID ─► 契约②]        硬件 AEC 消自声）
      ▼                                       ▼
  audio_capture（设备A）              audio_capture（设备B）
- （REACHY_AUDIO_DEVICE 双实例显式指定，禁 default 捡到 Mac 内置麦）
+ （一进程双 role AUDIO_CAPTURE_ROLES/LISTENER_ROLES=primary,ambient，07-14
+  薄壳合并；REACHY_AUDIO_DEVICE 双实例显式指定，禁 default 捡到 Mac 内置麦）
      │                                       │
      ▼                                       ▼
- listener[LISTENER_ROLE=primary]     listener[ROLE=ambient]
+ listener·role=primary                listener·role=ambient
  · TTS gate OFF → 播放期保持监听      · TTS gate 目标 OFF（AEC 实测
  · 逻辑静音闸门（mic_muted 丢 PCM；     门控，不过则退回 ON）
    mic_mute 时 flush 在途句）         · 结果只发感知级 signal
@@ -366,7 +367,8 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
    的 `_DeviceSelectingCaptureSource` 按 `REACHY_AUDIO_DEVICE` 环境变量
    选设备（main.py:24-45）。剩余未知只有"双实例是否撞同一 topic/设备锁"：
    两套 audio_capture+listener 以不同 env 拉起（或建薄壳第二 app 如
-   `sensors/listener_ambient`，复用同一 main），实测定形态。
+   `sensors/listener_ambient`，复用同一 main），实测定形态。（落地初为薄壳、
+   2026-07-14 收敛为一进程双 role，见 T2 落地记录 1）
 2. **listener 加 `LISTENER_ROLE=primary|ambient`**：main.py 读 env；
    role 写进 SpeechTopic（现有 `role` 字段或新 metadata）与 AudioSignal
    metadata——**不动 ghoshell_moss 核心**，信号语义靠 metadata 传递。
@@ -433,10 +435,15 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
 
 设计留给开工的待定项定案与实测效果：
 
-1. **双实例形态 = 薄壳 app**（步骤 1 实测定）：`sensors/audio_capture_ambient`
-   / `sensors/listener_ambient` 壳内强制 role env 后 runpy 执行原 main——
-   一份代码两实例，无 topic/设备锁冲突。env 落点 `.moss_ws/.env`
-   （primary role + Mic Air 设备名 + funasr 后端）。
+1. **双实例形态**（步骤 1 实测定）：初版 = 薄壳 app（`sensors/audio_capture_ambient`
+   / `sensors/listener_ambient` 壳内强制 role env 后 runpy 执行原 main），
+   一份代码两实例绕开 Matrix per-app-dir 进程锁。**2026-07-14 收敛为一进程双
+   role（commit 3a882e4）**：一个 app 目录 = 一进程 = 一 cell，锁问题消失，
+   薄壳删除，改为主 app 内按 `AUDIO_CAPTURE_ROLES` / `LISTENER_ROLES`（默认
+   `primary,ambient`）跑双 role pipeline；listener 双 role 共享一份 ECAPA
+   （省 ~235MB，embed 加 threading.Lock 串行），匿名聚类仍按通道独立。env
+   落点 `.moss_ws/.env`（Mic Air 设备名 + funasr 后端；role 变量已删，由默认
+   值起双 role，单 role 调试设 `LISTENER_ROLES=primary`）。
 2. **role 载体**（步骤 2）：SpeechTopic 借 `meta.creator="listener/<role>"`
    （pydantic extra=ignore 加不了新字段），Signal 用 metadata 顶层
    `channel` 键；nucleus 按 channel 分流。
