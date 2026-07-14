@@ -13,7 +13,7 @@
 import reflex as rx
 from PIL import Image
 
-from framework.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import NameMixin
 
 # ── 纸纹 script（注入 Canvas 做纸纤维噪点叠加）──
 _PAPER_GRAIN_SCRIPT = """

@@ -20,9 +20,10 @@ from ghoshell_moss.core import ChannelCtx, PyCommand
 from ghoshell_moss.core.concepts.channel import ChannelRuntime
 from pydantic import Field
 
-from framework.events import EventModel, LayoutEvent, StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent
-from framework.helpers.layout_snapshot import LayoutSnapshot
-from framework.runtime.event_generator import build
+from viewkit.events import EventModel, LayoutEvent, StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent, RemoveEvent
+from viewkit.helpers.layout_snapshot import LayoutSnapshot
+from viewkit.runtime.bus import QUEUE
+from viewkit.runtime.event_generator import build
 from ghoshell_moss.core.concepts.topic import TopicModel
 
 
@@ -83,8 +84,8 @@ def load_layouts() -> list:
         logger.info(f"Loaded layout: {module_path}")
     return layouts
 
-# 外部系统和Reflex系统通信媒介
-QUEUE: asyncio.Queue[EventModel] = asyncio.Queue()
+# 外部系统和Reflex系统通信媒介 —— 定义在 viewkit.runtime.bus，
+# layout 内的用户交互 handler 与 channel 命令共用同一条队列。
 
 # 注册可用的LAYOUT（从 layouts.toml 动态加载）
 LAYOUTS = load_layouts()
@@ -206,6 +207,13 @@ def _apply_event_to_state(substate, event: EventModel, state_class: type[rx.Stat
                 lst.pop()
             return list(lst)
 
+    elif isinstance(event, RemoveEvent):
+        if origin is list:
+            lst = getattr(substate, field)
+            if 0 <= event.index < len(lst):
+                del lst[event.index]
+            return list(lst)
+
     return None
 
 
@@ -252,13 +260,19 @@ class State(rx.State):
                         fut.set_exception(RuntimeError("no active layout"))
                     continue
 
-                if isinstance(event, (StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent)):
+                if isinstance(event, (StreamEvent, SetEvent, AppendEvent, UpdateEvent, PopEvent, ClearEvent, RemoveEvent)):
                     if hasattr(current.State, event.field):
                         async with self:
                             substate = await self.get_state(current.State)
                             new_val = _apply_event_to_state(substate, event, current.State)
                             if new_val is not None:
                                 _SNAPSHOTS[_LAYOUT.name].update_field(event.field, new_val)
+                                # Layout 协议 hook：字段更新后允许 layout 做自己的联动
+                                # （如 home 的「内容冒头」），返回 {字段: 新值} 用于快照同步。
+                                hook = getattr(substate, "_on_content_event", None)
+                                if hook is not None:
+                                    for f, v in (hook(event.field) or {}).items():
+                                        _SNAPSHOTS[_LAYOUT.name].update_field(f, v)
                     else:
                         logger.warning("Layout %r has no field %r", _LAYOUT.name, event.field)
                         if fut and not fut.done():
@@ -300,9 +314,9 @@ async def context_messages():
             module = inspect.getmodule(l)
             source_code = inspect.getsource(module)
             messages.append(
-                Message.new(tag="layout-source-code").with_content(
-                    Text(text=f"当前layout为name: {l.name()}，reflex源代码如下\n"),
-                    Text(text=source_code),
+                Message.new(tag="current-layout").with_content(
+                    Text(text=f"当前layout为name: {l.name()}"),
+                    # Text(text=f"reflex源代码如下\n {source_code}"),
                 )
             )
 
@@ -317,7 +331,10 @@ async def context_messages():
                 )
             )
 
-    registry = ChannelCtx.container().force_fetch(ResourceRegistry)
+    registry = ChannelCtx.container().fetch(ResourceRegistry)
+    if registry is None:
+        logger.warning("ResourceRegistry 未绑定 — 资源列表跳过")
+        return messages
     resource_msg = Message.new(tag="resources")
 
     image_infos = await registry.list_infos(scheme="pil-image")
@@ -451,6 +468,14 @@ async def moss():
 @asynccontextmanager
 async def lifespan():
     task = asyncio.create_task(moss())
+
+    # moss() 挂掉时立刻在日志喊出来——否则异常挂在 task 上直到 shutdown 才浮现，
+    # 表现为 UI 正常但 channel 无声消失，极难排查。
+    def _moss_died(t: asyncio.Task):
+        if not t.cancelled() and t.exception() is not None:
+            logger.error("moss channel task DIED — channel 未 provide", exc_info=t.exception())
+
+    task.add_done_callback(_moss_died)
     yield  # ← 在 yield 之前是 startup，之后是 shutdown
     task.cancel()
     try:

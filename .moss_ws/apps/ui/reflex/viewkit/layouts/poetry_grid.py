@@ -22,8 +22,8 @@ set_transition "next"                 # 飞出+黑幕
 from PIL import Image
 
 import reflex as rx
-from framework.events import VideoLocator
-from framework.helpers.mixin import NameMixin
+from viewkit.events import VideoLocator
+from viewkit.helpers.mixin import NameMixin
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Style definitions

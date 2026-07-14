@@ -1,7 +1,7 @@
 import reflex as rx
 from PIL import Image
 
-from framework.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import NameMixin
 
 
 class CourseLayout(rx.ComponentState, NameMixin):

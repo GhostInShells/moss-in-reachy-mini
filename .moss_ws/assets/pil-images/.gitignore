@@ -1,0 +1,3 @@
+# pil-image 资源注册表运行时产物，只保留目录本身
+*
+!.gitignore

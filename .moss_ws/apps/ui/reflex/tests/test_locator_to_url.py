@@ -1,6 +1,6 @@
 import pytest
 from ghoshell_moss import CommandError
-from framework.runtime.event_generator import _locator_to_url
+from viewkit.runtime.event_generator import _locator_to_url
 
 
 def test_locator_to_url_basic():

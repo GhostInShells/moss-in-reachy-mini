@@ -15,14 +15,17 @@
 """
 
 import asyncio
+import logging
 import sys
 
 import qasync
 from PySide6.QtWidgets import QApplication
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
+from ghoshell_moss.core.blueprint.mindflow import Priority
 from ghoshell_moss.core.concepts.command import Observe
 from ghoshell_moss.message import Message
+from ghoshell_moss.topics.audio import SpeechTopic
 
 from course import Course, CourseMeta, load_course as _load_course
 from src.course_storage import CourseResourceStorage
@@ -49,8 +52,7 @@ async def _get_course_storage(matrix: Matrix) -> CourseResourceStorage:
 
 
 async def _stream_logos(matrix: Matrix, window: MoshiWindow) -> None:
-    """后台消费 Ghost logos 流，喂入字幕条。"""
-    import logging
+    """后台消费 Ghost logos 流，喂入字幕条与 logos 席位。"""
     _log = logging.getLogger("moshi.logos")
     try:
         session = matrix.session
@@ -59,12 +61,36 @@ async def _stream_logos(matrix: Matrix, window: MoshiWindow) -> None:
         window.subtitle.set_status(f"session: {sid[:12]}... | key: ...{key[-40:]}")
         async for delta in session.get_logos():
             window.subtitle.append_text(delta)
+            window.feed_slot("logos", delta)
             window.subtitle.set_status("")  # 收到数据后清掉状态
     except asyncio.CancelledError:
         pass
     except Exception:
         _log.exception("logos stream error")
         window.subtitle.set_status("logos stream error")
+
+
+async def _stream_speech(matrix: Matrix, window: MoshiWindow) -> None:
+    """后台订阅 SpeechTopic，把人声转写喂入 voice 席位。
+
+    ghost role 忽略——Ghost 输出已由 logos 流承载，避免双显。
+    """
+    _log = logging.getLogger("moshi.speech")
+    try:
+        subscriber = matrix.session.topics.subscribe_model(SpeechTopic)
+        async with subscriber:
+            while True:
+                topic = await subscriber.poll_model()
+                if topic is None or not topic.text:
+                    continue
+                if topic.role and topic.role != "human":
+                    continue
+                prefix = f"{topic.speaker_name}: " if topic.speaker_name else ""
+                window.feed_slot("voice", f"{prefix}{topic.text} ")
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        _log.exception("speech topic stream error")
 
 
 async def _scan_from_storage(storage: CourseResourceStorage) -> dict[str, CourseMeta]:
@@ -253,11 +279,23 @@ async def _run():
 
     matrix = Matrix.discover()
     app.aboutToQuit.connect(matrix.close)
+    window.stage.toolbox.set_assets_root(matrix.workspace.assets().abspath())
+
+    def _on_text_input(text: str) -> None:
+        matrix.session.add_input_signal(
+            text,
+            description="moshi:text_input",
+            priority=Priority.WARNING,
+        )
+        window.feed_slot("voice", f"你(输入): {text} ")
+
+    window.input_bar.submitted.connect(_on_text_input)
 
     async def _combined(m: Matrix) -> None:
         await asyncio.gather(
             main(m),
             _stream_logos(m, window),
+            _stream_speech(m, window),
         )
 
     await matrix.arun(_combined)

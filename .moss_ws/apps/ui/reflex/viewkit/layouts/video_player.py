@@ -7,8 +7,8 @@ video_player 从纯视频播放升级为媒体+文本展示布局。
 import reflex as rx
 from PIL import Image
 
-from framework.events import VideoLocator
-from framework.helpers.mixin import NameMixin
+from viewkit.events import VideoLocator
+from viewkit.helpers.mixin import NameMixin
 
 _VIDEO_PLAYER_CSS = """
 @keyframes vp-text-coalesce {

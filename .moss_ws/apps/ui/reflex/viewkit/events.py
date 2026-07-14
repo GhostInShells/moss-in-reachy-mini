@@ -60,6 +60,14 @@ class UpdateEvent(EventModel):
 
 
 @dataclass(kw_only=True)
+class RemoveEvent(EventModel):
+    event_type: ClassVar[str] = "remove"
+
+    field: str = ""
+    index: int = 0
+
+
+@dataclass(kw_only=True)
 class PopEvent(EventModel):
     event_type: ClassVar[str] = "pop"
 

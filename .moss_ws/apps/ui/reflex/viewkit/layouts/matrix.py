@@ -1,7 +1,7 @@
 import reflex as rx
 from pydantic import BaseModel, Field
 
-from framework.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import NameMixin
 
 
 class CellBar(BaseModel):

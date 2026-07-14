@@ -1,137 +1,236 @@
-"""MoshiWindow — 可拓展的原生桌面壳窗口。
+"""MoshiWindow — Apple 式极简壳窗口。
 
-QMainWindow 骨架 + QWebEngineView 主区域，带启动加载态：
-Reflex 等本地服务启动慢于窗口，启动期间展示 loading 画面，
-后台轮询检测目标 URL 可用后自动切到页面。
+构型（macOS 隐喻）：
 
-底部字幕条流式渲染 Ghost 输出（matrix.session.get_logos()），可关闭。
+    ┌──────────────────────────────────────────────┐
+    │ MOSHI  ● Mind Flow …   ● Hearing    apps  ⋯  │ ← StatusBar 38px
+    ├──────────────────────────────────────────────┤
+    │                                       ┌────┐ │
+    │                                       │PiP │ │ ← 视觉流悬浮小窗
+    │              Stage（边到边）            └────┘ │
+    │                                              │
+    │            ╌╌ 字幕（tvOS 风）╌╌               │
+    └──────────────────────────────────────────────┘
+
+保留原有能力：Reflex 健康检查轮询、load_url / eval_js / subtitle API
+（与 main.py 完全兼容）。
+
+独立预览：`uv run python -m src.window`；
+离屏截图：`QT_QPA_PLATFORM=offscreen uv run python -m src.window --grab out.png`。
 """
 
+import sys
+
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QLabel, QProgressBar, QStackedWidget,
-    QTextEdit, QPushButton, QHBoxLayout,
+    QApplication, QGraphicsOpacityEffect, QLabel, QMainWindow,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtCore import QUrl, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QTextCursor
-from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
+from PySide6.QtCore import (
+    QEasingCurve, QPropertyAnimation, QTimer, Qt, QUrl, Signal,
+)
+from PySide6.QtGui import QColor, QKeySequence, QPainterPath, QRegion, QShortcut
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+
+from . import theme
+from .cards import PiPCard
+from .input_bar import InputBar
+from .panel_spec import DEFAULT_SLOTS, SlotKind, StreamSlot, slots_of
+from .regions import FlowTimeline, MiniDock, StatusBar, SubtitleOverlay
+from .toolbox import ToolboxDrawer
 
 
 class _LoadingOverlay(QWidget):
-    """深色加载画面：居中文字 + 不确定进度条。"""
+    """启动画面：纯底色 + 一词三义轮播字标 + 呼吸副标（无进度条）。
+
+    对称构型：每帧都是「字标 + 下方一行呼吸副标」。帧 1（MOSHI）副标为
+    状态文案"正在启动"，帧 2/3 副标换成该帧含义注释（魔师——会魔法的老师 /
+    もしもし——moshi moshi · 喂，听得见吗？），同一位置、同样呼吸闪烁。
+    节拍谐波对齐：换帧由副标呼吸动画的循环计数驱动（每 _BREATHS_PER_PHASE
+    次呼吸换一帧），字标淡出/淡入各占半个呼吸——字标最暗点与副标呼吸
+    最暗点重合，两条动画永远同拍。
+    每完整轮播一轮发射 round_completed——壳窗口以此做切换节拍：
+    Reflex 就绪也要等当前一轮播完才切入舞台。
+    """
+
+    round_completed = Signal()
+
+    _BREATH_MS = 1500
+    _BREATHS_PER_PHASE = 1
+
+    # (字标, 副标——空串则显示状态文案, 字距px)
+    _PHASES = (
+        ("MOSHI", "", 14),
+        ("魔师", "会魔法的老师", 12),
+        ("もしもし", "moshi moshi · 喂，听得见吗？", 6),
+    )
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAutoFillBackground(True)
         p = self.palette()
-        p.setColor(self.backgroundRole(), QColor("#0f0f1a"))
+        p.setColor(self.backgroundRole(), QColor(theme.BG))
         self.setPalette(p)
 
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setSpacing(14)
+        layout.addStretch(3)
 
-        layout.addStretch()
+        self._word = QLabel()
+        self._word.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self._word)
+        layout.addSpacing(18)
 
-        self._label = QLabel("MOSHI 正在启动...")
-        self._label.setStyleSheet(
-            "color: #a0a0c0; font-size: 18px; font-family: sans-serif;"
+        self._status = "正在启动"
+        self._sub = QLabel(self._status)
+        self._sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._sub.setStyleSheet(theme.body_qss(size=12, color=theme.TEXT_LO))
+        layout.addWidget(self._sub)
+
+        layout.addStretch(4)
+
+        # 副标呼吸动画（同时是全页的节拍器）
+        effect = QGraphicsOpacityEffect(self._sub)
+        self._sub.setGraphicsEffect(effect)
+        self._breath = QPropertyAnimation(effect, b"opacity", self)
+        self._breath.setDuration(self._BREATH_MS)
+        self._breath.setStartValue(1.0)
+        self._breath.setKeyValueAt(0.5, 0.25)
+        self._breath.setEndValue(1.0)
+        self._breath.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._breath.setLoopCount(-1)
+        self._breath.currentLoopChanged.connect(self._on_breath_loop)
+        self._breath.start()
+
+        # 三义轮播：渐隐 → 换词 → 渐显（字标层），各占半个呼吸
+        self._phase = 0
+        self._apply_phase(0)
+        self._brand_fx = QGraphicsOpacityEffect(self._word)
+        self._word.setGraphicsEffect(self._brand_fx)
+
+        half_breath = self._BREATH_MS // 2
+        self._fade_out = QPropertyAnimation(self._brand_fx, b"opacity", self)
+        self._fade_out.setDuration(half_breath)
+        self._fade_out.setStartValue(1.0)
+        self._fade_out.setEndValue(0.0)
+        self._fade_out.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._fade_out.finished.connect(self._swap_phase)
+
+        self._fade_in = QPropertyAnimation(self._brand_fx, b"opacity", self)
+        self._fade_in.setDuration(half_breath)
+        self._fade_in.setStartValue(0.0)
+        self._fade_in.setEndValue(1.0)
+        self._fade_in.setEasingCurve(QEasingCurve.Type.InOutSine)
+
+    def _on_breath_loop(self, loop: int) -> None:
+        if loop and loop % self._BREATHS_PER_PHASE == 0:
+            self._fade_out.start()
+
+    def _apply_phase(self, index: int) -> None:
+        word, caption, spacing = self._PHASES[index]
+        self._word.setText(word)
+        self._word.setStyleSheet(
+            f"color: {theme.TEXT_HI}; font-size: 26px; font-weight: 300;"
+            f"letter-spacing: {spacing}px; background: transparent; border: none;"
+            f"padding-left: {spacing}px;"  # 补偿末字符字距，保持视觉居中
         )
-        layout.addWidget(self._label, alignment=Qt.AlignmentFlag.AlignCenter)
+        self._sub.setText(caption or self._status)
 
-        self._bar = QProgressBar()
-        self._bar.setRange(0, 0)
-        self._bar.setFixedWidth(300)
-        self._bar.setFixedHeight(4)
-        self._bar.setTextVisible(False)
-        self._bar.setStyleSheet(
-            "QProgressBar { background: #1a1a2e; border: none; border-radius: 2px; }"
-            "QProgressBar::chunk { background: #6c6cff; border-radius: 2px; }"
-        )
-        layout.addWidget(self._bar, alignment=Qt.AlignmentFlag.AlignCenter)
-
-        layout.addStretch()
+    def _swap_phase(self) -> None:
+        self._phase = (self._phase + 1) % len(self._PHASES)
+        if self._phase == 0:
+            self.round_completed.emit()
+        self._apply_phase(self._phase)
+        self._fade_in.start()
 
     def set_message(self, text: str) -> None:
-        self._label.setText(text)
+        self._status = text
+        if not self._PHASES[self._phase][1]:
+            self._sub.setText(text)
 
 
-class _SubtitleBar(QWidget):
-    """底部字幕条：流式渲染 Ghost 输出，可关闭。"""
+class StageContainer(QWidget):
+    """中央舞台：loading/webview 栈 + PiP 视觉小窗 + 字幕的定位宿主。"""
 
-    closed = Signal()
-
-    def __init__(self, parent=None):
+    def __init__(self, slots: tuple[StreamSlot, ...], parent: QWidget | None = None):
         super().__init__(parent)
-        self.setFixedHeight(160)
-        self.setAutoFillBackground(True)
-        p = self.palette()
-        p.setColor(self.backgroundRole(), QColor("#0c0c1a"))
-        self.setPalette(p)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 10, 12, 10)
-        layout.setSpacing(10)
+        self.loading = _LoadingOverlay()
+        self.webview = QWebEngineView()
+        self.webview.page().setBackgroundColor(QColor(theme.BG))
 
-        self._text = QTextEdit()
-        self._text.setReadOnly(True)
-        self._text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._text.setStyleSheet(
-            "QTextEdit {"
-            "  background: transparent;"
-            "  border: none;"
-            "  color: #c8c8e0;"
-            "  font-size: 15px;"
-            "  font-family: 'PingFang SC', 'Noto Sans SC', sans-serif;"
-            "}"
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.loading)
+        self.stack.addWidget(self.webview)
+        layout.addWidget(self.stack)
+
+        self.pips: dict[str, PiPCard] = {}
+        for slot in slots_of(slots, SlotKind.VISION):
+            self.pips[slot.id] = PiPCard(slot, self)
+
+        self.dock = MiniDock(self)
+        self.timeline = FlowTimeline(slots, self)
+        self.subtitle = SubtitleOverlay(self)
+        self.toolbox = ToolboxDrawer(self)
+        self.input_bar = InputBar(self)
+        self.dock.toolbox_requested.connect(self.toolbox.toggle)
+        self.dock.input_requested.connect(self.input_bar.toggle)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        # PiP 右上角竖排
+        x = self.width() - theme.PIP_WIDTH - theme.PIP_INSET
+        y = theme.PIP_INSET
+        for pip in self.pips.values():
+            pip.move(x, y)
+            pip.raise_()
+            y += pip.height() + 10
+        # 时间线浮层：左下角、贴底向上生长，底缘让开输入条/字幕纵区
+        tl_width = min(int(self.width() * 0.5), 560)
+        tl_height = min(int(self.height() * 0.45), 380)
+        tl_bottom = (
+            self.height() - self.subtitle.height() - 20
+            - self.input_bar.height() - 8 - 12
         )
-        self._text.setFont(QFont("PingFang SC", 15))
-        self._text.setPlaceholderText("等待 Ghost 输出...")
-        layout.addWidget(self._text, stretch=1)
-
-        close_btn = QPushButton("✕")
-        close_btn.setFixedSize(24, 24)
-        close_btn.setStyleSheet(
-            "QPushButton {"
-            "  background: transparent;"
-            "  border: none;"
-            "  color: #555570;"
-            "  font-size: 14px;"
-            "}"
-            "QPushButton:hover {"
-            "  color: #ff5c5c;"
-            "}"
+        self.timeline.setGeometry(
+            theme.PIP_INSET, tl_bottom - tl_height, tl_width, tl_height,
         )
-        close_btn.clicked.connect(self.hide)
-        close_btn.clicked.connect(self.closed.emit)
-        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignTop)
-
-    def append_text(self, delta: str) -> None:
-        """追加流式文本，自动滚底。"""
-        cursor = self._text.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.insertText(delta)
-        scrollbar = self._text.verticalScrollBar()
-        if scrollbar:
-            scrollbar.setValue(scrollbar.maximum())
-
-    def clear_text(self) -> None:
-        self._text.clear()
-
-    def set_status(self, text: str) -> None:
-        """设置状态文本（替换 placeholder，用于诊断信息）。"""
-        if text:
-            self._text.setPlaceholderText(text)
-        else:
-            self._text.setPlaceholderText("")
+        self.timeline.raise_()
+        # 迷你 Dock 右下角（与 PiP 同一右侧功能纵轴）
+        self.dock.move(
+            self.width() - self.dock.width() - theme.PIP_INSET,
+            self.height() - self.dock.height() - theme.PIP_INSET,
+        )
+        self.dock.raise_()
+        # 工具箱抽屉：贴右缘（收起时停在右缘外）
+        self.toolbox.update_geometry(self.width(), self.height())
+        if self.toolbox.is_open:
+            self.toolbox.raise_()
+        # 字幕居中贴底
+        width = min(int(self.width() * 0.62), 760)
+        self.subtitle.setGeometry(
+            (self.width() - width) // 2,
+            self.height() - self.subtitle.height() - 20,
+            width,
+            self.subtitle.height(),
+        )
+        self.subtitle.raise_()
+        # 输入条：字幕条上方 8px，同宽居中
+        self.input_bar.setGeometry(
+            (self.width() - width) // 2,
+            self.height() - self.subtitle.height() - 20
+            - self.input_bar.height() - 8,
+            width,
+            self.input_bar.height(),
+        )
+        self.input_bar.raise_()
 
 
 class MoshiWindow(QMainWindow):
-    """可拓展的桌面壳窗口，内嵌 Chromium webview，带启动加载检测。
-
-    底部字幕条流式渲染 Ghost 输出，默认隐藏，可通过 toggle 或
-    直接调用 show_subtitle() 显示。
-    """
+    """状态栏 + 全屏舞台的壳窗口，内嵌 Chromium webview，带启动加载检测。"""
 
     def __init__(
         self,
@@ -140,36 +239,36 @@ class MoshiWindow(QMainWindow):
         width: int = 1280,
         height: int = 800,
         check_interval_ms: int = 1000,
+        slots: tuple[StreamSlot, ...] = DEFAULT_SLOTS,
+        fullscreen: bool = True,
     ):
         super().__init__()
         self.setWindowTitle(title)
-        self.resize(width, height)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.resize(width, height)  # 退出全屏后的恢复尺寸
+        if fullscreen:
+            self.setWindowState(Qt.WindowState.WindowFullScreen)
+        self.slots = slots
 
         central = QWidget()
-        central.setAutoFillBackground(True)
-        p_central = central.palette()
-        p_central.setColor(central.backgroundRole(), QColor("#060610"))
-        central.setPalette(p_central)
+        central.setObjectName("moshiRoot")
+        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        central.setStyleSheet(f"QWidget#moshiRoot {{ background: {theme.BG}; }}")
         self.setCentralWidget(central)
+
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self._loading = _LoadingOverlay()
-        self.webview = QWebEngineView()
-        self.webview.page().setBackgroundColor(QColor("#0f0f1a"))
+        self.bar = StatusBar()
+        self.stage = StageContainer(slots)
+        layout.addWidget(self.bar)
+        layout.addWidget(self.stage, stretch=1)
 
-        self._stack = QStackedWidget()
-        self._stack.addWidget(self._loading)
-        self._stack.addWidget(self.webview)
-        layout.addWidget(self._stack)
-
-        # 底部字幕条
-        self.subtitle = _SubtitleBar()
-        layout.addWidget(self.subtitle)
-
+        # ---- Reflex 健康检查（就绪后仍等 loading 轮播完当前一轮再切入） ----
         self._target_url = url
         self._checking = False
+        self._server_ready = False
         self._network = QNetworkAccessManager()
         self._network.finished.connect(self._on_check_response)
 
@@ -177,8 +276,34 @@ class MoshiWindow(QMainWindow):
         self._check_timer.setInterval(check_interval_ms)
         self._check_timer.timeout.connect(self._check_server)
 
-        self._stack.setCurrentIndex(0)
+        self.stage.stack.setCurrentIndex(0)
+        self.stage.loading.round_completed.connect(self._maybe_enter_stage)
         self._check_timer.start()
+
+        # 全局快捷键唤出文本输入条（macOS 上 Ctrl 即 Cmd）
+        shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
+        shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        shortcut.activated.connect(self.stage.input_bar.toggle)
+
+    # ---- 兼容属性 ----
+
+    @property
+    def webview(self) -> QWebEngineView:
+        return self.stage.webview
+
+    @property
+    def subtitle(self) -> SubtitleOverlay:
+        return self.stage.subtitle
+
+    @property
+    def input_bar(self) -> InputBar:
+        return self.stage.input_bar
+
+    # ---- 席位喂入 ----
+
+    def feed_slot(self, slot_id: str, text: str) -> None:
+        """喂入时间线对应席位。"""
+        self.stage.timeline.append_text(slot_id, text)
 
     # ---- 健康检查 ----
 
@@ -193,17 +318,28 @@ class MoshiWindow(QMainWindow):
         self._checking = False
         if reply.error() == QNetworkReply.NetworkError.NoError:
             self._check_timer.stop()
+            self._server_ready = True
+            # 后台预热 webview；切换交给 round_completed 节拍
             self.webview.setUrl(QUrl(self._target_url))
-            self._stack.setCurrentIndex(1)
         reply.deleteLater()
+
+    def _maybe_enter_stage(self) -> None:
+        if self._server_ready and self.stage.stack.currentIndex() == 0:
+            self.stage.stack.setCurrentIndex(1)
+            # 后台预热期间页面 document.hidden=true，QtWebEngine 会挂起 rAF 且
+            # 切前台后可能不补发排队的回调——显式踢一脚动画循环兜底。
+            kick = "window.__mossHomeOrbKick && window.__mossHomeOrbKick()"
+            self.eval_js(kick)
+            QTimer.singleShot(600, lambda: self.eval_js(kick))
 
     # ---- public ----
 
     def load_url(self, url: str) -> None:
         self._target_url = url
         self._checking = False
-        self._stack.setCurrentIndex(0)
-        self._loading.set_message(f"正在连接 {url}...")
+        self._server_ready = False
+        self.stage.stack.setCurrentIndex(0)
+        self.stage.loading.set_message(f"正在连接 {url}")
         self._check_timer.start()
 
     def eval_js(self, code: str) -> None:
@@ -220,3 +356,71 @@ class MoshiWindow(QMainWindow):
             self.subtitle.hide()
         else:
             self.subtitle.show()
+
+    # ---- 无边框窗口的圆角遮罩 ----
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        if self.isFullScreen():
+            self.clearMask()
+            return
+        path = QPainterPath()
+        path.addRoundedRect(0, 0, self.width(), self.height(), theme.RADIUS, theme.RADIUS)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+
+_DEMO_FEED = (
+    ("logos", "正在解析当前章节剧本… "),
+    ("logos", "观众落座，灯光就绪。"),
+    ("voice", "你好，你是谁？"),
+    ("logos", "选定布局 circle，"),
+    ("logos", "调用视频素材 peach_blossom/presto，"),
+    ("voice", "给我讲个故事吧。"),
+    ("logos", "推进到第 2 幕。情绪基调：昂扬。"),
+)
+
+
+def _run_demo() -> None:
+    """独立预览：mock 数据喂时间线/指示器/字幕，展示活跃态 vs 待接入态。"""
+    app = QApplication(sys.argv)
+    window = MoshiWindow()
+    window.show()
+
+    vision = window.stage.pips.get("vision")
+    step = 0
+
+    def feed() -> None:
+        nonlocal step
+        slot_id, delta = _DEMO_FEED[step % len(_DEMO_FEED)]
+        window.feed_slot(slot_id, delta)
+        if vision:
+            vision.set_frame(None)
+        window.subtitle.append_text(delta)
+        step += 1
+
+    feeder = QTimer()
+    feeder.setInterval(400)
+    feeder.timeout.connect(feed)
+    feeder.start()
+    window.bar.set_session("demo-0000")
+    window.input_bar.submitted.connect(
+        lambda text: window.feed_slot("voice", f"你(输入): {text} ")
+    )
+
+    if "--toolbox" in sys.argv:
+        QTimer.singleShot(800, window.stage.toolbox.open_drawer)
+
+    if "--grab" in sys.argv:
+        out = sys.argv[sys.argv.index("--grab") + 1]
+
+        def grab() -> None:
+            window.grab().save(out)
+            app.quit()
+
+        QTimer.singleShot(2500, grab)
+
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    _run_demo()

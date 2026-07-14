@@ -13,7 +13,7 @@ Ghost 无论对着哪个 layout 写的脚本，命令都能照常工作。
 import reflex as rx
 from PIL import Image
 
-from framework.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import NameMixin
 
 # ── Canvas 粒子场 JS ──
 _PARTICLE_SCRIPT = """

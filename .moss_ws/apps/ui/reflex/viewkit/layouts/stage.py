@@ -2,7 +2,7 @@ import reflex as rx
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from framework.helpers.mixin import NameMixin
+from viewkit.helpers.mixin import NameMixin
 
 
 class StatusBar(BaseModel):
