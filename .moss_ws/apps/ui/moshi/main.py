@@ -28,7 +28,9 @@ from ghoshell_moss.message import Message
 from ghoshell_moss.topics.audio import SpeechTopic
 
 from course import Course, CourseMeta, load_course as _load_course
+from src.browse_channel import build_browse_channel
 from src.course_storage import CourseResourceStorage
+from src.dock_model import derive_dock_items
 from src.window import MoshiWindow
 
 
@@ -93,6 +95,33 @@ async def _stream_speech(matrix: Matrix, window: MoshiWindow) -> None:
         _log.exception("speech topic stream error")
 
 
+async def _poll_apps(matrix: Matrix, window: MoshiWindow) -> None:
+    """周期推导 app 状态铭文:静态名册 × Zenoh 在线集 × mode 白名单。
+
+    只喂运行中的 app —— 铭文呈现「活着的器官」,启停即现隐(2026-07-14 拍板)。
+    """
+    _log = logging.getLogger("moshi.dock")
+    self_name = matrix.this.name
+    while True:
+        try:
+            cells = matrix.list_cells()
+            # get_alive_cells 才是真在线集(Zenoh queryable 实际应答者);
+            # alist_cells 只触发查询、返回的仍是静态名册,拿它判存活恒为真。
+            live = await matrix.get_alive_cells()
+            items = derive_dock_items(
+                cells.values(),
+                live.keys(),
+                matrix.mode.apps,
+                exclude=(self_name,),
+            )
+            window.stage.rail.set_items([it for it in items if it.running])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.exception("dock poll error")
+        await asyncio.sleep(4)
+
+
 async def _scan_from_storage(storage: CourseResourceStorage) -> dict[str, CourseMeta]:
     """从 CourseResourceStorage 扫描课程列表，返回 {name: CourseMeta}。"""
     infos = await storage.list_infos()
@@ -108,7 +137,7 @@ async def _scan_from_storage(storage: CourseResourceStorage) -> dict[str, Course
     return result
 
 
-async def main(matrix: Matrix):
+async def main(matrix: Matrix, window: MoshiWindow):
     storage = await _get_course_storage(matrix)
     available = await _scan_from_storage(storage)
 
@@ -257,6 +286,9 @@ async def main(matrix: Matrix):
             f"本章需要布局:{chap.suggested_layout} | 时长：{chap.duration}"
         )
 
+    # browse 子 channel：网页窗遥控器（frame 树的根在 window 手里）
+    channel.import_channels(build_browse_channel(window))
+
     await matrix.provide_channel(channel)
 
     # 保持 channel 存活，直到 Matrix 关闭
@@ -293,9 +325,10 @@ async def _run():
 
     async def _combined(m: Matrix) -> None:
         await asyncio.gather(
-            main(m),
+            main(m, window),
             _stream_logos(m, window),
             _stream_speech(m, window),
+            _poll_apps(m, window),
         )
 
     await matrix.arun(_combined)

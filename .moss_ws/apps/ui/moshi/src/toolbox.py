@@ -1,7 +1,7 @@
 """工具箱抽屉 — tools/*_importer 三件套的原生集成。
 
-右侧滑出的材质面板（Apple sheet 隐喻），默认收起，由 MiniDock 的
-工具箱按钮唤出。三个导入工具共用一个 ImporterPane 表单：
+右侧滑出的材质面板（Apple sheet 隐喻），默认收起，由 ShellButtons 的
++ 钮唤出。三个导入工具共用一个 ImporterPane 表单：
 目录 / host / 进度 / 状态。
 
 导入逻辑与 tools/audio_importer、image_importer、video_importer 的

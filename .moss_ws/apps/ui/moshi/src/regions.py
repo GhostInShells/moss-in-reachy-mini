@@ -3,12 +3,13 @@
 StatusBar：38px 顶栏，窗控点 / 字标 / session 诊断。
 FlowTimeline：TEXT 流正文的半透明合并时间线，浮在舞台内容上层，
 无背景框、老行渐隐——文字本身就是界面。
-SubtitleOverlay：tvOS 风字幕。MiniDock：右下角 app 启动器。
+SubtitleOverlay：tvOS 风字幕。AppRail：右缘 app 状态铭文。
+ShellButtons：右下角壳层功能钮。
 """
 
 import html
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QTextCursor
 from PySide6.QtWidgets import (
     QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
@@ -260,91 +261,107 @@ class SubtitleOverlay(QFrame):
         self._text.setPlaceholderText(text or "")
 
 
-class MiniDock(QFrame):
-    """右下角迷你 Dock：竖排图标胶囊（Mac Dock 隐喻）。
+class AppRail(QWidget):
+    """右缘 app 状态铭文：状态点 + 小号 mono 短名，无框无盒（去框化拍板）。
 
-    顶部工具箱按钮唤出 ToolboxDrawer；下方为 app 启动器项
-    （44×44 图标钮 + 运行状态点，占位期点击无动作，状态点暴露于
-    self.dots 供后续接 Matrix appstore start/stop）。
-    定位由 StageContainer.resizeEvent 完成。
+    只呈现「活着的器官」——main.py 轮询过滤后只喂运行中的 app，
+    新条目渐现。纯展示不可点：最终形态无键鼠，信息直接可见不靠 tooltip。
+    定位由 StageContainer 完成，条目增减后经 items_changed 触发重定位。
+    """
+
+    items_changed = Signal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(7)
+        self._items: list = []
+
+    def set_items(self, items: list) -> None:
+        """全量重建（条目少、变化不频繁）。items: list[DockItem]。"""
+        if items == self._items:
+            return
+        known = {it.fullname for it in self._items}
+        self._items = list(items)
+
+        layout = self.layout()
+        while (child := layout.takeAt(0)) is not None:
+            if (w := child.widget()) is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+        for it in items:
+            row = self._row(it)
+            layout.addWidget(row, alignment=Qt.AlignmentFlag.AlignRight)
+            # show 默认走延迟事件,layout 在子件可见前按空尺寸计算,
+            # 下面的 adjustSize 会拿到不含新条目的旧高度 —— 显式立即显示
+            row.show()
+            if it.fullname not in known:
+                self._fade_in(row)
+
+        layout.activate()
+        self.adjustSize()
+        self.items_changed.emit()
+
+    @staticmethod
+    def _row(item) -> QLabel:
+        dot = theme.GOOD if item.running else theme.IDLE_DOT
+        text = theme.TEXT_MID if item.running else theme.TEXT_LO
+        row = QLabel(
+            f'{html.escape(item.label)}&nbsp;&nbsp;<span style="color: {dot};">●</span>'
+        )
+        row.setTextFormat(Qt.TextFormat.RichText)
+        row.setStyleSheet(theme.mono_qss(size=11, color=text))
+        return row
+
+    @staticmethod
+    def _fade_in(row: QWidget) -> None:
+        effect = QGraphicsOpacityEffect(row)
+        row.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", row)
+        anim.setDuration(600)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
+
+
+class ShellButtons(QWidget):
+    """右下角壳层功能钮：素材导入 / 文本输入。
+
+    调试期鼠标交互，与纯展示的 AppRail 气质不同，独立贴角落。
+    去框化：文字字形（+ / ⌘K），默认暗色，hover 才亮。
     """
 
     toolbox_requested = Signal()
     input_requested = Signal()
 
-    ENTRIES = (
-        ("⚫", "五子棋", "games/gomoku"),
-        ("👁", "ai-eyes", "perception/ai_eyes"),
-    )
-
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setObjectName("miniDock")
-        self.setStyleSheet(
-            "QFrame#miniDock {"
-            f"  background: {theme.MATERIAL};"
-            f"  border: 1px solid {theme.HAIRLINE};"
-            f"  border-radius: {theme.RADIUS}px;"
-            "}"
-        )
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 10, 8, 10)
-        layout.setSpacing(10)
-
-        toolbox_btn = self._icon_button("🧰", "工具箱（素材导入）")
-        toolbox_btn.clicked.connect(self.toolbox_requested.emit)
-        layout.addWidget(toolbox_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-        input_btn = self._icon_button("⌨", "文本输入（Cmd+K）")
-        input_btn.clicked.connect(self.input_requested.emit)
-        layout.addWidget(input_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-        divider = QFrame()
-        divider.setFixedHeight(1)
-        divider.setStyleSheet(f"background: {theme.HAIRLINE}; border: none;")
-        layout.addWidget(divider)
-
-        self.dots: dict[str, QLabel] = {}
-        for icon, name, fullname in self.ENTRIES:
-            layout.addLayout(self._dock_item(icon, name, fullname))
-
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        for glyph, tooltip, signal in (
+            ("+", "素材导入", self.toolbox_requested),
+            ("⌘K", "文本输入", self.input_requested),
+        ):
+            btn = QPushButton(glyph)
+            btn.setFixedHeight(26)
+            btn.setMinimumWidth(26)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(tooltip)
+            btn.setStyleSheet(
+                "QPushButton {"
+                f"  color: {theme.TEXT_LO}; background: transparent; border: none;"
+                f"  border-radius: 13px; font-family: {theme.FONT_MONO};"
+                "  font-size: 12px; padding: 0 6px;"
+                "}"
+                "QPushButton:hover {"
+                f"  color: {theme.TEXT_HI};"
+                "  background: rgba(255, 255, 255, 0.08);"
+                "}"
+            )
+            btn.clicked.connect(signal.emit)
+            layout.addWidget(btn)
         self.adjustSize()
-
-    @staticmethod
-    def _icon_button(icon: str, tooltip: str) -> QPushButton:
-        btn = QPushButton(icon)
-        btn.setFixedSize(44, 44)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setToolTip(tooltip)
-        btn.setStyleSheet(
-            "QPushButton {"
-            "  background: rgba(255, 255, 255, 0.06); border: none;"
-            "  border-radius: 10px; font-size: 20px;"
-            "}"
-            "QPushButton:hover { background: rgba(255, 255, 255, 0.12); }"
-        )
-        return btn
-
-    def _dock_item(self, icon: str, name: str, fullname: str) -> QVBoxLayout:
-        item = QVBoxLayout()
-        item.setSpacing(4)
-
-        btn = self._icon_button(icon, f"{name}（{fullname}）")
-        item.addWidget(btn, alignment=Qt.AlignmentFlag.AlignHCenter)
-
-        dot = QLabel()
-        dot.setFixedSize(4, 4)
-        dot.setStyleSheet(
-            f"background: {theme.IDLE_DOT}; border-radius: 2px; border: none;"
-        )
-        self.dots[fullname] = dot
-        item.addWidget(dot, alignment=Qt.AlignmentFlag.AlignHCenter)
-        return item
-
-    def set_running(self, fullname: str, running: bool) -> None:
-        dot = self.dots.get(fullname)
-        if dot is None:
-            return
-        color = theme.GOOD if running else theme.IDLE_DOT
-        dot.setStyleSheet(f"background: {color}; border-radius: 2px; border: none;")

@@ -36,7 +36,7 @@ from . import theme
 from .cards import PiPCard
 from .input_bar import InputBar
 from .panel_spec import DEFAULT_SLOTS, SlotKind, StreamSlot, slots_of
-from .regions import FlowTimeline, MiniDock, StatusBar, SubtitleOverlay
+from .regions import AppRail, FlowTimeline, ShellButtons, StatusBar, SubtitleOverlay
 from .toolbox import ToolboxDrawer
 
 
@@ -171,13 +171,28 @@ class StageContainer(QWidget):
         for slot in slots_of(slots, SlotKind.VISION):
             self.pips[slot.id] = PiPCard(slot, self)
 
-        self.dock = MiniDock(self)
+        self.rail = AppRail(self)
+        self.shell_buttons = ShellButtons(self)
         self.timeline = FlowTimeline(slots, self)
         self.subtitle = SubtitleOverlay(self)
         self.toolbox = ToolboxDrawer(self)
         self.input_bar = InputBar(self)
-        self.dock.toolbox_requested.connect(self.toolbox.toggle)
-        self.dock.input_requested.connect(self.input_bar.toggle)
+        self.shell_buttons.toolbox_requested.connect(self.toolbox.toggle)
+        self.shell_buttons.input_requested.connect(self.input_bar.toggle)
+        self.rail.items_changed.connect(self._position_rail)
+
+    def _position_rail(self) -> None:
+        # 功能钮贴右下角落；状态铭文在其上方右对齐
+        self.shell_buttons.move(
+            self.width() - self.shell_buttons.width() - theme.PIP_INSET,
+            self.height() - self.shell_buttons.height() - theme.PIP_INSET,
+        )
+        self.shell_buttons.raise_()
+        self.rail.move(
+            self.width() - self.rail.width() - theme.PIP_INSET,
+            self.shell_buttons.y() - 14 - self.rail.height(),
+        )
+        self.rail.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(event)
@@ -199,12 +214,7 @@ class StageContainer(QWidget):
             theme.PIP_INSET, tl_bottom - tl_height, tl_width, tl_height,
         )
         self.timeline.raise_()
-        # 迷你 Dock 右下角（与 PiP 同一右侧功能纵轴）
-        self.dock.move(
-            self.width() - self.dock.width() - theme.PIP_INSET,
-            self.height() - self.dock.height() - theme.PIP_INSET,
-        )
-        self.dock.raise_()
+        self._position_rail()
         # 工具箱抽屉：贴右缘（收起时停在右缘外）
         self.toolbox.update_geometry(self.width(), self.height())
         if self.toolbox.is_open:

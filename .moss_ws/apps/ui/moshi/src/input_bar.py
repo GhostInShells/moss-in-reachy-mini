@@ -1,6 +1,6 @@
 """文本输入条 — 底部悬浮胶囊（Spotlight 隐喻）。
 
-默认隐藏，Cmd+K / MiniDock ⌨ 唤出；回车发射 submitted 并清空（保持
+默认隐藏，Cmd+K / ShellButtons ⌘K 唤出；回车发射 submitted 并清空（保持
 打开连续输入），Esc 收起。定位由 StageContainer.resizeEvent 完成。
 """
 
