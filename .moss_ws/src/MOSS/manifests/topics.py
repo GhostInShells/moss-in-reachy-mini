@@ -18,3 +18,15 @@ from framework.audio.mic_key import MicKeyTopic  # noqa: F401
 # T2-5(m1-voice-track): primary utterance 说话状态。发布者 primary listener;
 # 消费者 ambient listener(结果级压制: 与区间重叠的 ambient final 整句丢弃)。
 from framework.audio.speaking_state import SpeakingStateTopic  # noqa: F401
+
+# 契约③(m1-voice-track T3): 交互状态单一流。发布者 primary listener 状态机;
+# 消费者 GUI 聆听态、基5 日志、未来 F1 打断协调。
+from framework.audio.interaction_state import InteractionStateTopic  # noqa: F401
+
+# 契约①(m1-voice-track T3): 逐字稿上屏(partial 全量替换 + final)。
+# 发布者 primary listener; 消费者 GUI 字幕、基5 日志。感知链路仍走 SpeechTopic。
+from framework.audio.transcript import TranscriptTopic  # noqa: F401
+
+# 契约①(m1-voice-track T3): ~10Hz 麦克风能量电平。发布者 primary listener;
+# 消费者 GUI 聆听态微动效(随音量脉动)。
+from framework.audio.mic_level import MicLevelTopic  # noqa: F401

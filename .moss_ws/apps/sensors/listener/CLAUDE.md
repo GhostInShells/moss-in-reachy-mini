@@ -112,6 +112,27 @@ free.
   running, bystander speech outside the window enters perception immediately).
   `LISTENER_SUPPRESS_PRIMARY=0` disables (ambient side). Empty window = no
   suppression, so single-instance deployments are unaffected.
+- T3 聆听反馈 (m1-voice-track): primary publishes three presentation-layer
+  streams; the perception path (SpeechTopic/AudioSignal) is untouched.
+  - 契约③ `InteractionStateTopic` (`audio/interaction_state`): single state
+    stream idle/listening/thinking/speaking(/interrupted, F1 hook only) from
+    the pure state machine in `interaction_state.py`. mic/TTS edges detected
+    by a 100ms loop (`_interaction_state_loop`; TTS via `_speaker_running`,
+    deliberately NOT honoring `LISTENER_DISABLE_TTS_GATE`); `final` applied
+    inline after SPEECH_FINAL. Heartbeat re-publishes the current state with
+    the **same seq** every `INTERACTION_STATE_HEARTBEAT` (default 5s) —
+    consumers dedupe by seq. Primary role only.
+  - 契约① `TranscriptTopic` (`audio/transcript`): partial (full-replacement
+    text, seq increments per utterance) + final alongside SpeechTopic.
+    Primary/single-instance; `LISTENER_PUBLISH_PARTIALS=0` disables.
+  - 契约① `MicLevelTopic` (`audio/mic_level`): `meta.rms_db` throttled to
+    ~10Hz via `_audio_generator`'s `on_chunk` — only flows while ASR is being
+    fed (open + unmuted). Primary/single-instance; `LISTENER_MIC_LEVEL=0`
+    disables.
+  - The listening *posture* lives on the reachy side (host cell): channel.py
+    subscribes MicKeyTopic → `Head.notify_mic_key` → IdleMode.listening
+    (ListeningMove). State machine unit tests:
+    `tests/test_interaction_state.py`.
 - `LANGUAGE=Chinese|English` forces the qwen/funasr backend's language (else auto).
 - qwen VAD knobs live at the top of `qwen_asr_engine.py`.
 

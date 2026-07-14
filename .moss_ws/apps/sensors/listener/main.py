@@ -44,8 +44,15 @@ from ghoshell_moss.message import Message
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, unique_id
 
 from volcengine_ctx_asr import ContextualVolcengineASR, ContextualVolcengineASRConfig
+from interaction_state import InteractionStateMachine
 
-from framework.audio import MicKeyTopic, RoleAudioTransport, SpeakingStateTopic
+from framework.audio import (
+    MicKeyTopic,
+    MicLevelTopic,
+    RoleAudioTransport,
+    SpeakingStateTopic,
+    TranscriptTopic,
+)
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.speaker import (
@@ -91,6 +98,10 @@ _ASR_BOOSTING_TABLE_ID = os.environ.get("LISTENER_ASR_BOOSTING_TABLE_ID", "")
 # 晚 ~1s, 非对话态首句(无 mic_open 锚点)把区间起点往前扩这么多。
 _SUPPRESS_LEAD = float(os.environ.get("LISTENER_SUPPRESS_LEAD", "1.0"))
 
+# -- T3 契约① 能量电平 --
+# MicLevelTopic 的最小发布间隔(秒), ~10Hz。
+_MIC_LEVEL_INTERVAL = 0.1
+
 
 def _resample_audio(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
     """重采样音频到目标采样率。使用 scipy.signal.resample_poly 保证质量。"""
@@ -112,6 +123,7 @@ async def _audio_generator(
     logger: logging.Logger,
     utterance_chunks: list[np.ndarray] | None = None,
     mic_window=None,
+    on_chunk=None,
 ) -> AsyncIterable[np.ndarray]:
     """Yield resampled np.ndarray samples from AudioSequentialConsumer.
 
@@ -146,6 +158,8 @@ async def _audio_generator(
                     logger.info("mic_mute during pump — flushing utterance (EOF to ASR)")
                     break
                 buffer.put_nowait(chunk)
+                if on_chunk is not None:
+                    on_chunk(chunk)
         except asyncio.CancelledError:
             pass
         finally:
@@ -263,6 +277,73 @@ def _is_tts_playing(runtime_window, logger: logging.Logger | None = None) -> boo
     return False
 
 
+def _speaker_running(runtime_window) -> bool:
+    """契约③ 专用 TTS 播放态: 与 _is_tts_playing 不同, 不受
+    LISTENER_DISABLE_TTS_GATE 影响 —— primary 平时就是 gate-disabled 跑的,
+    但状态机仍需要真实的 TTS 边沿。"""
+    for topic in reversed(runtime_window.values()):
+        if topic.device_name == "speaker":
+            return topic.running
+    return False
+
+
+def _current_turn_id(mic_window) -> str:
+    """契约② 当前开麦窗口 ID: 最新按键为 mic_open 时取其 turn_id, 否则空。"""
+    if mic_window is None:
+        return ""
+    values = mic_window.values()
+    if values and values[-1].event == "mic_open":
+        return values[-1].turn_id
+    return ""
+
+
+def _pub_interaction(transport, logger, topic) -> None:
+    """发布契约③ 状态迁移(None = 无效迁移, 静默跳过)。"""
+    if topic is None:
+        return
+    transport.pub_topic(topic)
+    logger.info(
+        "契约③ interaction state -> %s (trigger=%s seq=%d)",
+        topic.state, topic.trigger, topic.seq,
+    )
+
+
+async def _interaction_state_loop(
+    sm: InteractionStateMachine,
+    transport,
+    mic_window,
+    runtime_window,
+    logger,
+) -> None:
+    """契约③ 边沿检测 + 心跳(100ms tick)。
+
+    mic 按键与 TTS 播放态在此聚合; ASR final 在识别主循环里直接 apply
+    (那里才知道 final 落定时刻)。心跳同 seq 重发当前态, 供迟到订阅者对齐。
+    """
+    heartbeat = float(os.environ.get("INTERACTION_STATE_HEARTBEAT", "5.0"))
+    last_mic_ts = 0.0
+    last_speaker = _speaker_running(runtime_window)
+    next_heartbeat = time.time() + heartbeat
+    while True:
+        if mic_window is not None:
+            for topic in mic_window.values():
+                if topic.ts > last_mic_ts:
+                    last_mic_ts = topic.ts
+                    _pub_interaction(
+                        transport, logger, sm.apply(topic.event, turn_id=topic.turn_id)
+                    )
+        speaker = _speaker_running(runtime_window)
+        if speaker != last_speaker:
+            last_speaker = speaker
+            _pub_interaction(
+                transport, logger, sm.apply("tts_started" if speaker else "tts_ended")
+            )
+        if time.time() >= next_heartbeat:
+            transport.pub_topic(sm.snapshot())
+            next_heartbeat = time.time() + heartbeat
+        await asyncio.sleep(0.1)
+
+
 def _mic_muted(mic_window) -> bool:
     """契约② 逻辑静音闸门：最新按键事件为 mic_mute 即闸门关闭（丢弃 PCM）。
 
@@ -336,6 +417,40 @@ async def main(matrix: Matrix) -> None:
     if role == "ambient" and os.environ.get("LISTENER_SUPPRESS_PRIMARY") != "0":
         speaking_window = transport.topic_window(SpeakingStateTopic, max_size=20)
         logger.info("Subscribed to SpeakingStateTopic window for primary-speech suppression")
+
+    # -- T3 契约③: 交互状态机(仅 primary 实例发布单一状态流) --
+    # mic/TTS 边沿由 100ms loop 聚合; ASR final 在识别主循环里直接 apply。
+    interaction_sm = None
+    interaction_task = None
+    if role == "primary":
+        interaction_sm = InteractionStateMachine()
+        interaction_task = asyncio.create_task(
+            _interaction_state_loop(interaction_sm, transport, mic_window, runtime_window, logger)
+        )
+        logger.info("契约③ interaction state machine started")
+
+    # -- T3 契约①: 逐字稿上屏(primary/单实例)。LISTENER_PUBLISH_PARTIALS=0 关闭。 --
+    publish_transcripts = (
+        role in ("", "primary") and os.environ.get("LISTENER_PUBLISH_PARTIALS") != "0"
+    )
+
+    # -- T3 契约①: ~10Hz 麦克风能量电平(primary/单实例)。LISTENER_MIC_LEVEL=0 关闭。 --
+    # 挂在 _audio_generator 的 on_chunk 上: 只在识别喂音频期间(开麦且未静音)发布,
+    # rms_db 采集端已算好, 零额外计算。
+    mic_level_enabled = (
+        role in ("", "primary") and os.environ.get("LISTENER_MIC_LEVEL") != "0"
+    )
+    last_mic_level_ts = 0.0
+
+    def _publish_mic_level(chunk: AudioChunk) -> None:
+        nonlocal last_mic_level_ts
+        now = time.time()
+        if now - last_mic_level_ts < _MIC_LEVEL_INTERVAL:
+            return
+        last_mic_level_ts = now
+        transport.pub_topic(
+            MicLevelTopic(rms_db=chunk.meta.rms_db, turn_id=_current_turn_id(mic_window))
+        )
 
     # -- identity(人名解析), 构造提前到 ASR backend 之前 --
     # 持久声纹识别(person:)：从 identity 库只读加载离线录入的声纹。
@@ -518,12 +633,26 @@ async def main(matrix: Matrix) -> None:
                 logger,
                 utterance_chunks,
                 mic_window=mic_window,
+                on_chunk=_publish_mic_level if mic_level_enabled else None,
             )
             _last_asr_text = None
+            transcript_seq = 0
             async for result in _iter_with_silence_timeout(asr.recognize(audio_gen), logger):
                 if result.text and (result.text != _last_asr_text or result.is_final):
                     logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
                     _last_asr_text = result.text
+                    # 契约①: partial 上屏(全量替换语义, GUI 直接覆盖上一条)
+                    if publish_transcripts and not result.is_final:
+                        transcript_seq += 1
+                        transport.pub_topic(TranscriptTopic(
+                            kind="partial",
+                            text=result.text,
+                            utterance_id=utterance_id,
+                            turn_id=_current_turn_id(mic_window),
+                            channel=role or "primary",
+                            seq=transcript_seq,
+                            ts_start=utterance_started_ts or time.time(),
+                        ))
 
                 # Emit SPEECH_STARTED on the first intermediate result for
                 # attention preemption (incomplete impulse with interrupt=True).
@@ -551,6 +680,12 @@ async def main(matrix: Matrix) -> None:
                     started_emitted = True
                     utterance_started_ts = time.time()
                     logger.info("Emitted SPEECH_STARTED signal (utterance=%s)", utterance_id)
+
+                    # 契约③: 无按键部署时兜底进 listening(有按键时已 listening, no-op)
+                    if interaction_sm is not None:
+                        _pub_interaction(
+                            transport, logger, interaction_sm.apply("speech_started")
+                        )
 
                     # T2-5: 广播说话区间起点。对话态首句锚在 mic_open 按键
                     # 时刻(~0ms 零裸奔), 后续句回溯 lead 补偿 partial 延迟。
@@ -673,6 +808,19 @@ async def main(matrix: Matrix) -> None:
                     transport.pub_topic(speech_topic)
                     logger.info("Published SpeechTopic: %s", result.text)
 
+                    # 契约①: final 定稿, 与 SpeechTopic 同时发出
+                    if publish_transcripts:
+                        transcript_seq += 1
+                        transport.pub_topic(TranscriptTopic(
+                            kind="final",
+                            text=result.text,
+                            utterance_id=utterance_id,
+                            turn_id=_current_turn_id(mic_window),
+                            channel=role or "primary",
+                            seq=transcript_seq,
+                            ts_start=utterance_started_ts,
+                        ))
+
                     # 3. Emit AudioSignal (SPEECH_FINAL) to mindflow
                     audio_meta = AudioSignal(
                         action=AudioAction.SPEECH_FINAL,
@@ -694,6 +842,10 @@ async def main(matrix: Matrix) -> None:
                     matrix.session.add_signal(sig)
                     logger.info("Emitted SPEECH_FINAL signal (utterance=%s)", utterance_id)
                     utterance_published = True
+
+                    # 契约③: final 落定 → thinking
+                    if interaction_sm is not None:
+                        _pub_interaction(transport, logger, interaction_sm.apply("final"))
                     break
 
             # T2-5: 关窗 —— final 落定 / TTS abort / mic_mute flush / 静音超时
@@ -731,6 +883,8 @@ async def main(matrix: Matrix) -> None:
     except Exception:
         logger.exception("Listener app error")
     finally:
+        if interaction_task is not None:
+            interaction_task.cancel()
         await consumer.close()
         await asr.close()
         logger.info("Listener app stopped")

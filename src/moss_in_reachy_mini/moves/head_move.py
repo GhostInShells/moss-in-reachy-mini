@@ -112,3 +112,54 @@ class BreathingMove(Move):  # type: ignore
 
         # Return in official Move interface format: (head_pose, antennas_array, body_yaw)
         return head_pose, antennas, 0.0
+
+
+class ListeningMove(Move):  # type: ignore
+    """Listening posture: quick interpolation to an attentive pose, then hold with antenna tremble.
+
+    与 BreathingMove 的区分: 无 z 轴正弦起伏(定住表示专注), 天线竖起后只做小幅
+    高频微颤(听觉专注的体感), 头部微抬。
+    """
+
+    def __init__(
+        self,
+        interpolation_start_pose: npt.NDArray[np.float64],
+        interpolation_start_antennas: Tuple[float, float],
+        interpolation_duration: float = 0.6,
+    ):
+        self.interpolation_start_pose = interpolation_start_pose
+        self.interpolation_start_antennas = np.array(interpolation_start_antennas)
+        self.interpolation_duration = interpolation_duration
+
+        # Attentive pose: slight lift + pitch up, antennas perked
+        self.attentive_head_pose = create_head_pose(
+            x=0, y=0, z=0.005, roll=0, pitch=-8, yaw=0, degrees=True, mm=False,
+        )
+        self.attentive_antennas = np.array([np.deg2rad(40.0), -np.deg2rad(40.0)])
+
+        self.tremble_amplitude = np.deg2rad(2.0)
+        self.tremble_frequency = 1.2  # Hz
+
+    @property
+    def duration(self) -> float:
+        return float("inf")  # Holds until cancelled (mode switch)
+
+    def evaluate(self, t: float) -> tuple[
+        npt.NDArray[np.float64] | None, npt.NDArray[np.float64] | None, float | None
+    ]:
+        if t < self.interpolation_duration:
+            interpolation_t = t / self.interpolation_duration
+            head_pose = linear_pose_interpolation(
+                self.interpolation_start_pose, self.attentive_head_pose, interpolation_t,
+            )
+            antennas = (
+                (1 - interpolation_t) * self.interpolation_start_antennas
+                + interpolation_t * self.attentive_antennas
+            ).astype(np.float64)
+        else:
+            hold_time = t - self.interpolation_duration
+            head_pose = self.attentive_head_pose
+            tremble = self.tremble_amplitude * np.sin(2 * np.pi * self.tremble_frequency * hold_time)
+            antennas = (self.attentive_antennas + np.array([tremble, -tremble])).astype(np.float64)
+
+        return head_pose, antennas, 0.0
