@@ -2,7 +2,7 @@
 apps:
 - body/*
 - sensors/*
-bringup_apps: ["body/rgb", "sensors/audio_capture", "sensors/listener", "sensors/audio_capture_ambient", "sensors/listener_ambient", "sensors/mic_key"]
+bringup_apps: ["body/rgb", "sensors/audio_capture", "sensors/listener", "sensors/mic_key"]
 ctml_version: ''
 description: 'Home/家庭模式：温暖陪伴，柔和灯光，自然对话'
 name: home

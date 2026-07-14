@@ -15,13 +15,31 @@ gstreamer 内部 site-packages 里的 .pth 副本会在之后再次重写 PYTHON
 本文件与 zzz_moss_env_hygiene.pth 由 pdm_build.py 注入项目 wheel，
 uv sync 安装本项目时自动落到 site-packages，无需手动安装。
 外层进程自身不受影响：gstreamer 的可用性靠 sys.path.append，与此无关。
+
+另治理 gstreamer 的跨进程 bug：gstreamer_bundle.pth 的 setup_python_environment
+会 os.environ.update 导出 GST_PYTHONPATH_1_0；子进程里它再 prepend 一次后变成
+「path:path」冒号拼接串，然后整串 sys.path.append 成一条畸形记录，gi 因此不可
+导入。此前靠 PYTHONPATH 污染段兜底，上面的清洗把兜底剔掉后 gi 就断了。治理分
+两层，与 PYTHONPATH 的处理对称（源头剔除泄漏，而非下游容忍）：
+1. 源头：pop 掉 GST_PYTHONPATH_1_0。本进程的唯一消费者 gstreamer_bundle.pth
+   在 site 的 addsitepackages 阶段已消费完（execsitecustomize 在其后），pop
+   对本进程无影响；子进程的 .pth 看到空值会重新算出干净的单一路径，畸形记录
+   从根上不再产生，也不会逐代增长成 path:path:path。
+2. 兜底（祖先进程未装本 wheel 时畸形仍会传进来）：只修 sys.path 中含分隔符、
+   且拆开后含本 venv 自己 gstreamer 路径的条目，替换为本 venv 的那一段；外来
+   venv 的段直接丢弃——不能整串拆开全保留，否则会把父 venv 的 site-packages
+   重新引回 sys.path，恰是本模块要剔除的跨 venv 泄漏。
 """
 
 import os
 import site
+import sys
 
 
 def _strip() -> None:
+    # 无条件 pop：即使本 venv 没装 gstreamer，也可能从祖先继承了该变量，
+    # 留着会让更深层装了 gstreamer 的后代再次拼出畸形记录。
+    os.environ.pop("GST_PYTHONPATH_1_0", None)
     try:
         import gstreamer_python
     except ImportError:
@@ -38,12 +56,26 @@ def _strip() -> None:
         os.environ.pop("PYTHONPATH", None)
 
 
+def _repair_sys_path() -> None:
+    try:
+        import gstreamer_python
+    except ImportError:
+        return
+    own = gstreamer_python.environment.get("GST_PYTHONPATH_1_0", "")
+    if not own:
+        return
+    for i, entry in enumerate(sys.path):
+        if os.pathsep in entry and own in entry.split(os.pathsep):
+            sys.path[i] = own
+
+
 _orig_execsitecustomize = site.execsitecustomize
 
 
 def _execsitecustomize_with_strip() -> None:
     try:
         _strip()
+        _repair_sys_path()
     finally:
         _orig_execsitecustomize()
 

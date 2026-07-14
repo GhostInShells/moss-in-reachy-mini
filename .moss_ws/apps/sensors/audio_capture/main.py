@@ -2,6 +2,11 @@
 
 - WiFi Reachy Mini: captures from robot's onboard mic via WebRTC.
 - USB/Lite Reachy Mini (or no robot): captures from local mic via miniaudio.
+
+T2 双通道合并版: 一个进程内按 AUDIO_CAPTURE_ROLES(默认 "primary,ambient")跑多条
+采集 pipeline —— primary=私有麦(本地 miniaudio), ambient=Reachy 板载麦(WebRTC)。
+PCM 流与采集锁按 role 后缀隔离(audio/pcm/{role}), 与 listener 侧 role 对应。
+AudioRuntimeTopic 无 role 标记, 双 pipeline 交错发布 —— 与合并前双进程行为一致。
 """
 import asyncio
 import logging
@@ -13,7 +18,7 @@ from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
 
-from framework.audio import RoleAudioTransport
+from framework.audio import AUDIO_ROLES, RoleAudioTransport
 
 load_dotenv()
 
@@ -73,37 +78,65 @@ class _DeviceSelectingCaptureSource(MiniAudioCaptureSource):
         )
         return None
 
+def _parse_roles() -> list[str]:
+    """解析本进程要跑的采集 role 列表。
+
+    AUDIO_CAPTURE_ROLES(逗号分隔) > legacy AUDIO_CAPTURE_ROLE(单 role) > 默认双通道。
+    解析结果为空(显式设了空串)退回 [""] = 传统单实例(audio/pcm 无后缀)。
+    """
+    raw = os.environ.get("AUDIO_CAPTURE_ROLES")
+    if raw is None:
+        raw = os.environ.get("AUDIO_CAPTURE_ROLE")
+    if raw is None:
+        raw = "primary,ambient"
+    roles: list[str] = []
+    for part in raw.split(","):
+        r = part.strip().lower()
+        if r in roles:
+            continue
+        if r not in AUDIO_ROLES:
+            raise ValueError(f"unknown audio capture role {r!r}, expected one of {AUDIO_ROLES}")
+        if r:
+            roles.append(r)
+    return roles or [""]
+
+
 async def main(matrix: Matrix) -> None:
-    logger = matrix.logger or logging.getLogger("moss.audio_capture")
-    logger.info("Audio capture app starting")
+    base_logger = matrix.logger or logging.getLogger("moss.audio_capture")
+    base_logger.info("Audio capture app starting")
 
-    # T2 双通道: primary/ambient 各起一个实例, PCM 流与采集锁按 role 后缀隔离。
-    # 空 role = 传统单实例 (audio/pcm)。listener 侧 LISTENER_ROLE 必须一致。
-    role = os.environ.get("AUDIO_CAPTURE_ROLE", "").strip().lower()
-    transport = RoleAudioTransport(matrix=matrix, role=role)
-    if role:
-        logger.info("Audio capture role=%s (stream audio/pcm/%s)", role, role)
-        # 四路进程共享 moss.log, 不带 role 前缀无法归属日志行
-        logger = _RolePrefixLogger(logger, {"role": role})
-    config = AudioCaptureConfig()
+    roles = _parse_roles()
 
-    # -- select capture source --------------------------------------------------
-    capture = await _create_capture_source(matrix, transport, config, logger, role)
+    # 故障隔离: 每条 pipeline 各自 try/except, 一条起不来(如 Reachy WebRTC 探测失败)
+    # 只降级不拖死其他 —— 保持合并前双进程互不牵连的语义。
+    started: list = []
+    for role in roles:
+        logger = _RolePrefixLogger(base_logger, {"role": role}) if role else base_logger
+        try:
+            transport = RoleAudioTransport(matrix=matrix, role=role)
+            if role:
+                logger.info("Audio capture role=%s (stream audio/pcm/%s)", role, role)
+            capture = await _create_capture_source(matrix, transport, AudioCaptureConfig(), logger, role)
+            await capture.start()
+            logger.info("Audio capture started (device: %s)", capture.device_explain())
+            started.append(capture)
+        except Exception as e:
+            logger.warning("Audio capture pipeline (role=%s) 启动失败, 跳过该通道: %s", role or "-", e)
 
-    await capture.start()
-    logger.info("Audio capture app started (device: %s)", capture.device_explain())
+    if not started:
+        base_logger.error("Audio capture: 所有 pipeline 均未启动 (roles=%s)", roles)
 
     stop_event = asyncio.Event()
 
     try:
         await stop_event.wait()
     except asyncio.CancelledError:
-        logger.info("Audio capture app cancelled, shutting down")
+        base_logger.info("Audio capture app cancelled, shutting down")
     except KeyboardInterrupt:
         pass
     finally:
-        await capture.close()
-        logger.info("Audio capture app stopped")
+        await asyncio.gather(*(c.close() for c in started), return_exceptions=True)
+        base_logger.info("Audio capture app stopped")
 
 
 async def _create_capture_source(

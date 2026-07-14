@@ -10,11 +10,10 @@ description: M1 语音链路总纲（一个月）：T2 单人绑定（常开近�
 milestone: M1
 priority: P0
 status: in-progress
-status_note: T2 单人绑定 2026-07-13 落地收口：双实例(薄壳 app)+契约②闸门(sensors/mic_key stub 含 pynput
-  热键)+压制开放麦(SpeakingStateTopic 结果级丢弃)+默认热词(人名+术语)，双进程集成验证全过；遗留 stable_ticks 定档 / AEC
-  门控实测 / F1 播放中打断，随 D 日程与 F1 阶段做。下一阶段 T3 聆听反馈。
+status_note: T3 聆听反馈 2026-07-14 落地收口：聆听姿态+契约③ interaction_state+契约① transcript/mic_level，真机双进程集成验证通过；下一阶段基3
+  快速响应
 title: M1 Voice Track
-updated: '2026-07-13'
+updated: '2026-07-14'
 ---
 
 # M1 Voice Track
@@ -213,6 +212,26 @@ final ≈ 语音结束后 ~1s，真 partial，热词），算力问题已随卸�
   对观众讲述（静音态）时它出声应和，用户明确不要。附带收益：宽限窗
   合并派发、filler 触发点搬迁两项改动取消，mute 收尾 = 现有 EOF flush
   路径原样。（2026-07-11，与用户确认）
+- **按键硬件落定 = 无线四键小键盘（快捷键）；默认态反转 = 启动即静音。**
+  修正 07-11 选型的两处口径：① 外置按键实物从翻页笔双键换为**无线
+  四键小键盘**，触发走系统快捷键→pynput 全局热键——**热键路径即真机
+  路径**，不再是 stub 过渡（hidapi 设备层直读方案随翻页笔一并撤销；
+  page_up/page_down 绑定保留不碍事）。双键无状态语义不变：一键映射
+  ctrl+o=mic_open、一键 ctrl+p=mic_mute；余下两键闲置备用（T3/基3 若
+  需专键再启用）。source 字段口径：快捷键触发统一报 `stub` 不改——
+  下游只认 event 不认 source，改名收益为零。② 默认态从"启动即开"
+  反转为**启动即静音、按键才开麦**（标准 PTT 语义）：实现落在
+  mic_key 发布侧——**静音态心跳**（静音期间每 2s 重发 mic_mute，
+  open 后停发；闸门只看最新一条，重发幂等）。不用"启动单发一条"：
+  TopicWindow 是活订阅无回放，若发布落在 listener 订阅建立之前即
+  永久错过 → 空窗口=恒开、首句裸奔（理论竞态——实际 bringup 里
+  mic_key 排末位、listener 订阅在 ECAPA 加载前建立，未实测触发；
+  心跳的现实收益是覆盖 listener 中途重启）。
+  open 不心跳——其 ts 是 T2-5 onset 锚点，重发会污染。**listener 的
+  "空窗口 = 恒开"语义原样保留**，无发布者部署零影响的性质不变，
+  闸门零改动；心跳顺带覆盖 listener 中途重启场景。连带修正：07-11
+  "麦物理常开 = 风险 8 锁定常开档天然存在"的附带收益，现需按一次
+  open 才成立。（2026-07-14，与用户确认）
 
 ## Implementation Notes
 
@@ -286,10 +305,11 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
      │ [翻页笔双键 HID ─► 契约②]        硬件 AEC 消自声）
      ▼                                       ▼
  audio_capture（设备A）              audio_capture（设备B）
- （REACHY_AUDIO_DEVICE 双实例显式指定，禁 default 捡到 Mac 内置麦）
+ （一进程双 role AUDIO_CAPTURE_ROLES/LISTENER_ROLES=primary,ambient，07-14
+  薄壳合并；REACHY_AUDIO_DEVICE 双实例显式指定，禁 default 捡到 Mac 内置麦）
      │                                       │
      ▼                                       ▼
- listener[LISTENER_ROLE=primary]     listener[ROLE=ambient]
+ listener·role=primary                listener·role=ambient
  · TTS gate OFF → 播放期保持监听      · TTS gate 目标 OFF（AEC 实测
  · 逻辑静音闸门（mic_muted 丢 PCM；     门控，不过则退回 ON）
    mic_mute 时 flush 在途句）         · 结果只发感知级 signal
@@ -347,7 +367,8 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
    的 `_DeviceSelectingCaptureSource` 按 `REACHY_AUDIO_DEVICE` 环境变量
    选设备（main.py:24-45）。剩余未知只有"双实例是否撞同一 topic/设备锁"：
    两套 audio_capture+listener 以不同 env 拉起（或建薄壳第二 app 如
-   `sensors/listener_ambient`，复用同一 main），实测定形态。
+   `sensors/listener_ambient`，复用同一 main），实测定形态。（落地初为薄壳、
+   2026-07-14 收敛为一进程双 role，见 T2 落地记录 1）
 2. **listener 加 `LISTENER_ROLE=primary|ambient`**：main.py 读 env；
    role 写进 SpeechTopic（现有 `role` 字段或新 metadata）与 AudioSignal
    metadata——**不动 ghoshell_moss 核心**，信号语义靠 metadata 传递。
@@ -414,10 +435,15 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
 
 设计留给开工的待定项定案与实测效果：
 
-1. **双实例形态 = 薄壳 app**（步骤 1 实测定）：`sensors/audio_capture_ambient`
-   / `sensors/listener_ambient` 壳内强制 role env 后 runpy 执行原 main——
-   一份代码两实例，无 topic/设备锁冲突。env 落点 `.moss_ws/.env`
-   （primary role + Mic Air 设备名 + funasr 后端）。
+1. **双实例形态**（步骤 1 实测定）：初版 = 薄壳 app（`sensors/audio_capture_ambient`
+   / `sensors/listener_ambient` 壳内强制 role env 后 runpy 执行原 main），
+   一份代码两实例绕开 Matrix per-app-dir 进程锁。**2026-07-14 收敛为一进程双
+   role（commit 3a882e4）**：一个 app 目录 = 一进程 = 一 cell，锁问题消失，
+   薄壳删除，改为主 app 内按 `AUDIO_CAPTURE_ROLES` / `LISTENER_ROLES`（默认
+   `primary,ambient`）跑双 role pipeline；listener 双 role 共享一份 ECAPA
+   （省 ~235MB，embed 加 threading.Lock 串行），匿名聚类仍按通道独立。env
+   落点 `.moss_ws/.env`（Mic Air 设备名 + funasr 后端；role 变量已删，由默认
+   值起双 role，单 role 调试设 `LISTENER_ROLES=primary`）。
 2. **role 载体**（步骤 2）：SpeechTopic 借 `meta.creator="listener/<role>"`
    （pydantic extra=ignore 加不了新字段），Signal 用 metadata 顶层
    `channel` 键；nucleus 按 channel 分流。
@@ -515,6 +541,55 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
    说话过程中的**非声音**持续反馈由步骤 3 补位（partial 上屏 +
    能量脉动）——补的是撤销后留下的"说话中无反馈"空窗，不是恢复
    出声应和本身。
+
+### T3 落地记录（2026-07-14，1-4+联合验收全落地，真机双进程集成验证通过）
+
+设计留给开工的待定项定案与实测效果（契约字段落地口径见"横向接口"节
+"契约落地口径"）：
+
+1. **触发源**（步骤 1）：契约② mic_open 事件为主触发照设计落地
+   （mic_key app pynput 热键即真机路径，见 Key Decisions 07-14 条）；
+   能量 onset 兜底未做（留待 T6 档A 代码共享），状态机侧以
+   `speech_started`（首 partial）作 idle→listening 的无按键部署兜底。
+2. **姿态定案 = IdleMode 第三候选**（步骤 2 三候选实测定）：
+   `IdleMode.listening` + `ListeningMove`（0.6s 过渡到专注位：微抬头
+   pitch -8°、天线竖起 ±40° 后小幅微颤——定住无呼吸起伏，与
+   BreathingMove 可感区分）。**形态从"一次性短动作"改为持续姿态**：
+   enter 挂 mic_open、exit 挂 mic_mute，开麦窗口内全程保持——"防逐句
+   重复"命题随之消失。head `on_idle` 派发循环重构为事件中断式
+   （`asyncio.wait` FIRST_COMPLETED），顺带修掉既有 bug：无限时长
+   Move（呼吸）播放期间 `set_idle` 永不生效。接线在 host cell
+   channel.py（MicKeyTopic window → `Head.notify_mic_key`，线程池回调
+   `call_soon_threadsafe` 进事件循环）；head_tracking 态 enter no-op、
+   仅 listening 态 exit 恢复前态。垫话「嗯?」（声音候选）维持不做，
+   钩子 = 消费契约③ idle→listening 迁移即可挂。
+3. **契约③ 状态机**（步骤 3）：listener app 内纯状态机类
+   `interaction_state.py`（无 IO 可单测）+ main.py 100ms 边沿检测 loop
+   （mic 事件按 ts 增量消费、TTS 播放态边沿**特意不吃**
+   `LISTENER_DISABLE_TTS_GATE`——primary 平时 gate-disabled 跑，
+   状态机仍需真实 TTS 边沿）+ 5s 同 seq 心跳；`final` 在识别主循环
+   SPEECH_FINAL 后内联 apply。interrupted 态定义就位、无真实触发（F1 接）。
+4. **契约① 两条流**（步骤 3 说话中持续反馈）：partial/final 上屏走新
+   `TranscriptTopic`（载体修正见契约落地口径）；能量脉动走
+   `MicLevelTopic`，挂 `_audio_generator` 的 on_chunk（chunk meta 已带
+   rms_db，零额外计算），~10Hz 节流——天然只在"开麦且未静音"期间
+   有流，静音即停。两者均仅 primary/单实例发布，各有 env 开关。
+5. **联合验收实录**（步骤 4，2026-07-14 真机双进程）：mic_open →
+   聆听姿态 **2ms** + state=listening；说话 → partial 全量替换逐条
+   上屏 + mic_level 7-9 条/s；final → thinking；TTS → speaking，播完回
+   listening；mic_mute → 姿态恢复 breathing + idle，mic_level 停流；
+   静音态说话只进 ambient、姿态/状态都不动（"旁人说话→都不动"等价
+   场景）。边界：speaking 中 mute 直接回 idle；重复 mute 状态机去重
+   （seq 不增、不发）；speaking 中再 open = 新 turn 切回 listening；
+   静置心跳同 seq 重发验证通过。**遗留两件不阻塞收口**：
+   ① "tracking 中 mute 不误恢复姿态"真机未构成场景（人脸未录入、
+   追踪未触发），该逻辑单测已覆盖，人脸录入后顺手回归；② 启动
+   bringup 窗口——listener 先于 mic_key 就绪的几秒内空窗口=恒开，
+   期间说话首句会漏进 primary，首条 mute 心跳到达即自愈（07-14
+   默认态反转条已载明的理论竞态，本轮实测踩中一次，量级 ~4s）。
+   单测：listener `tests/test_interaction_state.py`（迁移表/seq/心跳）+
+   主项目 `tests/state/test_head_listening.py`（姿态区分/中断切换/
+   线程安全/边界）；调试嗅探器 `.moss_ws/scripts/t3_topic_sniffer/`。
 
 ### 基3 快速响应 — 具体实现
 
@@ -675,6 +750,41 @@ listening（烟2/J2 屏端停即消费 interrupted）。
 同步进契约**：当前状态每 N 秒心跳重发（同 seq），GUI 重启后不做状态
 推断。（2026-07-10，三个开放点已定：thinking 进契约③、channel 新
 字段不动 role、契约① 覆盖 ambient 实现按需）
+
+**契约落地口径（T3 落地，2026-07-14——消费方对接以本节为准）**：
+
+三个 topic 均已上总线，schema 在 `src/framework/audio/`（manifest 注册
+`.moss_ws/src/MOSS/manifests/topics.py`），发布者均为 primary listener：
+
+- **契约③ = `audio/interaction_state`**（`InteractionStateTopic`）：
+  字段 `state` / `trigger` / `turn_id` / `ts` / `seq`。trigger 落地枚举
+  按"只增不改"扩为 `mic_open/mic_mute/speech_started/final/tts_started/
+  tts_ended/heartbeat/interrupt`（tts_start/tts_end 定名为过去式；增
+  `speech_started` = 无按键部署的 idle→listening 兜底、`final` = →thinking
+  迁移、`heartbeat` = 心跳标记）。心跳 N=5s（`INTERACTION_STATE_HEARTBEAT`），
+  同 seq 重发当前态——**消费方必须按 seq 去重**（seq 未变 = 非新迁移，
+  只用于迟到订阅者对齐，晚启动的屏 ≤5s 拿到当前态）。UI 映射建议：
+  listening=字幕框亮起 / thinking=转圈 / speaking=播报态 / idle=息屏。
+- **契约① 上屏载体修正 = 独立 `audio/transcript`**（`TranscriptTopic`），
+  不是 SpeechTopic 增量——wheel 的 SpeechTopic pydantic `extra=ignore`
+  加不了字段，D2 冻结稿的字段集原样搬进新 topic：`kind`（partial/final）、
+  `text`（**partial 为全量替换文本，非增量——整行覆盖渲染，勿拼接**）、
+  `utterance_id`（一句一 id，字幕行定位键；final 到达即冻结该行）、
+  `turn_id` / `channel` / `seq`（句内递增，乱序留大弃小）/ `ts` / `ts_start`。
+  感知链路（SpeechTopic/AudioSignal）原样不动，两者并行发布。
+  `LISTENER_PUBLISH_PARTIALS=0` 可关。
+- **契约① 能量级 = 独立 `audio/mic_level`**（`MicLevelTopic`，D2 待定项
+  落定为独立轻量 topic）：`rms_db` / `turn_id` / `ts`，~10Hz 节流
+  （实测 7-9 条/s），说话约 -30dB、安静约 -60dB。**只在开麦且未静音期间
+  有流——没消息本身就是"麦关着"的信号**，不要按数据缺失处理。
+  `LISTENER_MIC_LEVEL=0` 可关。
+
+接入方式（进程内已有 Matrix）：`from framework.audio import ...` 后
+`matrix.session.topics.create_window_for(Model, max_size=N)` +
+`window.on_change(cb)`——**回调来自线程池**，进事件循环需
+`call_soon_threadsafe`。现成参考消费者 = `.moss_ws/scripts/t3_topic_sniffer/`
+（`moss script run t3_topic_sniffer`，可直接对真机跑，去重/全量替换/
+频率统计逻辑齐全），GUI 侧从它抄起最快。
 
 ### 半句切断与上下文补全（横切：思考时的听觉完整性）
 

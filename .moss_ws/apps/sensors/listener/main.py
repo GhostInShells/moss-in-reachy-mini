@@ -3,6 +3,10 @@
 Consumes PCM stream from audio_capture, feeds it to an ASR backend, publishes
 SpeechTopic on final recognition, emits AudioSignal to mindflow.
 
+T2 双通道合并版: 一个进程内按 LISTENER_ROLES(默认 "primary,ambient")跑多条
+识别 pipeline, 各自订阅 audio/pcm/{role}; ECAPA 声纹模型全进程共享一份(embed
+加锁串行), 匿名聚类仍按通道独立(每 pipeline 一个 SpeakerIdentityService)。
+
 The backend is selected at startup by ``LISTENER_ASR_BACKEND``:
   - ``volcengine`` (default) — cloud streaming ASR.
   - ``qwen``                 — on-device Qwen3-ASR (energy-VAD segmentation).
@@ -21,6 +25,7 @@ import asyncio
 import logging
 import math
 import os
+import threading
 import time
 from collections.abc import AsyncIterable
 
@@ -44,13 +49,22 @@ from ghoshell_moss.message import Message
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, unique_id
 
 from volcengine_ctx_asr import ContextualVolcengineASR, ContextualVolcengineASRConfig
+from interaction_state import InteractionStateMachine
 
-from framework.audio import MicKeyTopic, RoleAudioTransport, SpeakingStateTopic
+from framework.audio import (
+    AUDIO_ROLES,
+    MicKeyTopic,
+    MicLevelTopic,
+    RoleAudioTransport,
+    SpeakingStateTopic,
+    TranscriptTopic,
+)
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.speaker import (
     NullEmbeddingBackend,
     RecognizerVoiceprintRepository,
+    SpeakerEmbeddingBackend,
     SpeakerIdentityService,
     UtteranceAudio,
     VoiceRecognizer,
@@ -59,10 +73,22 @@ from framework.speaker import (
 # ASR 期望的采样率 (16kHz 是语音识别的行业标准)
 _ASR_SAMPLE_RATE = 16000
 
-# 发给 mindflow 的 ASR signal 保鲜期(秒)。被高优事件(如声纹录入的 hold 占用)
-# 压制后堆在 nucleus buffer 里的语音包,超过这个时间未被消费就丢弃,
-# 避免占用解除后积压的旧语音挨个回放去打扰大脑。
-_SIGNAL_STALE_SECONDS = float(os.environ.get("LISTENER_SIGNAL_STALE_SECONDS", "3.0"))
+
+def _pipeline_stale_seconds(role: str) -> float:
+    """发给 mindflow 的 ASR signal 保鲜期(秒), 按 role 取值。
+
+    LISTENER_SIGNAL_STALE_SECONDS_{ROLE} > LISTENER_SIGNAL_STALE_SECONDS > role 默认。
+    primary 默认 3.0 —— 被高优事件压制后堆积的旧语音超期即丢, 避免占用解除后
+    积压的旧语音挨个回放去打扰大脑。ambient 默认 300 —— ambient FINAL 只入
+    buffer 等下一个 primary impulse 合并进脑, 信号存活必须分钟级, 否则观众话
+    在合并前就过期(原 listener_ambient 薄壳的 setdefault=300)。
+    """
+    v = os.environ.get(f"LISTENER_SIGNAL_STALE_SECONDS_{role.upper()}") if role else None
+    if v is None:
+        v = os.environ.get("LISTENER_SIGNAL_STALE_SECONDS")
+    if v is None:
+        v = "300" if role == "ambient" else "3.0"
+    return float(v)
 
 # 声纹归属(ECAPA)最多等这么久(秒)。ECAPA 偶发的慢推理不应阻塞
 # SpeechTopic 发布 —— 超时就略过归属,speaker 退为 unknown。
@@ -91,6 +117,10 @@ _ASR_BOOSTING_TABLE_ID = os.environ.get("LISTENER_ASR_BOOSTING_TABLE_ID", "")
 # 晚 ~1s, 非对话态首句(无 mic_open 锚点)把区间起点往前扩这么多。
 _SUPPRESS_LEAD = float(os.environ.get("LISTENER_SUPPRESS_LEAD", "1.0"))
 
+# -- T3 契约① 能量电平 --
+# MicLevelTopic 的最小发布间隔(秒), ~10Hz。
+_MIC_LEVEL_INTERVAL = 0.1
+
 
 def _resample_audio(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
     """重采样音频到目标采样率。使用 scipy.signal.resample_poly 保证质量。"""
@@ -112,6 +142,7 @@ async def _audio_generator(
     logger: logging.Logger,
     utterance_chunks: list[np.ndarray] | None = None,
     mic_window=None,
+    on_chunk=None,
 ) -> AsyncIterable[np.ndarray]:
     """Yield resampled np.ndarray samples from AudioSequentialConsumer.
 
@@ -146,6 +177,8 @@ async def _audio_generator(
                     logger.info("mic_mute during pump — flushing utterance (EOF to ASR)")
                     break
                 buffer.put_nowait(chunk)
+                if on_chunk is not None:
+                    on_chunk(chunk)
         except asyncio.CancelledError:
             pass
         finally:
@@ -244,6 +277,48 @@ class _RolePrefixLogger(logging.LoggerAdapter):
         return f"[{self.extra['role']}] {msg}", kwargs
 
 
+def _parse_roles() -> list[str]:
+    """解析本进程要跑的识别 role 列表。
+
+    LISTENER_ROLES(逗号分隔) > legacy LISTENER_ROLE(单 role) > 默认双通道。
+    解析结果为空(显式设了空串)退回 [""] = 传统单实例(订阅 audio/pcm 无后缀)。
+    须与 audio_capture 侧的 AUDIO_CAPTURE_ROLES 对应。
+    """
+    raw = os.environ.get("LISTENER_ROLES")
+    if raw is None:
+        raw = os.environ.get("LISTENER_ROLE")
+    if raw is None:
+        raw = "primary,ambient"
+    roles: list[str] = []
+    for part in raw.split(","):
+        r = part.strip().lower()
+        if r in roles:
+            continue
+        if r not in AUDIO_ROLES:
+            raise ValueError(f"unknown listener role {r!r}, expected one of {AUDIO_ROLES}")
+        if r:
+            roles.append(r)
+    return roles or [""]
+
+
+class _SerializedEmbeddingBackend(SpeakerEmbeddingBackend):
+    """embed 加锁串行的包装: 双 pipeline 经 asyncio.to_thread 并发调声纹归属,
+    而 torch 模块不保证并发安全 —— 竞争发生在 worker 线程间, 故用 threading.Lock。
+    """
+
+    def __init__(self, delegate: SpeakerEmbeddingBackend):
+        self._delegate = delegate
+        self._lock = threading.Lock()
+
+    @property
+    def dim(self) -> int:
+        return self._delegate.dim
+
+    def embed(self, utterance: UtteranceAudio):
+        with self._lock:
+            return self._delegate.embed(utterance)
+
+
 def _is_tts_playing(runtime_window, logger: logging.Logger | None = None) -> bool:
     """检查 TTS 扬声器是否正在播放中。
 
@@ -261,6 +336,73 @@ def _is_tts_playing(runtime_window, logger: logging.Logger | None = None) -> boo
                 logger.info("TTS gate: speaker running=%s (window size=%d)", topic.running, len(runtime_window))
             return topic.running
     return False
+
+
+def _speaker_running(runtime_window) -> bool:
+    """契约③ 专用 TTS 播放态: 与 _is_tts_playing 不同, 不受
+    LISTENER_DISABLE_TTS_GATE 影响 —— primary 平时就是 gate-disabled 跑的,
+    但状态机仍需要真实的 TTS 边沿。"""
+    for topic in reversed(runtime_window.values()):
+        if topic.device_name == "speaker":
+            return topic.running
+    return False
+
+
+def _current_turn_id(mic_window) -> str:
+    """契约② 当前开麦窗口 ID: 最新按键为 mic_open 时取其 turn_id, 否则空。"""
+    if mic_window is None:
+        return ""
+    values = mic_window.values()
+    if values and values[-1].event == "mic_open":
+        return values[-1].turn_id
+    return ""
+
+
+def _pub_interaction(transport, logger, topic) -> None:
+    """发布契约③ 状态迁移(None = 无效迁移, 静默跳过)。"""
+    if topic is None:
+        return
+    transport.pub_topic(topic)
+    logger.info(
+        "契约③ interaction state -> %s (trigger=%s seq=%d)",
+        topic.state, topic.trigger, topic.seq,
+    )
+
+
+async def _interaction_state_loop(
+    sm: InteractionStateMachine,
+    transport,
+    mic_window,
+    runtime_window,
+    logger,
+) -> None:
+    """契约③ 边沿检测 + 心跳(100ms tick)。
+
+    mic 按键与 TTS 播放态在此聚合; ASR final 在识别主循环里直接 apply
+    (那里才知道 final 落定时刻)。心跳同 seq 重发当前态, 供迟到订阅者对齐。
+    """
+    heartbeat = float(os.environ.get("INTERACTION_STATE_HEARTBEAT", "5.0"))
+    last_mic_ts = 0.0
+    last_speaker = _speaker_running(runtime_window)
+    next_heartbeat = time.time() + heartbeat
+    while True:
+        if mic_window is not None:
+            for topic in mic_window.values():
+                if topic.ts > last_mic_ts:
+                    last_mic_ts = topic.ts
+                    _pub_interaction(
+                        transport, logger, sm.apply(topic.event, turn_id=topic.turn_id)
+                    )
+        speaker = _speaker_running(runtime_window)
+        if speaker != last_speaker:
+            last_speaker = speaker
+            _pub_interaction(
+                transport, logger, sm.apply("tts_started" if speaker else "tts_ended")
+            )
+        if time.time() >= next_heartbeat:
+            transport.pub_topic(sm.snapshot())
+            next_heartbeat = time.time() + heartbeat
+        await asyncio.sleep(0.1)
 
 
 def _mic_muted(mic_window) -> bool:
@@ -298,18 +440,99 @@ def _overlaps_primary_speech(state_window, start_ts: float, end_ts: float) -> st
 
 
 async def main(matrix: Matrix) -> None:
-    logger = matrix.logger or logging.getLogger("moss.listener")
-    logger.info("Listener app starting")
+    base_logger = matrix.logger or logging.getLogger("moss.listener")
+    base_logger.info("Listener app starting")
 
+    roles = _parse_roles()
+
+    # -- identity(人名解析), 各 pipeline 只读共享 --
+    # 持久声纹识别(person:)：从 identity 库只读加载离线录入的声纹。
+    # 声纹由 `scripts.enroll_voice` 离线写盘，listener 运行时只 match，从不写入。
+    # VoiceRecognizer 启动遍历 persons.jsonl(enabled) 读 embeddings/voice_ecapa.json；
+    # 库里没有声纹则 match 恒空，自然只出匿名 cluster。
+    identity_storage = matrix.workspace.runtime().sub_storage("identity")
+    person_registry = PersonRegistry(identity_storage)
+    profile_store = ProfileStore(identity_storage)
+    voice_recognizer = VoiceRecognizer(identity_storage, person_registry)
+    identity_service = IdentityService(profile_store, [voice_recognizer], person_registry)
+
+    # T2-6: 默认热词 = 已注册人名 + 项目术语 + LISTENER_ASR_HOTWORDS 补充,
+    # 去重保序。各 pipeline per-connection 下发同一份。
+    static_hotwords: list[str] = []
+    for ref in person_registry.list(enabled_only=True):
+        name = identity_service.resolve_name(ref.person_id)
+        if name:
+            static_hotwords.append(name)
+    static_hotwords.extend(_PROJECT_HOTWORDS)
+    static_hotwords.extend(_ASR_STATIC_HOTWORDS)
+    static_hotwords = list(dict.fromkeys(static_hotwords))
+    base_logger.info(
+        "Default hotwords (%d): %s", len(static_hotwords), ", ".join(static_hotwords)
+    )
+
+    # -- speaker attribution (ECAPA 声纹): 全进程只加载一份 --
+    # 重模型(~235MB)启动时加载一次, app 合并(5→3)后双 role pipeline 共享;
+    # 权重落在 workspace 的 runtime/models/speaker 下(经 Workspace 抽象路由,
+    # 不硬编码裸路径),本地优先离线加载。加载失败则优雅降级为
+    # NullEmbeddingBackend,listener 仍正常出 ASR,speaker_id 退为 unknown。
+    speaker_model_dir = (
+        matrix.workspace.runtime().sub_storage("models").sub_storage("speaker").abspath()
+    )
+    try:
+        from framework.speaker.ecapa_backend import EcapaEmbeddingBackend
+
+        speaker_backend: SpeakerEmbeddingBackend = await asyncio.to_thread(
+            EcapaEmbeddingBackend, model_dir=str(speaker_model_dir)
+        )
+        base_logger.info("ECAPA speaker backend loaded")
+    except Exception:
+        base_logger.exception("ECAPA unavailable — speaker attribution falls back to unknown")
+        speaker_backend = NullEmbeddingBackend()
+    shared_backend = _SerializedEmbeddingBackend(speaker_backend)
+    voiceprint_repo = RecognizerVoiceprintRepository(
+        voice_recognizer, identity_service.resolve_name
+    )
+
+    # 每 role 一个 SpeakerIdentityService(各自 session_id): 匿名 cluster 按通道
+    # 独立聚类, 与合并前双进程语义一致; embedding backend 共享同一份。
+    # 一条 pipeline 崩溃只结束自己(pipeline 内已兜 Exception), 不拖死其他。
+    await asyncio.gather(
+        *(
+            run_pipeline(
+                matrix=matrix,
+                role=role,
+                logger=(_RolePrefixLogger(base_logger, {"role": role}) if role else base_logger),
+                stale_seconds=_pipeline_stale_seconds(role),
+                speaker_service=SpeakerIdentityService(
+                    shared_backend, repo=voiceprint_repo, session_id=unique_id()
+                ),
+                static_hotwords=static_hotwords,
+            )
+            for role in roles
+        ),
+        return_exceptions=True,
+    )
+    base_logger.info("Listener app stopped")
+
+
+async def run_pipeline(
+    *,
+    matrix: Matrix,
+    role: str,
+    logger,
+    stale_seconds: float,
+    speaker_service: SpeakerIdentityService,
+    static_hotwords: list[str],
+) -> None:
+    """一条 role pipeline: 订阅 audio/pcm/{role} → ASR → SpeechTopic/AudioSignal。
+
+    role 条件行为与合并前的双进程完全一致: primary 才有 mic 闸门/契约③/契约①
+    发布与 SpeakingState 广播, ambient 才有 T2-5 压制与匿名观众命名。
+    """
     # -- transport & source (consumer only, do not start capture) --
-    # T2 双通道: LISTENER_ROLE=primary|ambient 决定订阅哪条 PCM 流,
-    # 必须与对应 audio_capture 的 AUDIO_CAPTURE_ROLE 一致。空 = 传统单实例。
-    role = os.environ.get("LISTENER_ROLE", "").strip().lower()
     transport: AudioTransport = RoleAudioTransport(matrix=matrix, role=role)
     if role:
         logger.info("Listener role=%s (subscribing audio/pcm/%s)", role, role)
-        # 四路进程共享 moss.log, 不带 role 前缀无法归属日志行
-        logger = _RolePrefixLogger(logger, {"role": role})
     capture_config = AudioCaptureConfig()
     source = MiniAudioCaptureSource(transport=transport, config=capture_config)
     consumer = source.new_sequential_consumer(max_queue_frames=128)
@@ -337,30 +560,39 @@ async def main(matrix: Matrix) -> None:
         speaking_window = transport.topic_window(SpeakingStateTopic, max_size=20)
         logger.info("Subscribed to SpeakingStateTopic window for primary-speech suppression")
 
-    # -- identity(人名解析), 构造提前到 ASR backend 之前 --
-    # 持久声纹识别(person:)：从 identity 库只读加载离线录入的声纹。
-    # 声纹由 `scripts.enroll_voice` 离线写盘，listener 运行时只 match，从不写入。
-    # VoiceRecognizer 启动遍历 persons.jsonl(enabled) 读 embeddings/voice_ecapa.json；
-    # 库里没有声纹则 match 恒空，自然只出匿名 cluster。
-    identity_storage = matrix.workspace.runtime().sub_storage("identity")
-    person_registry = PersonRegistry(identity_storage)
-    profile_store = ProfileStore(identity_storage)
-    voice_recognizer = VoiceRecognizer(identity_storage, person_registry)
-    identity_service = IdentityService(profile_store, [voice_recognizer], person_registry)
+    # -- T3 契约③: 交互状态机(仅 primary 实例发布单一状态流) --
+    # mic/TTS 边沿由 100ms loop 聚合; ASR final 在识别主循环里直接 apply。
+    interaction_sm = None
+    interaction_task = None
+    if role == "primary":
+        interaction_sm = InteractionStateMachine()
+        interaction_task = asyncio.create_task(
+            _interaction_state_loop(interaction_sm, transport, mic_window, runtime_window, logger)
+        )
+        logger.info("契约③ interaction state machine started")
 
-    # T2-6: 默认热词 = 已注册人名 + 项目术语 + LISTENER_ASR_HOTWORDS 补充,
-    # 去重保序。primary/ambient 两实例各自构造、per-connection 下发。
-    static_hotwords: list[str] = []
-    for ref in person_registry.list(enabled_only=True):
-        name = identity_service.resolve_name(ref.person_id)
-        if name:
-            static_hotwords.append(name)
-    static_hotwords.extend(_PROJECT_HOTWORDS)
-    static_hotwords.extend(_ASR_STATIC_HOTWORDS)
-    static_hotwords = list(dict.fromkeys(static_hotwords))
-    logger.info(
-        "Default hotwords (%d): %s", len(static_hotwords), ", ".join(static_hotwords)
+    # -- T3 契约①: 逐字稿上屏(primary/单实例)。LISTENER_PUBLISH_PARTIALS=0 关闭。 --
+    publish_transcripts = (
+        role in ("", "primary") and os.environ.get("LISTENER_PUBLISH_PARTIALS") != "0"
     )
+
+    # -- T3 契约①: ~10Hz 麦克风能量电平(primary/单实例)。LISTENER_MIC_LEVEL=0 关闭。 --
+    # 挂在 _audio_generator 的 on_chunk 上: 只在识别喂音频期间(开麦且未静音)发布,
+    # rms_db 采集端已算好, 零额外计算。
+    mic_level_enabled = (
+        role in ("", "primary") and os.environ.get("LISTENER_MIC_LEVEL") != "0"
+    )
+    last_mic_level_ts = 0.0
+
+    def _publish_mic_level(chunk: AudioChunk) -> None:
+        nonlocal last_mic_level_ts
+        now = time.time()
+        if now - last_mic_level_ts < _MIC_LEVEL_INTERVAL:
+            return
+        last_mic_level_ts = now
+        transport.pub_topic(
+            MicLevelTopic(rms_db=chunk.meta.rms_db, turn_id=_current_turn_id(mic_window))
+        )
 
     # -- ASR backend selection (all implement the ASR contract) --
     # LISTENER_ASR_BACKEND=volcengine (default, cloud streaming)
@@ -417,34 +649,6 @@ async def main(matrix: Matrix) -> None:
         logger.info(
             "ASR backend: volcengine (cloud), context=%s", _ASR_ENABLE_CONTEXT
         )
-
-    # -- speaker attribution (ECAPA 声纹) --
-    # 重模型只在启动时加载一次;权重落在 workspace 的 runtime/models/speaker 下
-    # (经 Workspace 抽象路由,不硬编码裸路径),本地优先离线加载。
-    # 加载失败则优雅降级为 NullEmbeddingBackend,listener 仍正常出 ASR,
-    # speaker_id 退为 unknown。
-    speaker_model_dir = (
-        matrix.workspace.runtime().sub_storage("models").sub_storage("speaker").abspath()
-    )
-    try:
-        from framework.speaker.ecapa_backend import EcapaEmbeddingBackend
-
-        speaker_backend = await asyncio.to_thread(
-            EcapaEmbeddingBackend, model_dir=str(speaker_model_dir)
-        )
-        logger.info("ECAPA speaker backend loaded")
-    except Exception:
-        logger.exception("ECAPA unavailable — speaker attribution falls back to unknown")
-        speaker_backend = NullEmbeddingBackend()
-
-    # 持久声纹识别(person:)：identity 栈已在 backend 之前构造(T2-6 热词需要),
-    # 这里只补依赖 ECAPA backend 的归属服务。
-    voiceprint_repo = RecognizerVoiceprintRepository(
-        voice_recognizer, identity_service.resolve_name
-    )
-    speaker_service = SpeakerIdentityService(
-        speaker_backend, repo=voiceprint_repo, session_id=unique_id()
-    )
 
     # -- volcengine 上下文来源:最近对话 window --
     # 静态热词已在 backend 构造前统一生成(人名 + 项目术语 + env 补充)。
@@ -518,12 +722,26 @@ async def main(matrix: Matrix) -> None:
                 logger,
                 utterance_chunks,
                 mic_window=mic_window,
+                on_chunk=_publish_mic_level if mic_level_enabled else None,
             )
             _last_asr_text = None
+            transcript_seq = 0
             async for result in _iter_with_silence_timeout(asr.recognize(audio_gen), logger):
                 if result.text and (result.text != _last_asr_text or result.is_final):
                     logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
                     _last_asr_text = result.text
+                    # 契约①: partial 上屏(全量替换语义, GUI 直接覆盖上一条)
+                    if publish_transcripts and not result.is_final:
+                        transcript_seq += 1
+                        transport.pub_topic(TranscriptTopic(
+                            kind="partial",
+                            text=result.text,
+                            utterance_id=utterance_id,
+                            turn_id=_current_turn_id(mic_window),
+                            channel=role or "primary",
+                            seq=transcript_seq,
+                            ts_start=utterance_started_ts or time.time(),
+                        ))
 
                 # Emit SPEECH_STARTED on the first intermediate result for
                 # attention preemption (incomplete impulse with interrupt=True).
@@ -545,12 +763,18 @@ async def main(matrix: Matrix) -> None:
                         description=f"Speech: {result.text}",
                         metadata=started_md,
                         complete=False,
-                        stale_timeout=_SIGNAL_STALE_SECONDS,
+                        stale_timeout=stale_seconds,
                     )
                     matrix.session.add_signal(sig)
                     started_emitted = True
                     utterance_started_ts = time.time()
                     logger.info("Emitted SPEECH_STARTED signal (utterance=%s)", utterance_id)
+
+                    # 契约③: 无按键部署时兜底进 listening(有按键时已 listening, no-op)
+                    if interaction_sm is not None:
+                        _pub_interaction(
+                            transport, logger, interaction_sm.apply("speech_started")
+                        )
 
                     # T2-5: 广播说话区间起点。对话态首句锚在 mic_open 按键
                     # 时刻(~0ms 零裸奔), 后续句回溯 lead 补偿 partial 延迟。
@@ -673,6 +897,19 @@ async def main(matrix: Matrix) -> None:
                     transport.pub_topic(speech_topic)
                     logger.info("Published SpeechTopic: %s", result.text)
 
+                    # 契约①: final 定稿, 与 SpeechTopic 同时发出
+                    if publish_transcripts:
+                        transcript_seq += 1
+                        transport.pub_topic(TranscriptTopic(
+                            kind="final",
+                            text=result.text,
+                            utterance_id=utterance_id,
+                            turn_id=_current_turn_id(mic_window),
+                            channel=role or "primary",
+                            seq=transcript_seq,
+                            ts_start=utterance_started_ts,
+                        ))
+
                     # 3. Emit AudioSignal (SPEECH_FINAL) to mindflow
                     audio_meta = AudioSignal(
                         action=AudioAction.SPEECH_FINAL,
@@ -689,11 +926,15 @@ async def main(matrix: Matrix) -> None:
                         description=f"Speech: {result.text}",
                         metadata=final_md,
                         complete=True,
-                        stale_timeout=_SIGNAL_STALE_SECONDS,
+                        stale_timeout=stale_seconds,
                     )
                     matrix.session.add_signal(sig)
                     logger.info("Emitted SPEECH_FINAL signal (utterance=%s)", utterance_id)
                     utterance_published = True
+
+                    # 契约③: final 落定 → thinking
+                    if interaction_sm is not None:
+                        _pub_interaction(transport, logger, interaction_sm.apply("final"))
                     break
 
             # T2-5: 关窗 —— final 落定 / TTS abort / mic_mute flush / 静音超时
@@ -727,13 +968,15 @@ async def main(matrix: Matrix) -> None:
             # Pre-call gate above handles TTS residue when TTS is actually playing.
 
     except asyncio.CancelledError:
-        logger.info("Listener app cancelled")
+        logger.info("Listener pipeline cancelled")
     except Exception:
-        logger.exception("Listener app error")
+        logger.exception("Listener pipeline error")
     finally:
+        if interaction_task is not None:
+            interaction_task.cancel()
         await consumer.close()
         await asr.close()
-        logger.info("Listener app stopped")
+        logger.info("Listener pipeline stopped")
 
 
 if __name__ == "__main__":
