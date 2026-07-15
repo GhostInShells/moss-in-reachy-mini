@@ -1,14 +1,16 @@
 ---
-title: Web Pane Control
-status: in-progress
-priority: P2
 created: 2026-07-14
-updated: 2026-07-14
-depends: [reflex-home-layout]
-milestone:
-description: >-
-  让 AI 操作 HomeLayout 网页窗内部的页面：QWebEngineFrame 子 frame 注入
-  （MOSHI 侧旁路遥控），显示层零改动，感知-行动闭环（web_read / web_click / web_type / web_scroll）。
+depends:
+- reflex-home-layout
+description: 让 AI 操作 HomeLayout 网页窗内部的页面：QWebEngineFrame 子 frame 注入 （MOSHI 侧旁路遥控），显示层零改动，感知-行动闭环（web_read
+  / web_click / web_type / web_scroll）。
+milestone: null
+priority: P2
+status: completed
+status_note: 实机完整栈闭环走通:AI 开网页窗 → web_read/web_type/web_click/web_scroll 感知-行动闭环实测通过,CTML
+  子 channel 路径与 docstring 示例一致。延期项:截图/AX tree 感知留 CDP fallback 路线,需要时再启
+title: Web Pane Control
+updated: '2026-07-15'
 ---
 
 # Web Pane Control
@@ -117,8 +119,9 @@ MOSHI 桌面壳 (PySide6, apps/ui/moshi)
   示例全部写完整路径 CTML（`<apps.ui_moshi.browse:web_click .../>`），只给正确用法。
 - **调试端口纪律**（继承 reflex-home-layout）：别用本地 dev server 长期占 3000/8000，
   MOSHI 固定连 3000。
-- 待实机验证：完整栈里让 AI 开百度 → read/type/click/scroll 闭环；实测子 channel
-  的真实 CTML 路径（若非 `apps.ui_moshi.browse:*` 需回改 docstring 示例）。
+- 实机验证通过（2026-07-15）：完整栈里 AI 开网页窗 → read/type/click/scroll
+  闭环走通；子 channel 真实 CTML 路径即 `apps.ui_moshi.browse:*`，与 docstring
+  示例一致，无需回改。
 - 本 feature 源于 2026-07-14 与用户的探讨。用户最初担心"改到 MOSHI 层破坏性太大"，
   澄清后接受——关键认知是 iframe 本来就是 MOSHI 那个 QWebEnginePage 的子 frame，
   控制是纯增量旁路，显示层一行不动。
