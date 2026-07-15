@@ -4,8 +4,9 @@ depends: []
 description: 心核 + 轨道 + 毛玻璃窗的主布局：多实例内容窗（内容即实例）、 主窗与心核同心、辅点槽位散布、单窗关闭（RemoveEvent 全链路）。
 milestone: null
 priority: P1
-status: in-progress
-status_note: 焦点窗尺寸分型(data-focus-kind):图片窗随图走+min460/max中间档,web收一档920x560,timer fit-content+字号96;辅点卡去chrome(头部/✕/展开全删,关窗仅剩AI命令),辅点卡放大300→360
+status: completed
+status_note: 主体范围全部落地:多实例内容模型、focus 语义、辅点槽位、web 座位模式、panel 范式接入(agenda/email)、calendar
+  淘汰。遗留:稳定实例 id(索引 key remount + MRU 栈搁置)、orb_mood 待 Topic 原生驱动;焦点模型演进移交 home-layout-stagecraft
 title: Reflex Home Layout
 updated: '2026-07-15'
 ---
