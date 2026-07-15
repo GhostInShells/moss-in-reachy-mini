@@ -1,15 +1,16 @@
 ---
-title: App Dock
-status: in-progress
-priority: P2
 created: 2026-07-14
-updated: 2026-07-14
-depends: [moshi-shell-ui]
-milestone:
-description: >-
-  MOSHI 壳层 MiniDock 从硬编码雏形长成 AppStore 动态发现的 app 状态铭文:
-  按 Mode 白名单,右下角无框文字铭文(状态点 + 小号 mono 短名)只呈现
-  运行中的 app,纯展示不可点。与 HomeLayout panes 定调为正交两层。
+depends:
+- moshi-shell-ui
+description: 'MOSHI 壳层 MiniDock 从硬编码雏形长成 AppStore 动态发现的 app 状态铭文: 按 Mode 白名单,右下角无框文字铭文(状态点
+  + 小号 mono 短名)只呈现 运行中的 app,纯展示不可点。与 HomeLayout panes 定调为正交两层。'
+milestone: null
+priority: P2
+status: completed
+status_note: 核心范围全部落地:dock_model 推导层+单测、_poll_apps 轮询(get_alive_cells 判在线)、AppRail
+  无框铭文 running-only、ShellButtons 分离。延期项:dock↔panes 桥(等第二个 app 面板)、STARTING/ERROR 细粒度(已确认需框架总线暴露,现拿不到)
+title: App Dock
+updated: '2026-07-15'
 ---
 
 # App Dock
