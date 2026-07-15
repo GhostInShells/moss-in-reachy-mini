@@ -7,6 +7,7 @@ apps:
 - sensors/*
 - web/*
 - im/*
+- utility/*
 bringup_apps: [
     # "tools/screen_capture",
     "ui/reflex",
@@ -17,7 +18,8 @@ bringup_apps: [
 #    "games/ai_eye", 
     # "sensors/vision",
     "web/resource_server",
-    "tools/audio_player"
+    "tools/audio_player",
+    "utility/reminder"
 ]
 ctml_version: ''
 description: show模式

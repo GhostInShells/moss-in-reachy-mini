@@ -3,17 +3,22 @@
 Channel commands: add, list, cancel, ack, snooze
 Scheduler: APScheduler 3.x AsyncIOScheduler, one job per reminder
 Persistence: JSON at runtime/reminders.json
+Panel: read-only agenda page + SSE at http://127.0.0.1:20881/ (see panel.html)
 """
+import asyncio
 import sys
 import uuid
 from datetime import datetime, time as dt_time, timedelta, timezone
+from pathlib import Path
 
 import orjson
+from aiohttp import web
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from ghoshell_moss.contracts.configs import ConfigType, YamlConfigStore
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import Priority
@@ -27,6 +32,23 @@ _REINFORCE_DELAYS = (60.0, 120.0, 300.0)
 _REINFORCE_STRENGTH = 120
 _REINFORCE_STRENGTH_STEP = 20
 _REINFORCE_STALE_TIMEOUT = 30.0
+
+# 面板快照里 upcoming 的条数上限；面板是时间线不是全量清单，权威源永远是 reminder:list
+_UPCOMING_CAP = 8
+# 追击链在 pending_acks 快照上打的面板元数据 key。snooze 写回 reminders 前必须剥掉，
+# 不让它们泄漏进 reminders.json
+_PANEL_META_KEYS = ("fired_at", "reinforce_level", "reinforce_total", "next_reinforce_at")
+
+
+class ReminderPanelConfig(ConfigType):
+    """Agenda panel HTTP server（localhost 只读，无鉴权）。端口纪律：避开 3000/8000（reflex/MOSHI）。"""
+
+    host: str = "127.0.0.1"
+    port: int = 20881
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return "reminder_panel"
 
 
 def _parse_scheduled_at(scheduled_at: str, minutes: int) -> datetime:
@@ -120,6 +142,57 @@ def _build_signal(r: dict, *, priority: int, stale_timeout: float, hint: str):
     )
 
 
+def build_snapshot(
+    reminders: list[dict],
+    pending_acks: dict[str, dict],
+    now: datetime,
+    next_runs: dict[str, str] | None = None,
+) -> dict:
+    """构建面板全量状态快照（纯函数，不碰 scheduler）。
+
+    :param next_runs: id → 下次触发时间 ISO。修复「停机期间错过的重复提醒
+        scheduled_at 停留在过去」的显示边缘——caller 从 scheduler jobs 取，
+        这里只在 scheduled_at 已过且为重复提醒时替换显示时间。
+    """
+    next_runs = next_runs or {}
+    upcoming = []
+    for r in sorted(reminders, key=lambda x: _to_utc(datetime.fromisoformat(x["scheduled_at"]))):
+        scheduled_at = r["scheduled_at"]
+        if r.get("repeat") and _to_utc(datetime.fromisoformat(scheduled_at)) < now:
+            scheduled_at = next_runs.get(r["id"], scheduled_at)
+        upcoming.append({
+            "id": r["id"],
+            "title": r["title"],
+            "content": r.get("content", ""),
+            "scheduled_at": scheduled_at,
+            "repeat": r.get("repeat", ""),
+            "priority": int(r.get("priority", Priority.NOTICE)),
+        })
+    pending = [
+        {
+            "id": snap["id"],
+            "title": snap["title"],
+            "priority": int(snap.get("priority", Priority.NOTICE)),
+            "fired_at": snap.get("fired_at", ""),
+            "reinforce_level": int(snap.get("reinforce_level", 0)),
+            "reinforce_total": int(snap.get("reinforce_total", 1)),
+            "next_reinforce_at": snap.get("next_reinforce_at", ""),
+        }
+        for snap in pending_acks.values()
+    ]
+    return {
+        "server_time": now.isoformat(),
+        "upcoming": upcoming[:_UPCOMING_CAP],
+        "upcoming_total": len(upcoming),
+        "pending": pending,
+    }
+
+
+def format_sse_event(event: str, data: dict) -> bytes:
+    """SSE 帧：event + 单行 JSON data + 空行终止。"""
+    return f"event: {event}\ndata: {orjson.dumps(data).decode()}\n\n".encode()
+
+
 async def main(matrix: Matrix) -> None:
     json_path = matrix.cell_workspace.runtime().abspath() / "reminders.json"
 
@@ -129,6 +202,17 @@ async def main(matrix: Matrix) -> None:
     # 快照同时是 snooze 重新排期的数据来源（一次性提醒触发后已从 reminders 移除）。
     pending_acks: dict[str, dict] = {}
     scheduler = AsyncIOScheduler()
+
+    # 面板 SSE 广播：版本计数器 + Event。set() 同步唤醒当前所有 waiter 后立即 clear() 重臂，
+    # SSE handler 靠 sent != panel_version 补漏 set/clear 间隙，不会丢更新。
+    panel_version = 0
+    panel_changed = asyncio.Event()
+
+    def _notify() -> None:
+        nonlocal panel_version
+        panel_version += 1
+        panel_changed.set()
+        panel_changed.clear()
 
     def _load() -> None:
         nonlocal reminders
@@ -153,6 +237,7 @@ async def main(matrix: Matrix) -> None:
 
     def _save() -> None:
         json_path.write_bytes(orjson.dumps(reminders, option=orjson.OPT_INDENT_2))
+        _notify()
 
     async def _fire_signal(r: dict) -> None:
         signal = _build_signal(
@@ -169,8 +254,13 @@ async def main(matrix: Matrix) -> None:
         )
         matrix.session.add_signal(signal)
 
-        # 第一级强化；后续级别由 _fire_reinforce_signal 链式接力
+        # 第一级强化；后续级别由 _fire_reinforce_signal 链式接力。
+        # 面板元数据（fired_at/reinforce_*）就地打在快照上——追击链传的是同一个 dict，
+        # pending_acks 视图随之更新，面板由此渲染红点与追击强度。
         snapshot = dict(r)
+        snapshot["fired_at"] = datetime.now(timezone.utc).isoformat()
+        snapshot["reinforce_level"] = 0
+        snapshot["reinforce_total"] = _reinforce_count(int(r.get("priority", Priority.NOTICE)))
         pending_acks[r["id"]] = snapshot
         _schedule_reinforce(snapshot, 0)
 
@@ -185,6 +275,7 @@ async def main(matrix: Matrix) -> None:
 
     def _schedule_reinforce(snapshot: dict, level: int) -> None:
         run_at = datetime.now(timezone.utc) + timedelta(seconds=_REINFORCE_DELAYS[level])
+        snapshot["next_reinforce_at"] = run_at.isoformat()
         scheduler.add_job(
             _fire_reinforce_signal,
             trigger=DateTrigger(run_date=run_at),
@@ -220,6 +311,8 @@ async def main(matrix: Matrix) -> None:
         matrix.session.add_signal(reinf)
         if not is_last:
             _schedule_reinforce(snapshot, level + 1)
+            snapshot["reinforce_level"] = level + 1
+        _notify()
 
     def _schedule_reminder(r: dict) -> bool:
         try:
@@ -245,6 +338,70 @@ async def main(matrix: Matrix) -> None:
     _save()
 
     scheduler.start()
+
+    # ── Agenda 面板 HTTP server（极薄：静态页 + SSE + health）──────────────────
+    # aiohttp TCPSite 是当前 loop 上的普通 task，与 APScheduler、channel 命令单循环共存：
+    # 无 mutation 跨 await，SSE handler 读 reminders/pending_acks 天然一致，无锁。
+    panel_conf = YamlConfigStore(matrix.cell_workspace.configs()).get_or_create(ReminderPanelConfig())
+
+    def _stale_recurring_next_runs() -> dict[str, str]:
+        """停机期间错过的重复提醒 scheduled_at 停在过去——从活 job 取真实的下次触发时间。"""
+        now = datetime.now(timezone.utc)
+        result = {}
+        for r in reminders:
+            if r.get("repeat") and _to_utc(datetime.fromisoformat(r["scheduled_at"])) < now:
+                job = scheduler.get_job(r["id"])
+                if job and job.next_run_time:
+                    result[r["id"]] = job.next_run_time.isoformat()
+        return result
+
+    async def _handle_index(request: web.Request) -> web.StreamResponse:
+        # 逐请求读文件：改 panel.html 刷新浏览器即生效，无需重启 app
+        return web.FileResponse(Path(__file__).parent / "panel.html")
+
+    async def _handle_health(request: web.Request) -> web.Response:
+        # CORS 头供 reflex 侧 tickAgenda 探活（no-cors fetch 本不需要，但保持 console 干净）
+        return web.json_response({"status": "ok"}, headers={"Access-Control-Allow-Origin": "*"})
+
+    async def _handle_events(request: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Access-Control-Allow-Origin": "*",
+        })
+        await resp.prepare(request)
+        await resp.write(b"retry: 3000\n\n")
+        sent = -1
+        try:
+            while True:
+                if sent != panel_version:
+                    sent = panel_version
+                    snap = build_snapshot(
+                        reminders, pending_acks,
+                        datetime.now(timezone.utc),
+                        _stale_recurring_next_runs(),
+                    )
+                    await resp.write(format_sse_event("state", snap))
+                try:
+                    await asyncio.wait_for(panel_changed.wait(), timeout=25)
+                except TimeoutError:
+                    await resp.write(b": keep-alive\n\n")
+        except ConnectionError:
+            return resp
+
+    http_app = web.Application()
+    http_app.router.add_get("/", _handle_index)
+    http_app.router.add_get("/events", _handle_events)
+    http_app.router.add_get("/health", _handle_health)
+    runner = web.AppRunner(http_app)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, panel_conf.host, panel_conf.port)
+        await site.start()
+        print(f"[reminder] panel at http://{panel_conf.host}:{panel_conf.port}/", file=sys.stderr)
+    except OSError as e:
+        # bind 失败降级为无面板，不杀信号基础设施；reflex 侧显示「面板离线」卡
+        print(f"[reminder] panel bind failed {panel_conf.host}:{panel_conf.port}: {e}", file=sys.stderr)
 
     channel = new_channel(
         name="reminder",
@@ -324,6 +481,7 @@ async def main(matrix: Matrix) -> None:
         :param reminder_id: 提醒 ID（见上下文中的「待确认」列表）
         """
         pending_acks.pop(reminder_id, None)
+        _notify()
         try:
             scheduler.remove_job(f"reinforce_{reminder_id}")
             return f"已确认提醒 [{reminder_id}]，强化追击已终止"
@@ -357,6 +515,8 @@ async def main(matrix: Matrix) -> None:
                 return "重复提醒只能推迟已播报的这一次；要调整周期请 cancel 后重新 add"
             # 只影响本次触发：独立一次性 job 重走提醒流程，不动原 cron/interval job
             snoozed = dict(snapshot)
+            for k in _PANEL_META_KEYS:
+                snoozed.pop(k, None)
             snoozed["scheduled_at"] = run_at.isoformat()
             scheduler.add_job(
                 _fire_signal,
@@ -366,12 +526,16 @@ async def main(matrix: Matrix) -> None:
                 replace_existing=True,
                 misfire_grace_time=60,
             )
+            _notify()  # pending_acks 已 pop 但本分支不落盘，显式通知面板
             return f"已推迟本次提醒：{target['title']}，{local} 再提醒（重复规则不变）"
 
         # 一次性提醒：写回 reminders 重挂主 job，落盘后重启也不丢
         entry = next((x for x in reminders if x["id"] == reminder_id), None)
         if entry is None:
             entry = dict(target)
+            # 快照可能带追击链打的面板元数据，剥掉再落盘
+            for k in _PANEL_META_KEYS:
+                entry.pop(k, None)
             reminders.append(entry)
         entry["scheduled_at"] = run_at.isoformat()
         _save()
@@ -426,6 +590,7 @@ async def main(matrix: Matrix) -> None:
     try:
         await matrix.provide_channel(channel)
     finally:
+        await runner.cleanup()
         scheduler.shutdown(wait=False)
 
 

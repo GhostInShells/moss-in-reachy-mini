@@ -164,6 +164,11 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
     def focus_index(self) -> int:
         return self._parse_focus()[1]
 
+    @rx.var(deps=["panes"])
+    def agenda_url(self) -> str:
+        """agenda 面板 iframe 源:PaneSpec 默认值即服务发现(reminder app 自带面板)。"""
+        return next((p.url for p in self.panes if p.id == "agenda"), "")
+
     @rx.var(deps=["focus", "texts"])
     def focus_text(self) -> str:
         kind, idx = self._parse_focus()

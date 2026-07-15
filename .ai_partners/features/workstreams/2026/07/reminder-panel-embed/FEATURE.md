@@ -1,15 +1,16 @@
 ---
-title: Reminder Panel Embed
-status: draft
-priority: P2
 created: 2026-07-14
-updated: 2026-07-14
-depends: [reflex-home-layout, reminder-app]
-milestone:
-description: >-
-  reminder app 自带只读面板页,经 HomeLayout 具名 shell pane 以 iframe 内嵌上
-  reflex/moshi 舞台:接下来的安排时间线 + 到期/追击/待确认的视觉联动。
-  「App 自带面板」范式的第一例;顺带淘汰 calendar pane。
+depends:
+- reflex-home-layout
+- reminder-app
+description: reminder app 自带只读面板页,经 HomeLayout 具名 shell pane 以 iframe 内嵌上 reflex/moshi
+  舞台:接下来的安排时间线 + 到期/追击/待确认的视觉联动。 「App 自带面板」范式的第一例;顺带淘汰 calendar pane。
+milestone: null
+priority: P2
+status: completed
+status_note: 实机验收通过:agenda 面板内嵌上台,calendar 淘汰;App 自带面板范式第一例落地
+title: Reminder Panel Embed
+updated: '2026-07-15'
 ---
 
 # Reminder Panel Embed
@@ -92,6 +93,29 @@ timer pane 是两套平行计时。理想态:一条 add 同时获得信号(到�
   reminder 面板自身端口在配置里定一个避开常用位的默认值。
 - docstring 即 prompt 纪律:agenda pane 在 LAYOUT.md 里只需一句
   `set_focus t="agenda"` 的语义说明(打开「接下来的安排」面板),完整路径 CTML。
+
+### 落地记录(2026-07-15)
+
+- 端口 **20881**(`ReminderPanelConfig`,resource_server 占 20880);aiohttp
+  `AppRunner`/`TCPSite` 与命令/scheduler/SSE 同 loop 共存,bind 失败降级为无面板
+  不杀信号基础设施——Open Question #1 落定。
+- 追击级别补录:`pending_acks[id]` 与追击链共享同一 snapshot dict,就地打
+  `fired_at`/`reinforce_level`/`reinforce_total`/`next_reinforce_at`;snooze
+  一次性写回 `reminders` 前 pop 掉这四个 key 防泄漏进 reminders.json。
+- SSE 为版本计数器 + 全量快照(<4KB,全量即 resync);`retry: 3000` + 25s
+  keep-alive 注释帧;客户端断连 `except ConnectionError` 静默回收。
+- 空态 = 当前日期+星期大字 + 「暂无安排」——Open Question #2 落定,
+  calendar「今天几号」残余职能落在这里;calendar pane 已整体淘汰
+  (panes/components/orb.js tickCalendar/home.css `.cal-*`/LAYOUT.md/tests)。
+- 离线检测选型:orb.js `tickAgenda()` 客户端周期探活(5s 节流 + in-flight
+  防重入,`fetch(url+'health', no-cors)`),窗口开着时 app 死/活都能切换
+  离线卡并重设 iframe src 复活 SSE;orb.js VER 10→11。
+- FEATURE.md 上方 `.focus-iframe`/`.aux-iframe` 为过时词汇:agenda 是单实例
+  bare-id focus pane,无辅点、不进 web seat 层,直接 `.agenda-iframe`。
+- 运行环境:app venv 下 `MOSS.modes.default.providers` 因缺 `reachy_mini` SDK
+  import 失败,被 manifest 扫描静默吞掉 → bootstrap `ResourceRegistry` KeyError
+  (预存 bug,未修);实测用 `--mode show_moshi` 启动,并给 show_moshi MODE.md
+  apps 白名单加了 `- utility/*`。
 
 ## Open Questions
 

@@ -42,7 +42,8 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
 - timer: 倒计时。值格式 `"秒"` 或 `"秒:标签"`,
   `<apps.ui_reflex:set_timer t="300:泡面"/>` 启动倒计时并自动弹出计时窗,
   归零时脉冲提示;`<apps.ui_reflex:clear_timer/>` 停止并清零。
-- 日历: 无独立命令,`<apps.ui_reflex:set_focus t="calendar"/>` 打开当月日历
-  (自动高亮今天),`<apps.ui_reflex:clear_focus/>` 收起。
+- 日程: 无独立命令,`<apps.ui_reflex:set_focus t="agenda"/>` 打开「接下来的安排」
+  面板(提醒时间线,由 reminder app 提供;查询/修改提醒走 apps.reminder 命令,
+  不要读屏),`<apps.ui_reflex:clear_focus/>` 收起。
 - panes: 面板类型注册表(list[PaneSpec] JSON),可运行时增删自定义类型;
   ring 字段决定轨道图标在内环(0)还是外环(1)。

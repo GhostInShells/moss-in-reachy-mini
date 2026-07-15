@@ -6,7 +6,7 @@
 import reflex as rx
 
 from viewkit.layouts.home.panes import (
-    GLYPH_CALENDAR,
+    GLYPH_AGENDA,
     GLYPH_FILE,
     GLYPH_FOLDER,
     GLYPH_IMAGE,
@@ -25,7 +25,7 @@ def pane_glyph(pane) -> rx.Component:
         ("video", rx.html(GLYPH_VIDEO)),
         ("web", rx.html(GLYPH_WEB)),
         ("folder", rx.html(GLYPH_FOLDER)),
-        ("calendar", rx.html(GLYPH_CALENDAR)),
+        ("agenda", rx.html(GLYPH_AGENDA)),
         ("timer", rx.html(GLYPH_TIMER)),
         rx.text(pane.icon),
     )
@@ -211,9 +211,25 @@ def _folder_body(cls) -> rx.Component:
     )
 
 
-def _calendar_body(cls) -> rx.Component:
-    # 空容器:月网格由 orb.js tickCalendar 填充,跨天/跨月自动重绘
-    return rx.box(id="home-calendar", class_name="focus-calendar")
+def _agenda_offline_card() -> rx.Component:
+    """面板离线降级卡:reminder app 未运行时替代 iframe(orb.js tickAgenda 探活切换)。"""
+    return rx.box(
+        rx.box(rx.html(GLYPH_AGENDA), class_name="web-blocked-glyph"),
+        rx.text("面板离线", class_name="web-blocked-title"),
+        rx.text("reminder app 未运行", class_name="web-blocked-url"),
+        class_name="web-blocked agenda-offline-card",
+    )
+
+
+def _agenda_body(cls) -> rx.Component:
+    """日程面板:reminder app 自带页面直接 iframe 内嵌(App 自带面板范式)。
+    只读展示,宿主侧 pointer-events 拒交互;离线态由 tickAgenda 客户端探活驱动。"""
+    return rx.box(
+        rx.el.iframe(src=cls.agenda_url, class_name="agenda-iframe"),
+        _agenda_offline_card(),
+        class_name="focus-agenda",
+        custom_attrs={"data-agenda-url": cls.agenda_url},
+    )
 
 
 def _timer_body(cls) -> rx.Component:
@@ -234,7 +250,7 @@ def _focus_window(cls) -> rx.Component:
         ("video", _glass_window(_video_body(cls))),
         ("web", _glass_window(_web_body(cls))),
         ("folder", _glass_window(_folder_body(cls))),
-        ("calendar", _glass_window(_calendar_body(cls))),
+        ("agenda", _glass_window(_agenda_body(cls))),
         ("timer", _glass_window(_timer_body(cls))),
         # 未知 pane(运行时新增):通用壳窗口
         _glass_window(rx.text("此面板暂无渲染器", class_name="win-empty")),

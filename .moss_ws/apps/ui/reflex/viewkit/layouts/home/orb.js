@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 10;
+  var VER = 11;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -388,7 +388,7 @@
     layoutWebFrames();
     wireWebLoading();
     tickClock();
-    tickCalendar();
+    tickAgenda();
     tickTimer();
   }
 
@@ -401,29 +401,35 @@
     if (el.textContent !== s) el.textContent = s;
   }
 
-  // ── 当月日历：跨天/跨月自动重建网格（页面可能连续跑数天，"今天"不能冻结）──
-  var DOW = ['一', '二', '三', '四', '五', '六', '日'];
-  function tickCalendar() {
-    var el = document.getElementById('home-calendar');
+  // ── 日程面板探活：reminder app 死活由客户端周期 fetch /health 感知 ──
+  // 窗口开着时 app 死掉/复活都要能切换离线卡,一次性 server probe 做不到。
+  // 5s 自节流 + in-flight 防重入;pane 未挂载时零探测流量。
+  function tickAgenda() {
+    var el = document.querySelector('.focus-agenda');
     if (!el) return;
-    var d = new Date();
-    var key = d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
-    if (el.dataset.day === key) return;
-    el.dataset.day = key;
-    var y = d.getFullYear(), m = d.getMonth(), today = d.getDate();
-    var html = '<div class="cal-head">' + y + ' 年 ' + (m + 1) + ' 月</div><div class="cal-grid">';
-    for (var i = 0; i < 7; i++) html += '<div class="cal-dow">' + DOW[i] + '</div>';
-    // 周一起始：first = 当月 1 号在网格中的列偏移
-    var first = (new Date(y, m, 1).getDay() + 6) % 7;
-    var start = new Date(y, m, 1 - first);
-    for (var c = 0; c < 42; c++) {
-      var day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + c);
-      var cls = 'cal-day';
-      if (day.getMonth() !== m) cls += ' cal-out';
-      else if (day.getDate() === today) cls += ' cal-today';
-      html += '<div class="' + cls + '">' + day.getDate() + '</div>';
-    }
-    el.innerHTML = html + '</div>';
+    var st = window.__mossHomeAgenda || (window.__mossHomeAgenda = { last: 0, busy: false });
+    var now = Date.now();
+    if (st.busy || now - st.last < 5000) return;
+    var url = el.dataset.agendaUrl;
+    if (!url) return;
+    st.busy = true;
+    st.last = now;
+    fetch(url + 'health', { mode: 'no-cors', cache: 'no-store' })
+      .then(function () {
+        st.busy = false;
+        var cur = document.querySelector('.focus-agenda');
+        if (cur && cur.classList.contains('agenda-offline')) {
+          cur.classList.remove('agenda-offline');
+          // 离线期 SSE 已死,重设 src 让 iframe 重连复活
+          var frame = cur.querySelector('.agenda-iframe');
+          if (frame) frame.src = cur.dataset.agendaUrl;
+        }
+      })
+      .catch(function () {
+        st.busy = false;
+        var cur = document.querySelector('.focus-agenda');
+        if (cur) cur.classList.add('agenda-offline');
+      });
   }
 
   // ── 倒计时：deadline 制（免疫隐藏页 setInterval 节流），状态存全局续显 ──

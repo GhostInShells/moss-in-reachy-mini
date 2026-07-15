@@ -217,9 +217,9 @@ def test_focus_valid_index_untouched():
 
 def test_bare_focus_untouched_by_content():
     # 裸 id 焦点（空窗/自定义 shell pane）不被同类内容事件劫持…
-    st = FakeState(focus="calendar", texts=["a"])
+    st = FakeState(focus="agenda", texts=["a"])
     st._sync_focus(SetEvent(field="texts", data="a"))
-    assert st.focus == "calendar"
+    assert st.focus == "agenda"
 
 
 def test_bare_content_focus_repair():
@@ -447,7 +447,7 @@ def test_content_map_consistency():
 def test_default_panes_have_builtin_renderers():
     # 默认 pane 的 kind 均有内置渲染分支（_focus_window 的 rx.match 各臂）
     assert [p.kind for p in DEFAULT_PANES] == [
-        "text", "image", "video", "web", "folder", "calendar", "timer",
+        "text", "image", "video", "web", "folder", "agenda", "timer",
     ]
 
 
@@ -455,12 +455,13 @@ def test_default_pane_rings():
     # 内环(0) = 流式内容，外环(1) = 窗口/工具
     assert {p.id: p.ring for p in DEFAULT_PANES} == {
         "text": 0, "image": 0, "video": 0,
-        "web": 1, "folder": 1, "calendar": 1, "timer": 1,
+        "web": 1, "folder": 1, "agenda": 1, "timer": 1,
     }
 
 
 def test_pane_spec_defaults():
-    p = PaneSpec(id="calendar", label="日历")
+    p = PaneSpec(id="foo", label="自定义")
     assert p.kind == "shell"
     assert p.icon == "·"
     assert p.ring == 0
+    assert p.url == ""

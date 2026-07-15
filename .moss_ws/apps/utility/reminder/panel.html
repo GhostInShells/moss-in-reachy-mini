@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<!-- Agenda 面板 — reminder app 自带只读页,经 HomeLayout agenda pane iframe 内嵌。
+     零交互(最终形态无键鼠);倒计时 deadline 制推演,不信任 tick 节奏
+     (QtWebEngine 隐藏页节流,继承 home orb.js 教训);SSE 全量快照即 resync。
+     视觉手工对齐 home.css:实色卡面(iframe 内 backdrop-filter 无物可糊),900px 设计宽。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>接下来的安排</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: radial-gradient(120% 120% at 50% 30%, #0b0d20 0%, #04050e 70%);
+    color: #e8eaff;
+    font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+    overflow: hidden;
+    user-select: none;
+    cursor: default;
+  }
+  .wrap {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 36px 44px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .hd {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 24px;
+  }
+  .eyebrow {
+    font-size: 12px;
+    letter-spacing: 0.42em;
+    color: rgba(180, 188, 235, 0.55);
+  }
+  .hd-date {
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    color: rgba(170, 178, 225, 0.6);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── 待确认区:没听到的提醒在屏幕上留痕 ── */
+  .pending { margin-bottom: 20px; }
+  .p-item {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 18px;
+    border-radius: 14px;
+    background: rgba(18, 20, 40, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    margin-bottom: 10px;
+  }
+  .p-dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: #ff5468;
+    flex: none;
+    animation: dotpulse 2s ease-in-out infinite;
+  }
+  @keyframes dotpulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 84, 104, 0.55); }
+    50%      { box-shadow: 0 0 0 9px rgba(255, 84, 104, 0); }
+  }
+  .p-title { font-size: 18px; font-weight: 600; flex: 1; }
+  .p-meta {
+    font-size: 13px;
+    color: rgba(180, 188, 235, 0.6);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  /* 追击升级:底色变暖、脉冲加快、标题告警色 */
+  .esc-1 { background: rgba(60, 26, 40, 0.86); border-color: rgba(255, 84, 104, 0.18); }
+  .esc-1 .p-dot { animation-duration: 1.2s; }
+  .esc-2 { background: rgba(78, 26, 42, 0.9); border-color: rgba(255, 84, 104, 0.34); }
+  .esc-2 .p-dot { animation-duration: 0.7s; }
+  .esc-2 .p-title { color: #ff8a97; }
+
+  /* ── 时间线 ── */
+  .timeline { flex: 1; overflow: hidden; }
+  .t-item {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 12px 18px;
+    border-radius: 12px;
+  }
+  .t-time {
+    font-size: 17px;
+    font-variant-numeric: tabular-nums;
+    color: rgba(190, 198, 240, 0.85);
+    width: 88px;
+    flex: none;
+  }
+  .t-time.warn { color: #ffb36b; }
+  .t-title { font-size: 17px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .t-sub { font-size: 13px; color: rgba(170, 178, 225, 0.5); margin-top: 2px;
+           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .t-tag {
+    font-size: 12px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: rgba(120, 140, 255, 0.12);
+    color: rgba(178, 190, 245, 0.75);
+    flex: none;
+    letter-spacing: 0.08em;
+  }
+  .t-count {
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+    color: rgba(190, 198, 240, 0.7);
+    flex: none;
+    min-width: 76px;
+    text-align: right;
+  }
+
+  /* 最近一条:放大 + 大号实时倒计时 */
+  .t-next {
+    background: rgba(18, 20, 40, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 16px;
+    padding: 20px 22px;
+    margin-bottom: 14px;
+  }
+  .t-next .t-title { font-size: 22px; font-weight: 600; }
+  .t-next .t-count { font-size: 46px; font-weight: 300; color: #e8eaff; min-width: 0; letter-spacing: 0.02em; }
+  /* 到期脉冲:语音播报的视觉对应物;下一条快照会把它挪进待确认区 */
+  .t-item.due {
+    animation: duepulse 1s ease-in-out infinite;
+    border-color: rgba(255, 84, 104, 0.5);
+  }
+  @keyframes duepulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 84, 104, 0.35); }
+    50%      { box-shadow: 0 0 26px 4px rgba(255, 84, 104, 0.18); }
+  }
+
+  /* 跨天收合行 */
+  .t-day-row {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 10px 18px;
+    color: rgba(170, 178, 225, 0.55);
+    font-size: 14px;
+  }
+  .t-day-label { width: 88px; flex: none; color: rgba(190, 198, 240, 0.7); }
+  .t-more {
+    padding: 10px 18px;
+    font-size: 13px;
+    color: rgba(170, 178, 225, 0.45);
+  }
+
+  /* ── 空态:当前日期大字(calendar「今天几号」的残余职能)── */
+  .empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+  }
+  .empty-date {
+    font-size: 26px;
+    letter-spacing: 0.28em;
+    color: rgba(210, 216, 250, 0.85);
+    font-variant-numeric: tabular-nums;
+  }
+  .empty-hint {
+    font-size: 14px;
+    letter-spacing: 0.3em;
+    color: rgba(170, 178, 225, 0.4);
+  }
+
+  /* ── 断连徽标(SSE 掉线;app 整个不在时是 reflex 侧离线卡的事)── */
+  .offline {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 12px;
+    letter-spacing: 0.2em;
+    padding: 6px 16px;
+    border-radius: 999px;
+    background: rgba(60, 26, 40, 0.9);
+    color: rgba(255, 150, 160, 0.85);
+    border: 1px solid rgba(255, 84, 104, 0.25);
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hd">
+    <span class="eyebrow">接下来的安排</span>
+    <span class="hd-date" id="hd-date"></span>
+  </header>
+  <section id="pending" class="pending" hidden></section>
+  <section id="timeline" class="timeline" hidden></section>
+  <div id="empty" class="empty" hidden>
+    <div class="empty-date" id="empty-date"></div>
+    <div class="empty-hint">暂无安排</div>
+  </div>
+</div>
+<div id="offline" class="offline" hidden>连接中断,重连中…</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var elPending = document.getElementById('pending');
+  var elTimeline = document.getElementById('timeline');
+  var elEmpty = document.getElementById('empty');
+  var elOffline = document.getElementById('offline');
+  var elHdDate = document.getElementById('hd-date');
+  var elEmptyDate = document.getElementById('empty-date');
+
+  var clockOffset = 0;   // server_time − Date.now(),每条快照重算
+  var dayKey = '';
+
+  var WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  var REPEAT_LABELS = { daily: '每天', weekday: '工作日' };
+
+  function now() { return Date.now() + clockOffset; }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function repeatLabel(r) {
+    if (!r) return '';
+    if (REPEAT_LABELS[r]) return REPEAT_LABELS[r];
+    var m = /^interval:(\d+)([mh])$/.exec(r);
+    if (m) return '每' + m[1] + (m[2] === 'h' ? '小时' : '分钟');
+    return r;
+  }
+
+  function fmtHM(d) {
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function startOfDay(d) {
+    var c = new Date(d);
+    c.setHours(0, 0, 0, 0);
+    return c.getTime();
+  }
+
+  function dayLabel(d, today) {
+    var diff = Math.round((startOfDay(d) - startOfDay(today)) / 86400000);
+    if (diff === 1) return '明天';
+    if (diff === 2) return '后天';
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+
+  // 倒计时格式:12h 内才显示;>=1h 用 H:MM:SS,否则 MM:SS
+  function fmtCountdown(ms) {
+    if (ms > 12 * 3600000) return '';
+    if (ms < 0) ms = 0;
+    var s = Math.floor(ms / 1000);
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    var mm = String(m).padStart(2, '0'), ss = String(sec).padStart(2, '0');
+    return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+  }
+
+  function fmtSince(ms) {
+    var min = Math.floor(ms / 60000);
+    if (min < 1) return '刚刚播报';
+    if (min < 60) return '已播报 ' + min + ' 分钟';
+    return '已播报 ' + Math.floor(min / 60) + ' 小时';
+  }
+
+  // ── 快照 → DOM 重建(仅 SSE state 事件触发;时间只写 data-*,渲染交给 rAF)──
+  function render(snap) {
+    clockOffset = Date.parse(snap.server_time) - Date.now();
+    var t = new Date(now());
+
+    var pending = snap.pending || [];
+    var upcoming = snap.upcoming || [];
+
+    elPending.hidden = pending.length === 0;
+    var ph = '';
+    pending.forEach(function (p) {
+      // esc-N 上限 2:视觉只分三档,更长的序列并到最强档
+      var escLevel = Math.min(p.reinforce_level || 0, 2);
+      ph += '<div class="p-item esc-' + escLevel + '"' +
+            ' data-fired-at="' + Date.parse(p.fired_at || '') + '"' +
+            ' data-next-reinforce="' + Date.parse(p.next_reinforce_at || '') + '">' +
+            '<span class="p-dot"></span>' +
+            '<span class="p-title">' + esc(p.title) + '</span>' +
+            '<span class="p-meta"></span></div>';
+    });
+    elPending.innerHTML = ph;
+
+    var isEmpty = pending.length === 0 && upcoming.length === 0;
+    elEmpty.hidden = !isEmpty;
+    elTimeline.hidden = isEmpty;
+
+    var th = '';
+    if (!isEmpty) {
+      var todayStart = startOfDay(t);
+      var first = true;
+      var dayGroups = {};   // 非今天的按天收合
+      var dayOrder = [];
+
+      upcoming.forEach(function (r) {
+        var d = new Date(Date.parse(r.scheduled_at));
+        if (startOfDay(d) === todayStart) {
+          var cls = first ? 't-item t-next' : 't-item';
+          var timeCls = r.priority >= 2 ? 't-time warn' : 't-time';
+          th += '<div class="' + cls + '" data-deadline="' + d.getTime() + '">' +
+                '<span class="' + timeCls + '">' + fmtHM(d) + '</span>' +
+                '<span class="t-title">' + esc(r.title) +
+                (r.content ? '<div class="t-sub">' + esc(r.content) + '</div>' : '') +
+                '</span>' +
+                (r.repeat ? '<span class="t-tag">' + esc(repeatLabel(r.repeat)) + '</span>' : '') +
+                '<span class="t-count"></span></div>';
+          first = false;
+        } else {
+          var key = startOfDay(d);
+          if (!dayGroups[key]) { dayGroups[key] = []; dayOrder.push(key); }
+          dayGroups[key].push(r);
+        }
+      });
+
+      dayOrder.forEach(function (key) {
+        var items = dayGroups[key];
+        var d0 = new Date(Date.parse(items[0].scheduled_at));
+        th += '<div class="t-day-row">' +
+              '<span class="t-day-label">' + dayLabel(d0, t) + '</span>' +
+              '<span>' + items.length + ' 条 · 最早 ' + fmtHM(d0) + ' ' + esc(items[0].title) + '</span>' +
+              '</div>';
+      });
+
+      if (snap.upcoming_total > upcoming.length) {
+        th += '<div class="t-more">…还有 ' + (snap.upcoming_total - upcoming.length) + ' 条</div>';
+      }
+    }
+    elTimeline.innerHTML = th;
+
+    dayKey = '';   // 强制 rAF 下一帧重写日期
+  }
+
+  // ── rAF 时间循环:只算时间不动结构;格式化串变了才写 DOM ──
+  function tick() {
+    var n = now();
+    var t = new Date(n);
+
+    var key = t.getFullYear() + '-' + t.getMonth() + '-' + t.getDate();
+    if (key !== dayKey) {
+      dayKey = key;
+      var dateStr = (t.getMonth() + 1) + '月' + t.getDate() + '日 · ' + WEEKDAYS[t.getDay()];
+      elHdDate.textContent = dateStr;
+      elEmptyDate.textContent = t.getFullYear() + '年' + (t.getMonth() + 1) + '月' + t.getDate() + '日 · 星期' + WEEKDAYS[t.getDay()].slice(1);
+    }
+
+    var items = elTimeline.querySelectorAll('.t-item');
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i];
+      var deadline = +el.dataset.deadline;
+      var remaining = deadline - n;
+      var countEl = el.querySelector('.t-count');
+      var text = i === 0 ? fmtCountdown(remaining) : '';
+      if (countEl.textContent !== text) countEl.textContent = text;
+      if (remaining <= 0) el.classList.add('due');
+      else el.classList.remove('due');
+    }
+
+    var pitems = elPending.querySelectorAll('.p-item');
+    for (var j = 0; j < pitems.length; j++) {
+      var pel = pitems[j];
+      var fired = +pel.dataset.firedAt;
+      var nextR = +pel.dataset.nextReinforce;
+      var meta = isNaN(fired) ? '' : fmtSince(n - fired);
+      if (!isNaN(nextR) && nextR > n) {
+        meta += ' · 追击 ' + fmtCountdown(nextR - n);
+      }
+      var metaEl = pel.querySelector('.p-meta');
+      if (metaEl.textContent !== meta) metaEl.textContent = meta;
+    }
+
+    requestAnimationFrame(tick);
+  }
+
+  var es = new EventSource('/events');
+  es.addEventListener('state', function (e) {
+    try { render(JSON.parse(e.data)); } catch (err) { /* 坏帧丢弃,等下一条 */ }
+  });
+  es.onerror = function () { elOffline.hidden = false; };
+  es.onopen = function () { elOffline.hidden = true; };
+
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
