@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtCore import (
-    QEasingCurve, QPropertyAnimation, QTimer, Qt, QUrl, Signal,
+    QEasingCurve, QEvent, QPropertyAnimation, QTimer, Qt, QUrl, Signal,
 )
 from PySide6.QtGui import QColor, QKeySequence, QPainterPath, QRegion, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
@@ -185,6 +185,7 @@ class StageContainer(QWidget):
         self.shell_buttons.toolbox_requested.connect(self.toolbox.toggle)
         self.shell_buttons.input_requested.connect(self.input_bar.toggle)
         self.rail.items_changed.connect(self._position_rail)
+        self.subtitle.installEventFilter(self)
 
     def _position_rail(self) -> None:
         # 功能钮贴右下角落；状态铭文在其上方右对齐
@@ -208,40 +209,50 @@ class StageContainer(QWidget):
             pip.move(x, y)
             pip.raise_()
             y += pip.height() + 10
-        # 时间线浮层：左下角、贴底向上生长，底缘让开输入条/字幕纵区
-        tl_width = min(int(self.width() * 0.5), 680)
-        tl_height = min(int(self.height() * 0.45), 380)
-        tl_bottom = (
-            self.height() - self.subtitle.height() - 20
-            - self.input_bar.height() - 8 - 12
-        )
-        self.timeline.setGeometry(
-            theme.PIP_INSET, tl_bottom - tl_height, tl_width, tl_height,
-        )
-        self.timeline.raise_()
         self._position_rail()
         # 工具箱抽屉：贴右缘（收起时停在右缘外）
         self.toolbox.update_geometry(self.width(), self.height())
         if self.toolbox.is_open:
             self.toolbox.raise_()
-        # 字幕居中贴底
-        width = min(int(self.width() * 0.62), 760)
+        self._layout_overlays()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
+        # 字幕显隐变化时重排左下列，隐藏的不再占位
+        if obj is self.subtitle and event.type() in (
+            QEvent.Type.Show, QEvent.Type.Hide,
+        ):
+            self._layout_overlays()
+        return super().eventFilter(obj, event)
+
+    def _layout_overlays(self) -> None:
+        """左下列（时间线/字幕）+ 输入条布局，只给实际可见的浮层让位。"""
+        col_width = min(int(self.width() * 0.32), 460)
+        bottom = self.height() - 20
+        # 字幕：左下角贴底（与时间线同列同宽）
         self.subtitle.setGeometry(
-            (self.width() - width) // 2,
+            theme.PIP_INSET,
             self.height() - self.subtitle.height() - 20,
-            width,
+            col_width,
             self.subtitle.height(),
         )
         self.subtitle.raise_()
-        # 输入条：字幕条上方 8px，同宽居中
+        if self.subtitle.isVisible():
+            bottom -= self.subtitle.height() + 8
+        # 输入条：底部居中悬浮，与左下列互不影响
+        ib_width = min(int(self.width() * 0.62), 760)
         self.input_bar.setGeometry(
-            (self.width() - width) // 2,
-            self.height() - self.subtitle.height() - 20
-            - self.input_bar.height() - 8,
-            width,
+            (self.width() - ib_width) // 2,
+            self.height() - 20 - self.input_bar.height(),
+            ib_width,
             self.input_bar.height(),
         )
         self.input_bar.raise_()
+        # 时间线：字幕上方贴底向上生长
+        tl_height = min(int(self.height() * 0.45), 380)
+        self.timeline.setGeometry(
+            theme.PIP_INSET, bottom - tl_height, col_width, tl_height,
+        )
+        self.timeline.raise_()
 
 
 class MoshiWindow(QMainWindow):
@@ -401,15 +412,12 @@ def _run_demo() -> None:
     window = MoshiWindow()
     window.show()
 
-    vision = window.stage.pips.get("vision")
     step = 0
 
     def feed() -> None:
         nonlocal step
         slot_id, delta = _DEMO_FEED[step % len(_DEMO_FEED)]
         window.feed_slot(slot_id, delta)
-        if vision:
-            vision.set_frame(None)
         window.subtitle.append_text(delta)
         step += 1
 
