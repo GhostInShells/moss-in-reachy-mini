@@ -6,8 +6,8 @@ description: HomeLayout 焦点模型进阶：体量分级（舞台/并列/悬浮
   壳/台渲染分界。
 milestone: null
 priority: P2
-status: in-progress
-status_note: 瞬时强调三件套落地(VER18):强调原语glow/pulse/flash + timer末10秒脉冲/归零全屏光效 + ping命令点名任意窗,126测试全绿,待实机复验
+status: completed
+status_note: 实机复验通过(VER18):平铺断点无需调、悬浮卡与降级辅点不区分,瞬时强调三件套落地完成
 title: Home Layout Stagecraft
 updated: '2026-07-15'
 ---
@@ -247,9 +247,8 @@ reflex-home-layout 落地了多实例内容窗与「单主窗 + N 辅点」焦�
 
 ## Open Questions
 
-- 平铺几何已收敛为「格几何按数量 + 窗自适应贴内容」两级制(2026-07-15 二轮),
-  --cw/--ch 断点参数(双列宽 1400px、双行高 78vh 等)待实机再调。
-- 悬浮级「常驻卫星」与降级辅点在视觉上是否需要区分(当前同款 aux-card 几何)。
+- ~~--cw/--ch 断点参数~~:实机目视通过,维持现状。
+- ~~常驻卫星与降级辅点视觉区分~~:用户拍板不区分,同款 aux-card 几何。
 - 倒计时悬浮感知力实机验证——末 10 秒卡片脉冲 + 归零全屏光效已落地(VER 18),
   实机看强度是否够;ping 两档(pulse/glow)的视觉参数同样待实机调。
 
