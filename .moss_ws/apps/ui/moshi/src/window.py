@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtCore import (
     QEasingCurve, QPropertyAnimation, QTimer, Qt, QUrl, Signal,
 )
@@ -161,6 +162,10 @@ class StageContainer(QWidget):
         self.loading = _LoadingOverlay()
         self.webview = QWebEngineView()
         self.webview.page().setBackgroundColor(QColor(theme.BG))
+        # 有声视频自动播放:AI 驱动的窗口没有"用户手势",放开 Chromium 的 autoplay 门槛
+        self.webview.settings().setAttribute(
+            QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False,
+        )
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self.loading)
