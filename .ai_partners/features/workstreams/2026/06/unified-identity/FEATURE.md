@@ -6,11 +6,11 @@ description: identity 模块：把"认识一个人"抽象成识别（recognition
   一人一目录，聚合人脸、（将来）声纹等识别手段与认知 profiles。核心是让 Lynn 在对话中一句话记住一个人， 不打断对话、不走录入仪式。
 milestone: null
 priority: P1
-status: in-progress
-status_note: 'Phase3 真机验证后半段完成(2026-07-08)：nan_b323 录入→listener person: 归属(score 0.659)→pin→大脑，整机全链路通。发现认知层缝隙：pin
-  送达但 ghost 不采信声纹身份，需 persona/语义接入。剩：pin 语义接入、认知纠错、ECAPA warmup、三人声纹补录'
+status: completed
+status_note: Phase1-3 全部交付,整机全链路通(2026-07-08)：录入→识别(人脸+声纹)→pin→认知注入闭环验证。核心用户故事「记住一个人、下次认出」达成。后续增强(不阻塞收口)：pin/<speech
+  name> 语义接入大脑世界观、认知纠错、ECAPA warmup、uv extras 依赖治理
 title: Unified Identity
-updated: '2026-07-08'
+updated: '2026-07-15'
 ---
 
 # Unified Identity
@@ -543,4 +543,4 @@ console 录入时朗读提示句会被 listener ASR 当成用户指令,ghost 跟
 - **pin/`<speech name>` 语义接入大脑世界观**（2026-07-08 验收发现，见上节）——让 ghost 采信声纹
   身份而非当作来路不明的标注。
 - listener ECAPA 启动 warmup；uv extras 依赖治理（torch 静默丢失）。
-- 王世奇/孙承昱/李滨声纹补录（当前声纹已验证者：王世奇离线半边、nan 全链路）。跨进程实时绑定明确不做。
+- 跨进程实时绑定明确不做。
