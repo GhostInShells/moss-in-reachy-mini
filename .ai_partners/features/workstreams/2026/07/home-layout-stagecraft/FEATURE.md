@@ -7,7 +7,7 @@ description: HomeLayout 焦点模型进阶：体量分级（舞台/并列/悬浮
 milestone: null
 priority: P2
 status: in-progress
-status_note: 聚焦态实机目视通过,焦点窗/压暗透明度调平(orb VER 13);下一步体量三级制+瞬时强调
+status_note: 贴内容推广+环带三轮(VER17):video按内在比例贴边/text820folder720/timer浮卡220/有卫星舞台收档(has_aux)/环带四角外拉,122测试全绿,待实机复验
 title: Home Layout Stagecraft
 updated: '2026-07-15'
 ---
@@ -137,18 +137,102 @@ reflex-home-layout 落地了多实例内容窗与「单主窗 + N 辅点」焦�
      经不起任何 backdrop blur**,dim 层的 2px blur 是主凶。调平后压暗以 dim
      遮罩为主、orb 自压为辅:`.home-dim` 去 blur、渐变 0.28~0.55→0.16~0.40;
      orb.js 聚焦自压 scale/alpha 0.55/0.45→0.78/0.72(VER 12→13)。
+- **体量三级制落地(2026-07-15,待实机)**:核心是「一个指针 + 一条纯函数」——
+  focus 仍是唯一存储的注意力指针,舞台构成由 `_stage_ids()` 纯函数推导
+  (boost 压过一切 → stage 独占 → tile 按 arrival 补足 TILE_CAP=3 平铺)。落地要点:
+  - **SceneMixin.arrival(AI 隐身)**:实例到达顺序表,平铺淘汰最旧、显示顺序
+    稳定(空间记忆)。索引身份随删除类事件在 `_sync_arrival`/`_drop_instance`
+    中同步修复(remove 中间元素时同 kind 高索引左移,boost 一并修)。
+  - **boost 简版**:`set_boost` 1 个实例 id 独占舞台、2 个空格分隔并排分屏
+    (双舞台级并排一并覆盖),`clear_boost` 回纯推导;失效 id 每次事件后自动清理。
+  - **冒头按等级**:新实例 tier rank ≥ 焦点所在 rank 才抢焦点(视频到场抢台,
+    文本在视频台下进场即卫星)。timer 改悬浮级:set_timer 不再弹窗不碰焦点,
+    活跃即常驻浮卡(`_float_panes`,全景态也浮着);`_promote_aux` 按 arrival
+    晋升,浮卡永不晋升。
+  - **渲染 item 参数化**:焦点窗单例渲染改为 `stage_panes: list[StageItem]` +
+    `_stage_cell(cls, item)`(与 `_aux_card` 同款索引模式);folder 条目摊平进
+    StageItem 绕开 FolderView ObjectVar 撞 `.entries()` 的已知坑。
+  - **orb.js 零改动(VER 不动)**:layoutAux 量的是 `.focus-slot` 实际 rect
+    (平铺变宽自动适应);layoutWebFrames 按 `data-web-seat` 索引贴座位,多舞台
+    web 天然支持;setPopOrigin 读 `data-focus` 不变。
+  - **已知边角(接受)**:tickPanel 只探活单个 `.focus-panel`——双 panel 同台
+    (boost "agenda email")时第二个面板不探活,罕见场景,出问题再改。
+  - CSS 平铺先做**等分制**(`.stage-cell` flex 1 1 0;count=2/3 舞台整体加宽),
+    等分 vs 按内容比例是 open question,实机再调;单窗按 kind 分型收窄到
+    `[data-stage-count="1"]` 防多窗误触 fit-content。
+  - 瞬时强调机制(timer 末 10 秒脉冲、到期全屏光效)本轮未做,下一步。
+- **纪律(2026-07-15 用户明示)**:整个 reflex 今后**不允许新增点击交互**,
+  一切操作走 AI 命令;现有 open_pane/open_instance 遗留不扩展,将来可能移除。
 - 继承 reflex-home-layout 的纪律:orb.js 改动必须递增 VER;调试别长期占 3000/8000;
   docstring 即 prompt,命令示例写全路径 CTML。
-- 悬浮级与现有 `_aux_panes` 辅点体系的关系待实现时厘清:悬浮级是「常驻卫星」,
-  辅点是「降级暂存」,几何上可能同构(槽位 + 种子抖动可复用),语义上是两回事。
+- **实机首轮修缮(2026-07-15,orb.js VER 13→14)**:体量三级制上机暴露 4 个问题,修法:
+  1. **无效焦点守卫 + 字段名归一化**:AI 把 pane id 写成字段名
+     (`set_focus t="folders:0"`)是自然错误——`_normalize_scene_ids` 宽容重写
+     focus/boost/scroll 里的字段名 token(`folders:0`→`folder:0`,治因);
+     `_stage_ids()` 增 `_stageable` 守卫,非法焦点(悬空实例/未注册 id)永不上台,
+     不再渲染「此面板暂无渲染器」壳窗(治果)。裸注册 id 空窗路径保留。
+  2. **folder 降级辅点卡零信息量** → AuxItem 摊平 folder 条目(截前 9 条),
+     辅点卡渲染 3 列紧凑网格 + 底部渐隐示意「还有更多」。
+  3. **长文本无鼠标不可翻** → 新 AI 字段 `scroll`("实例id 方向",
+     down/up/top/bottom),`SceneMixin.scroll_seq`(AI 隐身)拼进桥值,同一命令
+     连发也能重触发;orb.js tickScroll 执行滚动 + **流式跟尾**(聊天窗式:
+     贴底才跟随新内容,AI 翻到上文自动停,互不打架);桥值首见即跳过,
+     防页面重载重放旧命令。folder 窗顺带获得翻页能力。
+  4. **平铺尺寸(两轮)**:首轮「图片格贴内容 + 全图舞台收拢(stage_fit)」
+     实机后被三窗混排的更差效果推翻;第二轮收敛为**几何两级制**(用户拍板:
+     自适应 + 上下限,窗与内容呈现落差不许过大)——
+     ① 格几何只看数量:1 独占 / 2 左右 / 3 上二下一居中 / 4 二乘二
+     (TILE_CAP 3→4),格尺寸 `--cw/--ch` CSS 变量一处定义,flex-wrap 成行;
+     ② 窗随内容自适应、格为上限:image/timer 双向贴内容(下限小卡),
+     text/folder 定宽高随内容(短则收拢,长则封顶滚动),web/video/panel 充满格。
+     删掉全部 per-kind × per-count 特判(data-focus-kind 分型、stage_fit、
+     count=1 web 收窄等),stage_kind/stage_fit var 一并移除;orb.js 量实 rect,
+     零改动适应。
+- **卫星椭圆环带分布(2026-07-15,orb.js VER 14→15)**:实机发现辅点卡全挤
+  左右两侧(旧 layoutAux 硬编码 6 槽左右两列),上下带空置——底部输入条是
+  开发临时物,量产无此物,不必留白。重写 layoutAux:卡心落在舞台矩形外扩的
+  椭圆环带上(半轴 = 舞台半宽/半高 + 间距 + 半卡),8 个角度槽位按 DOM 顺序
+  指派(右上、左上、右下、左下、正上、正下、右中、左中),浮卡(timer)
+  DOM 前排恒占槽 0 右上不动。缩放按带分型:左右带按卡宽、上下带按卡高、
+  斜向按角度插值。堆叠可接受(用户拍板),超 8 张不再隐藏,绕圈复用槽位 +
+  圈间角度错位。注意 `.aux-slot` 是 `transform-origin: 0 0`,视觉中心回推
+  要乘 sc。舞台矩形沿用量实 `.focus-slot` rect,平铺/贴内容自动适应。
+- **环带实机二轮(2026-07-15,orb.js VER 15→16)**:三个反馈,修法:
+  1. **深度倒挂**:旧 z 序里舞台玻璃(z auto)在卫星层(z3)之下、web iframe
+     常驻层(z4)又在卫星之上——网页舞台呈「玻璃框被卫星压着、iframe 压着卫星」
+     的三明治。定深度语义:**卫星是背景陪衬,整体沉到舞台后面**
+     (`.focus-slot` z2、`.home-aux-layer` z3→1),与 web 常驻层盖顶一致。
+     已知边角:web 辅点卡的 iframe(住常驻层)仍会盖过舞台,罕见且窄带才发生,接受。
+  2. **下半圈垫底**:屏幕下方有字幕/输入等其他 UI,槽位优先级重排为
+     右上、左上、右中、左中、正上、右下、左下、正下——下三槽最后才占。
+  3. **视频卡太小**:`.aux-slot[data-kind="video"]` 加宽 480px(预览即内容);
+     layoutAux 改量实卡宽 `offsetWidth`(兜底 360),几何/缩放/钳位全按实宽,
+     `_aux_card` 槽位补 `data-kind` 属性。
+- **贴内容推广 + 环带三轮(2026-07-15,orb.js VER 16→17)**:用户定标杆
+  「image 的窄边」,主屏副屏全类型收空白边:
+  - **video 主窗贴内在比例**:两轮走弯路——16:9 预设(aspect-ratio 定窗)必现
+    黑边,实测素材比例各异;终版与 image 同款:video 元素放行内在尺寸
+    (`width/height auto !important` 覆写 react-player 的 100% 内联尺寸,
+    max 以格为上限),窗 fit-content 包住。
+  - **text/folder 定宽贴排版**:text 窗收 820px(prose 760 + 边距)、
+    folder 窗收 720px(~6 列网格),格再宽也不虚占。
+  - **timer 浮卡收窄 220px**(360 全是空白边);web/panel 充满格(页面自适应无空边)。
+  - **有卫星在场舞台上限收一档**:`has_aux` var(`_aux_panes or _float_panes`)
+    → `.focus-slot[data-has-aux="1"]` 单窗 880px/58vh、平铺 78vw/70vh——
+    堆叠只许边边角角,不许盖住卫星内容(用户拍板)。
+  - **环带四角外拉**:`bulge = 1 + 0.12·|sin 2θ|` 超椭圆化,纯椭圆对角点
+    离舞台角太近。122 测试全绿。
 - 已知欠账(从 reflex-home-layout 继承):`rx.foreach` 按索引作 React key,
-  稳定实例 id 需要动内容模型——体量制落地时若动 focus 数据结构,顺带评估。
+  稳定实例 id 需要动内容模型——本轮评估结论:StageItem/arrival 未根治,但淘汰
+  发生在最旧端、索引位移影响有限,根治仍需内容模型改造,维持欠账。
+
 
 ## Open Questions
 
-- 并列级平铺的具体几何(等分 vs 按内容比例)与 2 窗/3 窗的断点。
-- 悬浮级「常驻卫星」与降级辅点在视觉上是否需要区分。
-- 倒计时悬浮感知力实机验证——不够再调级或加强瞬时强调。
+- 平铺几何已收敛为「格几何按数量 + 窗自适应贴内容」两级制(2026-07-15 二轮),
+  --cw/--ch 断点参数(双列宽 1400px、双行高 78vh 等)待实机再调。
+- 悬浮级「常驻卫星」与降级辅点在视觉上是否需要区分(当前同款 aux-card 几何)。
+- 倒计时悬浮感知力实机验证——不够再调级或加强瞬时强调(瞬时强调机制本轮未做)。
 
 ## Related
 

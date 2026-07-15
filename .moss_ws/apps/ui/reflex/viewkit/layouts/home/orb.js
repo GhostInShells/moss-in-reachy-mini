@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 13;
+  var VER = 17;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -391,6 +391,7 @@
     tickClock();
     tickPanel();
     tickTimer();
+    tickScroll();
   }
 
   // ── 顶栏常驻时钟：HH:MM 变化才写 DOM ──
@@ -475,6 +476,44 @@
     for (var di = 0; di < disps.length; di++) {
       if (disps[di].textContent !== txt) disps[di].textContent = txt;
       if (disps[di].className !== cls) disps[di].className = cls;
+    }
+  }
+
+  // ── AI 滚动命令 + 流式跟尾:无鼠标环境的长内容翻阅 ──
+  // 桥值 "text:0 down#3":seq 后缀让同一命令连发也重触发;首见桥值不执行
+  // (页面重载时残留的上次滚动命令不该重放)。
+  // 流式跟尾:舞台文本窗内容增长且此前贴底时自动滚到底(聊天窗式);
+  // AI 翻回上文后不再贴底,跟尾自动停手,与滚动命令互不打架。
+  function tickScroll() {
+    var bridge = document.getElementById('home-orb-data');
+    var raw = (bridge && bridge.dataset.scroll) || '';
+    var st = window.__mossHomeScroll;
+    if (!st) st = window.__mossHomeScroll = { raw: raw, hs: new WeakMap() };
+    if (st.raw !== raw) {
+      st.raw = raw;
+      var cmd = raw.split('#')[0];
+      var sp = cmd.lastIndexOf(' ');
+      if (sp > 0) {
+        var id = cmd.slice(0, sp), dir = cmd.slice(sp + 1);
+        var cell = document.querySelector('.stage-cell[data-pane="' + id + '"]');
+        var el = cell && cell.querySelector('.text-scroll, .folder-scroll');
+        if (el) {
+          if (dir === 'top') el.scrollTo({ top: 0, behavior: 'smooth' });
+          else if (dir === 'bottom') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+          else if (dir === 'up') el.scrollBy({ top: -el.clientHeight * 0.8, behavior: 'smooth' });
+          else if (dir === 'down') el.scrollBy({ top: el.clientHeight * 0.8, behavior: 'smooth' });
+        }
+      }
+    }
+    var scrolls = document.querySelectorAll('.stage-cell .text-scroll');
+    for (var i = 0; i < scrolls.length; i++) {
+      var s = scrolls[i];
+      var prev = st.hs.get(s);
+      if (prev !== undefined && s.scrollHeight > prev &&
+          s.scrollTop + s.clientHeight >= prev - 40) {
+        s.scrollTop = s.scrollHeight;
+      }
+      st.hs.set(s, s.scrollHeight);
     }
   }
 
@@ -605,8 +644,10 @@
       }
     }
   }
-  // ── 辅点窗散布：焦点窗四周的确定性槽位 + 实例种子抖动 + 缓慢漂浮 ──
-  // 槽位保证不重叠；随机感来自种子 jitter；同一实例位置稳定（空间记忆）。
+  // ── 辅点窗散布：舞台外围椭圆环带按角度分布 + 实例种子抖动 + 缓慢漂浮 ──
+  // 四角/上/下/左右全用（底部输入条是开发临时物，不留白）；角度槽位按 DOM
+  // 顺序指派、同一实例位置稳定（空间记忆）；堆叠可接受（用户拍板），
+  // 超出槽位数绕圈复用，靠种子抖动与圈间错位自然散开。
   function hashSeed(s) {
     var h = 2166136261;
     for (var i = 0; i < s.length; i++) {
@@ -621,7 +662,7 @@
     var kids = layer.children;
     if (!kids.length) return;
     var w = window.innerWidth, h = window.innerHeight;
-    // 焦点窗矩形：优先量实际 .focus-slot（图片窗自适应后尺寸随内容变），
+    // 舞台矩形：优先量实际 .focus-slot（平铺/贴内容后尺寸随内容变），
     // 公式仅作 fallback（与 .focus-slot CSS 默认参数一致）
     var fw = Math.min(1080, w * 0.86), fh = Math.min(h * 0.70, 640);
     var fx0 = (w - fw) / 2, fx1 = fx0 + fw;
@@ -633,34 +674,46 @@
         fx0 = fr.left; fx1 = fr.right; fy0 = fr.top; fy1 = fr.bottom;
       }
     }
-    var M = 26;                          // 焦点窗与辅点窗的间距
-    var CW = 360;                        // 卡片设计宽度（与 .aux-slot 同参）
-    var side = fx0;                      // 焦点窗两侧余量
-    var sc = side < CW + M * 2 ? Math.max(0.62, (side - M * 2) / CW) : 1;
-    var rxx = fx1 + M, lxx = fx0 - M - CW * sc;
-    // 优先级：右上、左上、右下、左下、右中、左中；超过 6 个隐藏
-    var slots = [
-      [rxx, fy0],
-      [lxx, fy0],
-      [rxx, fy1 - 260],
-      [lxx, fy1 - 260],
-      [rxx, (fy0 + fy1) / 2 - 130],
-      [lxx, (fy0 + fy1) / 2 - 130]
-    ];
+    var M = 26;                          // 舞台与辅点窗的间距
+    var CW = 360;                        // 卡片兜底宽度（实宽量 offsetWidth,视频卡更宽）
+    var cx = (fx0 + fx1) / 2, cy = (fy0 + fy1) / 2;
+    // 角度槽位（屏幕坐标 y 向下）：右上、左上、右中、左中、正上、右下、左下、正下。
+    // 下半圈垫底：屏幕下方有字幕/输入等其他 UI，尽量最后才占。
+    // 槽 0 = 右上，浮卡（timer）在 DOM 前排恒占它——卫星增减不挪浮卡。
+    var ANG = [-0.85, Math.PI + 0.85, 0, Math.PI, -Math.PI / 2,
+               0.85, Math.PI - 0.85, Math.PI / 2];
+    // 左右带余量决定横向缩放（带越窄卡越小，不压舞台）
+    var sideBand = Math.min(fx0, w - fx1);
     for (var i = 0; i < kids.length; i++) {
       var kid = kids[i];
-      if (i >= slots.length) { kid.style.display = 'none'; continue; }
       if (kid.style.display) kid.style.display = '';
       var id = kid.getAttribute('data-pane') || String(i);
       var seed = hashSeed(id);
-      var jx = ((seed & 255) / 255 - 0.5) * 48;         // 种子抖动 ±24px
-      var jy = (((seed >> 8) & 255) / 255 - 0.5) * 48;
+      var ang = ANG[i % ANG.length]
+        + ((seed & 255) / 255 - 0.5) * 0.22            // 种子角度抖动
+        + Math.floor(i / ANG.length) * 0.35;           // 绕圈第二层错位
       var ph = ((seed >> 16) & 255) / 255 * 6.283;
-      var x = slots[i][0] + jx + Math.sin(t * 0.5 + ph) * 6;
-      var y = slots[i][1] + jy + Math.cos(t * 0.4 + ph * 1.7) * 6;
-      var chh = (kid.offsetHeight || 200) * sc;
-      x = Math.max(10, Math.min(x, w - CW * sc - 10));
-      y = Math.max(70, Math.min(y, h - chh - 20));
+      var cosA = Math.cos(ang), sinA = Math.sin(ang);
+      var kw = kid.offsetWidth || CW;
+      var kidH = kid.offsetHeight || 200;
+      // 上/下带按卡高算缩放，左右带按卡宽算，斜向按角度插值取中
+      var scH = sideBand < kw + M * 2 ? Math.max(0.62, (sideBand - M * 2) / kw) : 1;
+      var vBand = sinA < 0 ? fy0 - 70 : h - fy1 - 20;
+      var scV = vBand < kidH + M * 2
+        ? Math.max(0.62, Math.max(60, vBand - M * 2) / kidH) : 1;
+      var ax = Math.abs(cosA);
+      var sc = Math.min(1, scH * ax + scV * (1 - ax));
+      // 椭圆半轴 = 舞台半宽/半高 + 间距 + 半卡：卡心落在环带上，四周不压舞台；
+      // 四角向外多拉一点（超椭圆化）：纯椭圆的对角点离舞台角太近
+      var bulge = 1 + 0.12 * Math.abs(Math.sin(2 * ang));
+      var RX = (fx1 - fx0) / 2 + M + kw * sc / 2;
+      var RY = (fy1 - fy0) / 2 + M + kidH * sc / 2;
+      var ex = cx + RX * bulge * cosA + Math.sin(t * 0.5 + ph) * 6;
+      var ey = cy + RY * bulge * sinA + Math.cos(t * 0.4 + ph * 1.7) * 6;
+      // 视口内收：以视觉中心钳位（transform-origin 0 0，视觉尺寸 = 设计尺寸×sc）
+      ex = Math.max(10 + kw * sc / 2, Math.min(ex, w - 10 - kw * sc / 2));
+      ey = Math.max(70 + kidH * sc / 2, Math.min(ey, h - 20 - kidH * sc / 2));
+      var x = ex - kw * sc / 2, y = ey - kidH * sc / 2;
       kid.style.transform = 'translate(' + x + 'px,' + y + 'px)' + (sc < 1 ? ' scale(' + sc.toFixed(3) + ')' : '');
     }
   }

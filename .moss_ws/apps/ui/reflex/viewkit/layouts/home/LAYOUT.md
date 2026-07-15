@@ -21,27 +21,45 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
 
 - texts: 文本窗列表。`<apps.ui_reflex:stream_texts>...</apps.ui_reflex:stream_texts>`
   开一个新文本窗并流式渲染;`<apps.ui_reflex:remove_texts index="0"/>` 关掉第 index 个。
+- scroll: 滚动命令(屏幕无鼠标,长内容翻阅全靠你)。值格式「实例id 方向」,
+  方向 down / up / top / bottom:`<apps.ui_reflex:set_scroll t="text:0 down"/>`
+  向下翻大半屏,`<apps.ui_reflex:set_scroll t="text:0 top"/>` 回开头;
+  文件夹窗同样适用(如 `t="folder:0 down"`)。流式输出时文本窗会自动跟随
+  最新内容滚动,不需要手动滚;用户说「往下翻」「回到开头」时才用。
 - images: 图片窗列表。`<apps.ui_reflex:append_images locator="pil-image://..."/>` 开新图片窗。
 - videos: 视频窗列表。`<apps.ui_reflex:append_videos locator="local-video://..."/>` 开新视频窗。
 - web_urls: 网页窗列表。`<apps.ui_reflex:append_web_urls t="https://..."/>`
   开新网页窗(内嵌 iframe)。部分站点拒绝被内嵌,此时该元素会被自动改写为
   `blocked://原URL` 并对用户显示拒嵌提示卡;状态里看到 `blocked://` 前缀
   即表示该页面无法内嵌展示,可换一个站点或改用文本窗呈现内容。
-- focus: 焦点。"kind:index" 指向内容实例(如 "text:1" = 第二个文本窗);
+- 注意力(体量三级制): 每类内容有内在体量等级——video/web 是舞台级(独占舞台大窗),
+  text/image/folder/agenda/email 是并列级(可 2~4 窗共享舞台自动平铺:
+  2 窗左右并排、3 窗上二下一、4 窗 2×2),
+  timer 是悬浮级(永不进舞台,活跃即常驻小浮卡)。
+  舞台构成由 focus 自动推导:并列级焦点会带上最近的其他并列级内容一起平铺,
+  其余实例降为环绕舞台的卫星小窗。
+- focus: 焦点指针。"kind:index" 指向内容实例(如 "text:1" = 第二个文本窗);
   `<apps.ui_reflex:set_focus t="text:1"/>` 切换,`<apps.ui_reflex:clear_focus/>` 收回全景。
-  新内容到达会自动成为焦点(最新即主窗),通常不需要手动 set_focus;
-  需要回看旧内容时才用 set_focus 切换。
-  其余实例以辅点小窗环绕焦点窗展示。
+  新内容到达按等级自动冒头:等级不低于当前焦点才抢占(视频到场上台;
+  视频播放中新开的文本只进卫星,不打断)。通常不需要手动 set_focus,
+  需要把卫星里的旧内容调回舞台时才用。
+- boost: 语义级摆台 override,压过 focus 自动推导。
+  `<apps.ui_reflex:set_boost t="image:0"/>` 让该实例独占舞台(放大);
+  `<apps.ui_reflex:set_boost t="image:0 image:1"/>` 两个实例并排分屏(对比);
+  `<apps.ui_reflex:clear_boost/>` 恢复自动推导。用户说「放大这张图」
+  「把这两个并排」时用它;实例被关掉后失效 id 自动清理。
 - folders: 文件夹窗列表。`<apps.ui_reflex:append_folders t="~/Downloads"/>`
   打开该目录的实时视图(单层条目,文件增/删/改会自动高亮几秒);
   `<apps.ui_reflex:remove_folders index="0"/>` 关闭。只读展示,适合让用户
   看到你正在操作的目录发生了什么。
+  聚焦某个文件夹窗用 pane id 单数:`<apps.ui_reflex:set_focus t="folder:0"/>`。
   用户目录一律用 `~/...` 写法(如 `~/Downloads`、`~/Desktop`),
   运行时会展开为当前用户的真实主目录;不要编造 `/Users/xxx`、`/home/xxx`
   这类含用户名的绝对路径。
 - timer: 倒计时。值格式 `"秒"` 或 `"秒:标签"`,
-  `<apps.ui_reflex:set_timer t="300:泡面"/>` 启动倒计时并自动弹出计时窗,
-  归零时脉冲提示;`<apps.ui_reflex:clear_timer/>` 停止并清零。
+  `<apps.ui_reflex:set_timer t="300:泡面"/>` 启动倒计时——以小浮卡常驻屏幕
+  (悬浮级:不占舞台、不打断正在展示的内容,全景态也浮着),归零时脉冲提示;
+  `<apps.ui_reflex:clear_timer/>` 停止并收回浮卡。
 - 日程: 无独立命令,`<apps.ui_reflex:set_focus t="agenda"/>` 打开「接下来的安排」
   面板(提醒时间线,由 reminder app 提供;查询/修改提醒走 apps.reminder 命令,
   不要读屏),`<apps.ui_reflex:clear_focus/>` 收起。

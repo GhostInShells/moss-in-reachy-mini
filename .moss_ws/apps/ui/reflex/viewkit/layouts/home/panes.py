@@ -5,9 +5,16 @@ layout.py(hook 推导)与 components.py(渲染)共用的公共底层,不 import 
 
 from pydantic import BaseModel, Field
 
+from viewkit.helpers.folder_scan import FolderEntry
+
 # web_urls 元素的拒嵌标记前缀:后置探测确认站点拒绝 iframe 内嵌后,
 # 原 URL 被值寻址替换为 "blocked://<url>";前端渲染拒嵌卡片,AI 经快照可见。
 WEB_BLOCKED_PREFIX = "blocked://"
+
+# 体量等级:占地大小的内在属性(与「醒目程度」正交,后者归瞬时强调机制)
+TIER_RANK = {"stage": 2, "tile": 1, "float": 0}
+# 并列级共享舞台的平铺上限(3 窗上二下一、4 窗 2×2),溢出时最旧的降卫星
+TILE_CAP = 4
 
 
 # ── Pane 定义 ──
@@ -20,6 +27,7 @@ class PaneSpec(BaseModel):
     kind: str = Field(default="shell", description="渲染方式: text | image | video | web | shell")
     ring: int = Field(default=0, description="所在轨道: 0 内环 | 1 外环")
     url: str = Field(default="", description="panel pane 的 iframe 内容源(app 自带面板,如 agenda/email)")
+    tier: str = Field(default="tile", description="体量等级: stage 独占舞台 | tile 可共享平铺 | float 永不进舞台")
 
 
 class ChipView(BaseModel):
@@ -44,6 +52,9 @@ class AuxItem(BaseModel):
     icon: str = "·"
     url: str = ""  # web 实例:去掉拒嵌前缀后的真实 URL
     blocked: bool = False  # web 实例:站点拒绝内嵌
+    folder_path: str = ""
+    folder_missing: bool = False
+    folder_entries: list[FolderEntry] = []  # 辅点卡截取前几条,非全量
 
 
 class WebSlot(BaseModel):
@@ -57,16 +68,34 @@ class WebSlot(BaseModel):
     url: str
 
 
+class StageItem(BaseModel):
+    """舞台格视图:一个在台上的内容实例(推导,不存储)。
+
+    folder 条目直接物化进 item:FolderView 整体作 var 会撞 Reflex
+    ObjectVar 的 .entries() 方法(见 layout.py 同款注),按 item 摊平绕开。
+    """
+
+    id: str  # "kind:index" 或裸 id(panel/timer)
+    kind: str  # 渲染分发键: text | image | video | web | folder | panel | timer | shell
+    index: int = -1
+    label: str = ""
+    url: str = ""  # web 真实 URL / panel iframe 源
+    blocked: bool = False  # web 实例:站点拒绝内嵌
+    folder_path: str = ""
+    folder_missing: bool = False
+    folder_entries: list[FolderEntry] = []
+
+
 # 轨道分类:内环(0) = 流式内容,外环(1) = 窗口/工具
 DEFAULT_PANES = [
-    PaneSpec(id="text", label="文本", kind="text"),
-    PaneSpec(id="image", label="图片", kind="image"),
-    PaneSpec(id="video", label="视频", kind="video"),
-    PaneSpec(id="web", label="网页", kind="web", ring=1),
-    PaneSpec(id="folder", label="文件夹", kind="folder", ring=1),
-    PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url="http://127.0.0.1:20881/"),
-    PaneSpec(id="email", label="邮件", kind="panel", ring=1, url="http://127.0.0.1:20882/"),
-    PaneSpec(id="timer", label="计时器", kind="timer", ring=1),
+    PaneSpec(id="text", label="文本", kind="text", tier="tile"),
+    PaneSpec(id="image", label="图片", kind="image", tier="tile"),
+    PaneSpec(id="video", label="视频", kind="video", tier="stage"),
+    PaneSpec(id="web", label="网页", kind="web", ring=1, tier="stage"),
+    PaneSpec(id="folder", label="文件夹", kind="folder", ring=1, tier="tile"),
+    PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url="http://127.0.0.1:20881/", tier="tile"),
+    PaneSpec(id="email", label="邮件", kind="panel", ring=1, url="http://127.0.0.1:20882/", tier="tile"),
+    PaneSpec(id="timer", label="计时器", kind="timer", ring=1, tier="float"),
 ]
 
 # pane 类型 id → 承载内容实例的 list 字段;冒头/角标/辅点全部由这张表推导

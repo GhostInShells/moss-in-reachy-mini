@@ -20,10 +20,21 @@
 - 轨道图标仍是类型级(4 个 + 自定义),角标显示实例数量,
   点击聚焦该类型最新实例。
 
-注意力模型(一个指针 + 一条推导):
-- focus 是唯一存储的注意力状态;辅点由「所有内容实例 − 焦点」推导。
-- 内容冒头:新内容实例到达(Append)即成为焦点——最新即主窗,无论当前焦点在哪;
-  实例被删除后焦点自动钳到同类末尾或清空 —— 均由 apply_event 覆写实现。
+注意力模型(体量三级制:一个指针 + 一条纯函数推导):
+- 每类 pane 有内在体量等级(PaneSpec.tier):舞台级 stage 独占舞台
+  (video/web);并列级 tile 可共享舞台、最多 TILE_CAP 个平铺
+  (text/image/folder/panel);悬浮级 float 永不进舞台(timer),
+  活跃即常驻浮卡——全景态也浮着,不需要焦点。
+- focus 是唯一存储的注意力指针,舞台构成由纯函数推导(_stage_ids):
+  焦点实例上台;tile 焦点时按 arrival 最近的同级实例补足平铺;
+  其余内容实例降为卫星辅点。
+- 内容冒头按等级:新实例等级 ≥ 焦点所在等级才抢焦点(视频到场抢台,
+  文本在视频台下进场即卫星);实例被删除后焦点钳到同类末尾,
+  同类清空则按 arrival 晋升最近实例(浮卡永不晋升)。
+- boost 是实例级 override(AI 语义命令「放大/并排」):1 个实例 id
+  独占舞台,2 个空格分隔并排分屏,清空恢复纯推导;失效 id 自动清理。
+- arrival(AI 隐身)记录实例到达顺序:平铺淘汰最旧、显示顺序稳定
+  (空间记忆),索引随删除事件同步修复。
 - 用户点击与 AI 命令共用同一条事件总线,AI 看到的快照与用户操作始终一致。
 
 AI 向的使用说明维护在同目录 LAYOUT.md(正文注入模型上下文),本文件的
@@ -37,24 +48,42 @@ from pathlib import Path
 import reflex as rx
 from PIL import Image
 
-from viewkit.events import AppendEvent, EventModel, ReplaceEvent, SetEvent, VideoLocator
-from viewkit.helpers.folder_scan import FolderEntry, FolderView, diff_folder, scan_folder
+from viewkit.events import (
+    AppendEvent,
+    ClearEvent,
+    EventModel,
+    PopEvent,
+    RemoveEvent,
+    ReplaceEvent,
+    SetEvent,
+    VideoLocator,
+)
+from viewkit.helpers.folder_scan import FolderView, diff_folder, scan_folder
 from viewkit.helpers.mixin import LayoutMixin
 from viewkit.layouts.home.components import focus_area, orbit, topbar, web_layer
 from viewkit.layouts.home.panes import (
     CONTENT_FIELD_PANES,
     DEFAULT_PANES,
     PANE_CONTENT_FIELDS,
+    TIER_RANK,
+    TILE_CAP,
     WEB_BLOCKED_PREFIX,
     AuxItem,
     ChipView,
     PaneSpec,
+    StageItem,
     WebSlot,
 )
 from viewkit.layouts.home.webembed import frame_block_reason
 from viewkit.runtime.bus import QUEUE
 
 logger = logging.getLogger(__name__)
+
+# 场景推导 var 的显式依赖集(动态 getattr 让自动追踪失明)
+_SCENE_DEPS = [
+    "focus", "boost", "arrival", "panes",
+    "texts", "images", "videos", "web_urls", "folders", "folder_views", "timer",
+]
 
 _ASSETS = Path(__file__).parent
 # 心核动画 JS 与样式:真文件便于高亮/lint/diff。改 orb.js 必须递增其内的 VER。
@@ -109,15 +138,33 @@ class FolderViewMixin(rx.State, mixin=True):
     folder_views: dict[str, FolderView] = {}
 
 
-class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
+class SceneMixin(rx.State, mixin=True):
+    """场景推导内部状态 mixin —— 与 OrbMoodMixin 同款的 AI 隐身模式。
+
+    arrival 记录内容实例的到达顺序("kind:index" 列表):平铺溢出淘汰
+    最旧、平铺显示顺序稳定(空间记忆)。索引随删除类事件在 _sync_arrival
+    中同步修复。AI 面只需 focus/boost,推导规则在 LAYOUT.md 说明。
+    """
+
+    arrival: list[str] = []
+
+    # scroll 命令的重触发序号:同一滚动命令连发两次,桥值也要变(JS 按值比对)
+    scroll_seq: int = 0
+
+
+class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, LayoutMixin):
     """Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类可开多个)。
 
     AI 向使用说明见同目录 LAYOUT.md;字段命令面由 event_generator 按
     annotations 自动生成。
     """
 
-    # 注意力:focus 是唯一存储的注意力状态,辅点由内容推导
+    # 注意力:focus 是唯一存储的注意力指针,舞台构成由体量三级制纯函数推导
     focus: str = ""
+
+    # 语义级升降级 override:1 个实例 id = 独占舞台;2 个空格分隔 = 并排分屏;
+    # 空 = 纯推导。失效 id 每次事件后自动清理。
+    boost: str = ""
 
     # 面板类型注册表(可运行时增删)
     panes: list[PaneSpec] = DEFAULT_PANES
@@ -131,6 +178,10 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
 
     # 倒计时:"秒" 或 "秒:标签"(如 "300:泡面");前端 deadline 制走字,归零脉冲
     timer: str = ""
+
+    # 滚动命令:"实例id 方向",方向 down|up|top|bottom(如 "text:0 down");
+    # 前端执行后停在目标位置,值本身只记录最后一次滚动操作
+    scroll: str = ""
 
     @classmethod
     def name(cls) -> str:
@@ -156,53 +207,95 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
 
     # ── 推导(不存储)──
     # 动态 getattr 让自动依赖追踪失明,所有内容字段须显式声明 deps
-    @rx.var(deps=["focus"])
-    def focus_kind(self) -> str:
-        return self._parse_focus()[0]
+    def _tier_of(self, pane_id: str) -> str:
+        return next((p.tier for p in self.panes if p.id == pane_id), "tile")
 
-    @rx.var(deps=["focus"])
-    def focus_index(self) -> int:
-        return self._parse_focus()[1]
+    def _valid_instance(self, iid: str) -> bool:
+        """实例 id 是否仍在场:"kind:index" 查列表范围;裸 id 查 panel 注册/活跃 timer。"""
+        kind, sep, idx = iid.partition(":")
+        if sep:
+            field = PANE_CONTENT_FIELDS.get(kind)
+            if not field:
+                return False
+            try:
+                i = int(idx)
+            except ValueError:
+                return False
+            return 0 <= i < len(getattr(self, field))
+        if iid == "timer":
+            return bool(self.timer)
+        return any(p.id == iid and p.kind == "panel" for p in self.panes)
 
-    @rx.var(deps=["focus", "panes"])
-    def focus_pane_kind(self) -> str:
-        """焦点渲染分发键:裸 id 焦点按 panes 注册表解析 kind,查不到回退原值。"""
-        kind = self._parse_focus()[0]
-        return next((p.kind for p in self.panes if p.id == kind), kind)
+    def _stageable(self, iid: str) -> bool:
+        """id 可否上台:实例 id 须在场;裸 id 须是注册 pane(空窗/panel 路径)。"""
+        kind, sep, _ = iid.partition(":")
+        if sep:
+            return self._valid_instance(iid)
+        return any(p.id == iid for p in self.panes)
 
-    @rx.var(deps=["focus", "panes"])
-    def focus_panel_url(self) -> str:
-        """panel 面板 iframe 源:PaneSpec 默认值即服务发现(app 自带面板)。"""
-        kind = self._parse_focus()[0]
-        return next((p.url for p in self.panes if p.id == kind), "")
+    # ── 场景推导(体量三级制核心,纯函数)──
+    def _stage_ids(self) -> list[str]:
+        """舞台构成:boost 压过一切;否则焦点上台,tile 焦点补足平铺。"""
+        boosted = [i for i in self.boost.split() if self._valid_instance(i)][:2]
+        if boosted:
+            return boosted
+        # 非法焦点(悬空实例/未注册 id)永不上台,否则渲染出无内容的未知壳窗
+        if not self.focus or not self._stageable(self.focus):
+            return []
+        tier = self._tier_of(self._parse_focus()[0])
+        if tier == "float":
+            return []
+        if tier == "stage":
+            return [self.focus]
+        # tile:焦点 + 按 arrival 最近的其他 tile 实例,补足 TILE_CAP(溢出者即卫星)
+        chosen = {self.focus}
+        for iid in reversed(self.arrival):
+            if len(chosen) >= TILE_CAP:
+                break
+            if iid in chosen or not self._valid_instance(iid):
+                continue
+            if self._tier_of(iid.partition(":")[0]) == "tile":
+                chosen.add(iid)
+        # 显示顺序 = arrival 顺序(空间记忆);裸 id 焦点(panel)不在 arrival,排末位
+        ordered = [iid for iid in self.arrival if iid in chosen]
+        if self.focus not in ordered:
+            ordered.append(self.focus)
+        return ordered
 
-    @rx.var(deps=["focus", "texts"])
-    def focus_text(self) -> str:
-        kind, idx = self._parse_focus()
-        if kind == "text" and 0 <= idx < len(self.texts):
-            return self.texts[idx]
-        return ""
+    def _stage_items(self) -> list[StageItem]:
+        labels = {p.id: p.label for p in self.panes}
+        items: list[StageItem] = []
+        for iid in self._stage_ids():
+            kind, sep, idx_s = iid.partition(":")
+            if not sep:
+                spec = next((p for p in self.panes if p.id == iid), None)
+                items.append(StageItem(
+                    id=iid, kind=spec.kind if spec else iid,
+                    label=labels.get(iid, iid), url=spec.url if spec else "",
+                ))
+                continue
+            idx = int(idx_s)
+            item = StageItem(id=iid, kind=kind, index=idx, label=f"{labels.get(kind, kind)} {idx + 1}")
+            if kind == "web":
+                raw = self.web_urls[idx]
+                item.blocked = raw.startswith(WEB_BLOCKED_PREFIX)
+                item.url = raw.removeprefix(WEB_BLOCKED_PREFIX)
+            elif kind == "folder":
+                path = self.folders[idx]
+                view = self.folder_views.get(path) or FolderView(path=path)
+                item.folder_path = view.path
+                item.folder_missing = view.missing
+                item.folder_entries = view.entries
+            items.append(item)
+        return items
 
-    @rx.var(deps=["focus", "videos"])
-    def focus_video(self) -> str:
-        kind, idx = self._parse_focus()
-        if kind == "video" and 0 <= idx < len(self.videos):
-            return self.videos[idx]
-        return ""
+    @rx.var(deps=_SCENE_DEPS)
+    def stage_panes(self) -> list[StageItem]:
+        return self._stage_items()
 
-    @rx.var(deps=["focus", "web_urls"])
-    def focus_web(self) -> str:
-        kind, idx = self._parse_focus()
-        if kind == "web" and 0 <= idx < len(self.web_urls):
-            return self.web_urls[idx].removeprefix(WEB_BLOCKED_PREFIX)
-        return ""
-
-    @rx.var(deps=["focus", "web_urls"])
-    def focus_web_blocked(self) -> bool:
-        kind, idx = self._parse_focus()
-        if kind == "web" and 0 <= idx < len(self.web_urls):
-            return self.web_urls[idx].startswith(WEB_BLOCKED_PREFIX)
-        return False
+    @rx.var(deps=_SCENE_DEPS)
+    def stage_count(self) -> int:
+        return len(self._stage_ids())
 
     # ── 常驻 web iframe 层(seat 模式)──
     # iframe 永不卸载/换父(那是仅有的两个浏览器重载触发点):焦点窗/辅点卡只
@@ -219,25 +312,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
         return self._web_slots()
 
     # FolderView 整体作 var 会撞 Reflex ObjectVar 的 .entries() 方法
-    # (属性访问返回 bound method 而非字段),拆成三个标量/列表 var
-    def _focus_folder_view(self) -> FolderView:
-        kind, idx = self._parse_focus()
-        if kind == "folder" and 0 <= idx < len(self.folders):
-            path = self.folders[idx]
-            return self.folder_views.get(path) or FolderView(path=path)
-        return FolderView(path="")
-
-    @rx.var(deps=["focus", "folders"])
-    def focus_folder_path(self) -> str:
-        return self._focus_folder_view().path
-
-    @rx.var(deps=["focus", "folders", "folder_views"])
-    def focus_folder_missing(self) -> bool:
-        return self._focus_folder_view().missing
-
-    @rx.var(deps=["focus", "folders", "folder_views"])
-    def focus_folder_entries(self) -> list[FolderEntry]:
-        return self._focus_folder_view().entries
+    # (属性访问返回 bound method 而非字段),folder 条目在 _stage_items
+    # 中摊平进 StageItem,此处无独立 folder var。
 
     @rx.var(deps=["panes", "texts", "images", "videos", "web_urls", "folders"])
     def chips_view(self) -> list[ChipView]:
@@ -251,56 +327,153 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
         ]
 
     def _aux_panes(self) -> list[AuxItem]:
-        """辅点 = 所有内容实例 − 焦点实例;进行中的 timer(标量)也算一个辅点。"""
+        """降级卫星 = 非舞台的内容实例(悬浮级另走 float_panes,永不在此)。"""
         labels = {p.id: p.label for p in self.panes}
+        on_stage = set(self._stage_ids())
         items = []
         for kind, field in PANE_CONTENT_FIELDS.items():
             values = getattr(self, field)
             for i in range(len(values)):
                 iid = f"{kind}:{i}"
-                if iid == self.focus:
+                if iid in on_stage:
                     continue
-                url, blocked = "", False
-                if kind == "web":
-                    blocked = values[i].startswith(WEB_BLOCKED_PREFIX)
-                    url = values[i].removeprefix(WEB_BLOCKED_PREFIX)
-                items.append(AuxItem(
+                item = AuxItem(
                     id=iid, kind=kind, index=i, field=field,
                     label=f"{labels.get(kind, kind)} {i + 1}",
-                    url=url, blocked=blocked,
-                ))
-        # timer 是持续状态:焦点被抢时降级为辅点续显,而非蒸发
-        if self.timer and self.focus != "timer":
-            items.append(AuxItem(
-                id="timer", kind="timer", index=-1, field="timer",
-                label=labels.get("timer", "计时器"),
-            ))
+                )
+                if kind == "web":
+                    item.blocked = values[i].startswith(WEB_BLOCKED_PREFIX)
+                    item.url = values[i].removeprefix(WEB_BLOCKED_PREFIX)
+                elif kind == "folder":
+                    view = self.folder_views.get(values[i]) or FolderView(path=values[i])
+                    item.folder_path = view.path
+                    item.folder_missing = view.missing
+                    # 卡片 360px 宽 3 列,截前 9 条(3 行)够传达「里面有什么」
+                    item.folder_entries = view.entries[:9]
+                items.append(item)
         return items
 
-    @rx.var(deps=["panes", "focus", "texts", "images", "videos", "web_urls", "folders", "timer"])
+    @rx.var(deps=_SCENE_DEPS)
     def aux_panes(self) -> list[AuxItem]:
         return self._aux_panes()
 
+    def _float_panes(self) -> list[AuxItem]:
+        """悬浮级常驻卡:timer 活跃即在场(全景态也浮着),被 boost 上台时让位。"""
+        if not self.timer or "timer" in self._stage_ids():
+            return []
+        label = next((p.label for p in self.panes if p.id == "timer"), "计时器")
+        return [AuxItem(id="timer", kind="timer", index=-1, field="timer", label=label)]
+
+    @rx.var(deps=_SCENE_DEPS)
+    def float_panes(self) -> list[AuxItem]:
+        return self._float_panes()
+
+    def _has_aux(self) -> str:
+        """有卫星在场("1"/""):舞台上限收一档,给环带留呼吸空间。"""
+        return "1" if (self._aux_panes() or self._float_panes()) else ""
+
+    @rx.var(deps=_SCENE_DEPS)
+    def has_aux(self) -> str:
+        return self._has_aux()
+
     # ── LayoutMixin 覆写:通用 reducer 之后做跨字段联动 ──
     def apply_event(self, event: EventModel) -> None:
+        field = getattr(event, "field", "")
+        pre = len(getattr(self, field)) if field in CONTENT_FIELD_PANES else -1
         super().apply_event(event)
+        self._normalize_scene_ids()
+        self._sync_scroll(event)
+        self._sync_arrival(event, pre)
         self._sync_focus(event)
+        self._sync_boost()
+
+    @staticmethod
+    def _normalize_id(iid: str) -> str:
+        """宽容解析:kind 段写成字段名(folders/texts/...)时重写为 pane id。"""
+        kind, sep, idx = iid.partition(":")
+        pane_id = CONTENT_FIELD_PANES.get(kind)
+        if pane_id is None:
+            return iid
+        return f"{pane_id}:{idx}" if sep else pane_id
+
+    def _normalize_scene_ids(self) -> None:
+        """focus/boost/scroll 中的字段名 token 归一化为 pane id(AI 的自然错误,直接宽容)。"""
+        self.focus = self._normalize_id(self.focus)
+        if self.boost:
+            self.boost = " ".join(self._normalize_id(i) for i in self.boost.split())
+        if self.scroll:
+            iid, _, rest = self.scroll.partition(" ")
+            self.scroll = f"{self._normalize_id(iid)} {rest}".strip()
+
+    def _sync_scroll(self, event: EventModel) -> None:
+        """滚动命令重触发序号:同一命令连发两次,桥值也要变(JS 按值比对)。"""
+        if getattr(event, "field", "") == "scroll" and self.scroll:
+            self.scroll_seq += 1
+
+    def _sync_arrival(self, event: EventModel, pre: int) -> None:
+        """arrival/boost 的实例身份修复:增删事件后保持 id 与列表元素对应。
+
+        pre 是事件应用前的列表长度,用来区分 no-op(越界 remove、空列表 pop)。
+        """
+        pane_id = CONTENT_FIELD_PANES.get(getattr(event, "field", ""))
+        if pane_id is None:
+            return
+        n = len(getattr(self, event.field))
+        if isinstance(event, AppendEvent):
+            if n > pre:
+                self.arrival.append(f"{pane_id}:{n - 1}")
+        elif isinstance(event, PopEvent):
+            if pre > 0:
+                self._drop_instance(pane_id, pre - 1)
+        elif isinstance(event, RemoveEvent):
+            if 0 <= event.index < pre:
+                self._drop_instance(pane_id, event.index)
+        elif isinstance(event, ClearEvent):
+            self.arrival = [i for i in self.arrival if i.partition(":")[0] != pane_id]
+        elif isinstance(event, SetEvent):
+            # 整列表替换:旧实例身份不可考,该 kind 按新列表顺序重建
+            kept = [i for i in self.arrival if i.partition(":")[0] != pane_id]
+            self.arrival = kept + [f"{pane_id}:{k}" for k in range(n)]
+
+    def _drop_instance(self, kind: str, idx: int) -> None:
+        """从 arrival/boost 删除实例 id,同 kind 更高索引左移一位。"""
+        def remap(iid: str) -> str | None:
+            k, sep, s = iid.partition(":")
+            if not sep or k != kind:
+                return iid
+            try:
+                i = int(s)
+            except ValueError:
+                return iid
+            if i == idx:
+                return None
+            return f"{k}:{i - 1}" if i > idx else iid
+
+        self.arrival = [r for i in self.arrival if (r := remap(i)) is not None]
+        if self.boost:
+            self.boost = " ".join(r for i in self.boost.split() if (r := remap(i)) is not None)
+
+    def _sync_boost(self) -> None:
+        """清理 boost 中失效/超额的 id,防止残留 id 误指后来的新实例。"""
+        if not self.boost:
+            return
+        kept = [i for i in self.boost.split() if self._valid_instance(i)][:2]
+        cleaned = " ".join(kept)
+        if cleaned != self.boost:
+            self.boost = cleaned
 
     def _sync_focus(self, event: EventModel) -> None:
         """内容冒头 + 焦点修复。直接改 self,快照由事后全量投影同步。
 
-        - 冒头:新内容实例到达(AppendEvent),最新实例直接成为焦点
-          ——最新即主窗,无论当前焦点在哪。
+        - 冒头按等级:新内容实例到达(AppendEvent),其体量等级 ≥ 焦点所在
+          等级才抢焦点(视频到场抢台;文本在视频台下进场即卫星)。
         - 修复:焦点实例被删(remove/pop/clear)后索引悬空,
-          钳到同类末尾实例;同类清空则晋升末位辅点(辅点不随主窗塌方),
-          辅点也没有才回全景。
-        - timer 是标量非内容列表,单独处理:set 非空即弹窗(裸 id 焦点),
-          clear 不动焦点(倒计时窗留在原地显示归零态由用户自行收起)。
+          钳到同类末尾实例;同类清空则按 arrival 晋升最近实例,
+          没有才回全景。
+        - timer 是悬浮级:浮卡由推导常驻,永不进舞台、不碰焦点。
         """
         field = event.field
         if field == "timer":
-            if isinstance(event, SetEvent) and self.timer and self.focus != "timer":
-                self.focus = "timer"
             return
         pane_id = CONTENT_FIELD_PANES.get(field)
         if pane_id is None:
@@ -314,7 +487,12 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
                 url = self.web_urls[-1]
                 if url and not url.startswith(WEB_BLOCKED_PREFIX):
                     asyncio.create_task(_probe_web_embed(url))
-            self.focus = f"{pane_id}:{n - 1}"
+            cur_rank = (
+                TIER_RANK.get(self._tier_of(self._parse_focus()[0]), 1)
+                if self.focus else -1
+            )
+            if TIER_RANK.get(self._tier_of(pane_id), 1) >= cur_rank:
+                self.focus = f"{pane_id}:{n - 1}"
             return
         if not self.focus:
             if n > 0:
@@ -325,10 +503,12 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
             self.focus = f"{pane_id}:{n - 1}" if n > 0 else self._promote_aux()
 
     def _promote_aux(self) -> str:
-        """主窗被关且同类清空:晋升末位辅点当新主窗,无辅点才回全景。
-        统一按 AuxItem 列表处理(timer 等标量辅点无特判)。"""
-        aux = self._aux_panes()
-        return aux[-1].id if aux else ""
+        """主窗被关且同类清空:按 arrival 晋升最近的在场实例当新焦点
+        (浮卡不在 arrival,永不晋升),没有才回全景。"""
+        for iid in reversed(self.arrival):
+            if self._valid_instance(iid):
+                return iid
+        return ""
 
     # ── 文件夹视图:AI 不可见的渲染数据,扫描/diff 逻辑在 helpers/folder_scan ──
     def _sync_folder_views(self) -> None:
@@ -375,9 +555,10 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
                 id="home-orb-data",
                 custom_attrs={
                     "data-mood": cls.orb_mood,
-                    "data-focused": rx.cond(cls.focus != "", "1", "0"),
+                    "data-focused": rx.cond(cls.stage_count > 0, "1", "0"),
                     "data-focus": cls.focus,
                     "data-timer": cls.timer,
+                    "data-scroll": cls.scroll + "#" + cls.scroll_seq.to_string(),
                 },
                 display="none",
             ),
@@ -386,10 +567,14 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
             orbit(cls),
             rx.box(
                 class_name=rx.cond(
-                    cls.focus != "", "home-dim home-dim-on", "home-dim"
+                    cls.stage_count > 0, "home-dim home-dim-on", "home-dim"
                 ),
             ),
-            rx.cond(cls.focus != "", focus_area(cls)),
+            # 舞台在场或浮卡在场都要渲染焦点区(timer 全景态也浮着)
+            rx.cond(
+                (cls.stage_count > 0) | (cls.float_panes.length() > 0),
+                focus_area(cls),
+            ),
             # 常驻 web iframe 层:无条件挂载(全景时 JS 隐藏),切焦点永不重载
             web_layer(cls),
             _HelmetSync.create(rx.el.script(_ORB_JS), defer=False),

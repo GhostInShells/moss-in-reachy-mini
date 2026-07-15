@@ -89,60 +89,48 @@ def _glass_window(body: rx.Component) -> rx.Component:
     )
 
 
-def _text_body(cls) -> rx.Component:
+def _text_body(cls, item) -> rx.Component:
     return rx.box(
         rx.cond(
-            cls.focus_text != "",
-            rx.markdown(cls.focus_text, class_name="home-prose"),
+            cls.texts[item.index] != "",
+            rx.markdown(cls.texts[item.index], class_name="home-prose"),
             rx.text("等待内容……", class_name="win-empty"),
         ),
         class_name="text-scroll",
     )
 
 
-def _image_body(cls) -> rx.Component:
-    return rx.cond(
-        (cls.focus_index >= 0) & (cls.focus_index < cls.images.length()),
-        rx.image(src=cls.images[cls.focus_index], class_name="focus-image"),
-        rx.text("等待图片……", class_name="win-empty"),
-    )
+def _image_body(cls, item) -> rx.Component:
+    return rx.image(src=cls.images[item.index], class_name="focus-image")
 
 
-def _video_body(cls) -> rx.Component:
-    return rx.cond(
-        cls.focus_video != "",
-        rx.box(
-            rx.video(
-                src=cls.focus_video,
-                playing=True,
-                loop=True,
-                controls=True,
-                width="100%",
-                height="100%",
-            ),
-            class_name="focus-video",
+def _video_body(cls, item) -> rx.Component:
+    return rx.box(
+        rx.video(
+            src=cls.videos[item.index],
+            playing=True,
+            loop=True,
+            controls=True,
+            width="100%",
+            height="100%",
         ),
-        rx.text("等待视频……", class_name="win-empty"),
+        class_name="focus-video",
     )
 
 
-def _web_body(cls) -> rx.Component:
-    """焦点网页窗:只渲染空座位,真 iframe 住在常驻层(web_layer),
+def _web_body(cls, item) -> rx.Component:
+    """舞台网页格:只渲染空座位,真 iframe 住在常驻层(web_layer),
     由 orb.js 每帧贴到座位几何上——切焦点只是座位换位置,iframe 永不重载。"""
     return rx.cond(
-        cls.focus_web != "",
-        rx.cond(
-            cls.focus_web_blocked,
-            _web_blocked_card(cls.focus_web),
-            rx.box(
-                class_name="focus-web web-seat",
-                custom_attrs={
-                    "data-web-seat": cls.focus_index.to_string(),
-                    "data-seat-mode": "focus",
-                },
-            ),
+        item.blocked,
+        _web_blocked_card(item.url),
+        rx.box(
+            class_name="focus-web web-seat",
+            custom_attrs={
+                "data-web-seat": item.index.to_string(),
+                "data-seat-mode": "focus",
+            },
         ),
-        rx.text("等待网址……", class_name="win-empty"),
     )
 
 
@@ -201,20 +189,20 @@ def _folder_tile(entry) -> rx.Component:
     )
 
 
-def _folder_body(cls) -> rx.Component:
+def _folder_body(cls, item) -> rx.Component:
     """只读目录图标网格:条目状态(增/删/改)由 CSS 类可视化,列表不可交互。"""
     return rx.box(
         rx.hstack(
             rx.box(rx.html(GLYPH_FOLDER), class_name="folder-head-glyph"),
-            rx.text(cls.focus_folder_path, class_name="folder-path"),
+            rx.text(item.folder_path, class_name="folder-path"),
             class_name="folder-head",
             align="center",
         ),
         rx.cond(
-            cls.focus_folder_missing,
+            item.folder_missing,
             rx.text("路径不存在", class_name="win-empty"),
             rx.box(
-                rx.foreach(cls.focus_folder_entries, _folder_tile),
+                rx.foreach(item.folder_entries, _folder_tile),
                 class_name="folder-scroll",
             ),
         ),
@@ -222,24 +210,24 @@ def _folder_body(cls) -> rx.Component:
     )
 
 
-def _panel_offline_card(cls) -> rx.Component:
+def _panel_offline_card(item) -> rx.Component:
     """面板离线降级卡:owner app 未运行时替代 iframe(orb.js tickPanel 探活切换)。"""
     return rx.box(
-        rx.box(_panel_glyph(cls.focus), class_name="web-blocked-glyph"),
+        rx.box(_panel_glyph(item.id), class_name="web-blocked-glyph"),
         rx.text("面板离线", class_name="web-blocked-title"),
         rx.text("app 未运行", class_name="web-blocked-url"),
         class_name="web-blocked panel-offline-card",
     )
 
 
-def _panel_body(cls) -> rx.Component:
+def _panel_body(cls, item) -> rx.Component:
     """通用面板窗:app 自带页面直接 iframe 内嵌(App 自带面板范式,agenda/email 共用)。
     只读展示,宿主侧 pointer-events 拒交互;离线态由 tickPanel 客户端探活驱动。"""
     return rx.box(
-        rx.el.iframe(src=cls.focus_panel_url, class_name="panel-iframe"),
-        _panel_offline_card(cls),
+        rx.el.iframe(src=item.url, class_name="panel-iframe"),
+        _panel_offline_card(item),
         class_name="focus-panel",
-        custom_attrs={"data-panel-url": cls.focus_panel_url},
+        custom_attrs={"data-panel-url": item.url},
     )
 
 
@@ -253,18 +241,25 @@ def _timer_body(cls) -> rx.Component:
     )
 
 
-def _focus_window(cls) -> rx.Component:
-    return rx.match(
-        cls.focus_pane_kind,
-        ("text", _glass_window(_text_body(cls))),
-        ("image", _glass_window(_image_body(cls))),
-        ("video", _glass_window(_video_body(cls))),
-        ("web", _glass_window(_web_body(cls))),
-        ("folder", _glass_window(_folder_body(cls))),
-        ("panel", _glass_window(_panel_body(cls))),
-        ("timer", _glass_window(_timer_body(cls))),
-        # 未知 pane(运行时新增):通用壳窗口
-        _glass_window(rx.text("此面板暂无渲染器", class_name="win-empty")),
+def _stage_cell(cls, item) -> rx.Component:
+    """一个舞台格:StageItem 驱动的毛玻璃窗(单窗独占、2~4 窗平铺共用同款格)。"""
+    return rx.box(
+        _glass_window(
+            rx.match(
+                item.kind,
+                ("text", _text_body(cls, item)),
+                ("image", _image_body(cls, item)),
+                ("video", _video_body(cls, item)),
+                ("web", _web_body(cls, item)),
+                ("folder", _folder_body(cls, item)),
+                ("panel", _panel_body(cls, item)),
+                ("timer", _timer_body(cls)),
+                # 未知 pane(运行时新增):通用壳窗口
+                rx.text("此面板暂无渲染器", class_name="win-empty"),
+            )
+        ),
+        class_name="stage-cell",
+        custom_attrs={"data-stage-kind": item.kind, "data-pane": item.id},
     )
 
 
@@ -328,11 +323,21 @@ def _aux_card(cls, item) -> rx.Component:
                     ),
                     (
                         "folder",
-                        rx.hstack(
-                            rx.box(rx.html(GLYPH_FOLDER), class_name="aux-video-glyph"),
-                            rx.text(cls.folders[item.index], class_name="aux-hint aux-url"),
-                            align="center",
-                            spacing="2",
+                        rx.box(
+                            rx.hstack(
+                                rx.box(rx.html(GLYPH_FOLDER), class_name="folder-head-glyph"),
+                                rx.text(item.folder_path, class_name="folder-path"),
+                                align="center",
+                                spacing="2",
+                            ),
+                            rx.cond(
+                                item.folder_missing,
+                                rx.text("路径不存在", class_name="aux-hint"),
+                                rx.box(
+                                    rx.foreach(item.folder_entries, _folder_tile),
+                                    class_name="aux-folder-grid",
+                                ),
+                            ),
                         ),
                     ),
                     (
@@ -359,19 +364,29 @@ def _aux_card(cls, item) -> rx.Component:
             on_click=cls.open_instance(item.id),
         ),
         class_name="aux-slot",
-        custom_attrs={"data-pane": item.id},
+        custom_attrs={"data-pane": item.id, "data-kind": item.kind},
     )
 
 
 def focus_area(cls) -> rx.Component:
     return rx.box(
         rx.box(
-            _focus_window(cls),
+            rx.foreach(cls.stage_panes, lambda item: _stage_cell(cls, item)),
             class_name="focus-slot",
-            custom_attrs={"data-focus-kind": cls.focus_kind},
+            custom_attrs={
+                "data-stage-count": cls.stage_count.to_string(),
+                "data-has-aux": cls.has_aux,
+            },
         ),
         rx.box(
-            rx.foreach(cls.aux_panes, lambda item: _aux_card(cls, item)),
+            # 浮卡在前:占稳槽位 0(右上),卫星增减不挪它(空间记忆)
+            rx.foreach(cls.float_panes, lambda item: _aux_card(cls, item)),
+            rx.cond(
+                cls.stage_count > 0,
+                rx.fragment(
+                    rx.foreach(cls.aux_panes, lambda item: _aux_card(cls, item)),
+                ),
+            ),
             id="home-aux",
             class_name="home-aux-layer",
         ),

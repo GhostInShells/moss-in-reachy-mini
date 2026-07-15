@@ -5,9 +5,12 @@ from viewkit.layouts.home.panes import (
     CONTENT_FIELD_PANES,
     DEFAULT_PANES,
     PANE_CONTENT_FIELDS,
+    TIER_RANK,
+    TILE_CAP,
     AuxItem,
     ChipView,
     PaneSpec,
+    StageItem,
 )
 
 __all__ = [
@@ -16,7 +19,10 @@ __all__ = [
     "PaneSpec",
     "ChipView",
     "AuxItem",
+    "StageItem",
     "DEFAULT_PANES",
     "PANE_CONTENT_FIELDS",
     "CONTENT_FIELD_PANES",
+    "TIER_RANK",
+    "TILE_CAP",
 ]
