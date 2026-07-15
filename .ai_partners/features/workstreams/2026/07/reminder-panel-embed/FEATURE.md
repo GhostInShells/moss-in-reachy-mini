@@ -68,6 +68,9 @@ reminder-app 是纯听觉/信号基础设施:到期 → ReminderSignal → Ghost
   今天是 reminder;music 正在播放、recording 录制状态未来同款。HomeLayout
   长期演化方向 = 纯窗口管理器。本期只做 reminder 一例,范式抽象
   (PaneSpec.url 通用化、共享 tokens、发现机制)等第二例出现再定。
+  **后记(2026-07-15)**:第二例 email 落地,agenda 专属实现已泛化为通用
+  `kind="panel"`;边界规则(只差数据就泛化,差行为才独立)记入
+  email-panel-app FEATURE.md。
 
 ## 探讨背景(2026-07-14,还原上下文用)
 

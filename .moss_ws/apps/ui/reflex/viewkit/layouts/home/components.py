@@ -7,6 +7,7 @@ import reflex as rx
 
 from viewkit.layouts.home.panes import (
     GLYPH_AGENDA,
+    GLYPH_EMAIL,
     GLYPH_FILE,
     GLYPH_FOLDER,
     GLYPH_IMAGE,
@@ -17,6 +18,16 @@ from viewkit.layouts.home.panes import (
 )
 
 
+def _panel_glyph(pane_id) -> rx.Component:
+    """panel 类 pane 的字形按 id 二级分发(kind 相同,只差字形)。"""
+    return rx.match(
+        pane_id,
+        ("agenda", rx.html(GLYPH_AGENDA)),
+        ("email", rx.html(GLYPH_EMAIL)),
+        rx.html(GLYPH_WEB),
+    )
+
+
 def pane_glyph(pane) -> rx.Component:
     return rx.match(
         pane.kind,
@@ -25,7 +36,7 @@ def pane_glyph(pane) -> rx.Component:
         ("video", rx.html(GLYPH_VIDEO)),
         ("web", rx.html(GLYPH_WEB)),
         ("folder", rx.html(GLYPH_FOLDER)),
-        ("agenda", rx.html(GLYPH_AGENDA)),
+        ("panel", _panel_glyph(pane.id)),
         ("timer", rx.html(GLYPH_TIMER)),
         rx.text(pane.icon),
     )
@@ -211,24 +222,24 @@ def _folder_body(cls) -> rx.Component:
     )
 
 
-def _agenda_offline_card() -> rx.Component:
-    """面板离线降级卡:reminder app 未运行时替代 iframe(orb.js tickAgenda 探活切换)。"""
+def _panel_offline_card(cls) -> rx.Component:
+    """面板离线降级卡:owner app 未运行时替代 iframe(orb.js tickPanel 探活切换)。"""
     return rx.box(
-        rx.box(rx.html(GLYPH_AGENDA), class_name="web-blocked-glyph"),
+        rx.box(_panel_glyph(cls.focus), class_name="web-blocked-glyph"),
         rx.text("面板离线", class_name="web-blocked-title"),
-        rx.text("reminder app 未运行", class_name="web-blocked-url"),
-        class_name="web-blocked agenda-offline-card",
+        rx.text("app 未运行", class_name="web-blocked-url"),
+        class_name="web-blocked panel-offline-card",
     )
 
 
-def _agenda_body(cls) -> rx.Component:
-    """日程面板:reminder app 自带页面直接 iframe 内嵌(App 自带面板范式)。
-    只读展示,宿主侧 pointer-events 拒交互;离线态由 tickAgenda 客户端探活驱动。"""
+def _panel_body(cls) -> rx.Component:
+    """通用面板窗:app 自带页面直接 iframe 内嵌(App 自带面板范式,agenda/email 共用)。
+    只读展示,宿主侧 pointer-events 拒交互;离线态由 tickPanel 客户端探活驱动。"""
     return rx.box(
-        rx.el.iframe(src=cls.agenda_url, class_name="agenda-iframe"),
-        _agenda_offline_card(),
-        class_name="focus-agenda",
-        custom_attrs={"data-agenda-url": cls.agenda_url},
+        rx.el.iframe(src=cls.focus_panel_url, class_name="panel-iframe"),
+        _panel_offline_card(cls),
+        class_name="focus-panel",
+        custom_attrs={"data-panel-url": cls.focus_panel_url},
     )
 
 
@@ -244,13 +255,13 @@ def _timer_body(cls) -> rx.Component:
 
 def _focus_window(cls) -> rx.Component:
     return rx.match(
-        cls.focus_kind,
+        cls.focus_pane_kind,
         ("text", _glass_window(_text_body(cls))),
         ("image", _glass_window(_image_body(cls))),
         ("video", _glass_window(_video_body(cls))),
         ("web", _glass_window(_web_body(cls))),
         ("folder", _glass_window(_folder_body(cls))),
-        ("agenda", _glass_window(_agenda_body(cls))),
+        ("panel", _glass_window(_panel_body(cls))),
         ("timer", _glass_window(_timer_body(cls))),
         # 未知 pane(运行时新增):通用壳窗口
         _glass_window(rx.text("此面板暂无渲染器", class_name="win-empty")),

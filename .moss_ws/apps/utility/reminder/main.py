@@ -360,7 +360,7 @@ async def main(matrix: Matrix) -> None:
         return web.FileResponse(Path(__file__).parent / "panel.html")
 
     async def _handle_health(request: web.Request) -> web.Response:
-        # CORS 头供 reflex 侧 tickAgenda 探活（no-cors fetch 本不需要，但保持 console 干净）
+        # CORS 头供 reflex 侧 tickPanel 探活（no-cors fetch 本不需要，但保持 console 干净）
         return web.json_response({"status": "ok"}, headers={"Access-Control-Allow-Origin": "*"})
 
     async def _handle_events(request: web.Request) -> web.StreamResponse:

@@ -19,7 +19,7 @@ class PaneSpec(BaseModel):
     icon: str = Field(default="·", description="kind 未内置时的回退字形(单字符)")
     kind: str = Field(default="shell", description="渲染方式: text | image | video | web | shell")
     ring: int = Field(default=0, description="所在轨道: 0 内环 | 1 外环")
-    url: str = Field(default="", description="shell pane 的 iframe 内容源(app 自带面板,如 agenda)")
+    url: str = Field(default="", description="panel pane 的 iframe 内容源(app 自带面板,如 agenda/email)")
 
 
 class ChipView(BaseModel):
@@ -64,12 +64,13 @@ DEFAULT_PANES = [
     PaneSpec(id="video", label="视频", kind="video"),
     PaneSpec(id="web", label="网页", kind="web", ring=1),
     PaneSpec(id="folder", label="文件夹", kind="folder", ring=1),
-    PaneSpec(id="agenda", label="日程", kind="agenda", ring=1, url="http://127.0.0.1:20881/"),
+    PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url="http://127.0.0.1:20881/"),
+    PaneSpec(id="email", label="邮件", kind="panel", ring=1, url="http://127.0.0.1:20882/"),
     PaneSpec(id="timer", label="计时器", kind="timer", ring=1),
 ]
 
 # pane 类型 id → 承载内容实例的 list 字段;冒头/角标/辅点全部由这张表推导
-# (agenda/timer 无内容列表,不在此表:永不产生辅点,shrink 即收回轨道)
+# (panel 类 pane 与 timer 无内容列表,不在此表:永不产生辅点,shrink 即收回轨道)
 PANE_CONTENT_FIELDS = {
     "text": "texts",
     "image": "images",
@@ -119,6 +120,12 @@ GLYPH_AGENDA = (
     '<circle cx="5" cy="6.5" r="1.4"/><path d="M9.5 6.5H20"/>'
     '<circle cx="5" cy="12" r="1.4"/><path d="M9.5 12H20"/>'
     '<circle cx="5" cy="17.5" r="1.4"/><path d="M9.5 17.5H16"/></svg>'
+)
+GLYPH_EMAIL = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<rect x="3" y="5" width="18" height="14" rx="2.5"/>'
+    '<path d="m4 7 8 6 8-6"/></svg>'
 )
 GLYPH_TIMER = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'

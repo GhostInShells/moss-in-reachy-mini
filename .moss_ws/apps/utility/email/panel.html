@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<!-- 收件箱面板 — email app 自带只读页,经 HomeLayout email pane(kind="panel")iframe 内嵌。
+     零交互(最终形态无键鼠);未配置态显示扫码配置页二维码,已配置态显示收件箱时间线;
+     SSE 全量快照即 resync。邮件主题/发件人/摘要是外部输入,一律 esc() 后写入,防注入。
+     视觉手工对齐 home.css:实色卡面(iframe 内 backdrop-filter 无物可糊),900px 设计宽。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>收件箱</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: radial-gradient(120% 120% at 50% 30%, #0b0d20 0%, #04050e 70%);
+    color: #e8eaff;
+    font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+    overflow: hidden;
+    user-select: none;
+    cursor: default;
+  }
+  .wrap {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 36px 44px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .hd {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 24px;
+  }
+  .eyebrow {
+    font-size: 12px;
+    letter-spacing: 0.42em;
+    color: rgba(180, 188, 235, 0.55);
+  }
+  .hd-meta {
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    color: rgba(170, 178, 225, 0.6);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── 收件箱时间线 ── */
+  .inbox { flex: 1; overflow: hidden; }
+  .m-item {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 13px 18px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+  }
+  .m-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #5f8bff;
+    flex: none;
+  }
+  .m-dot.read { background: transparent; }
+  .m-main { flex: 1; overflow: hidden; }
+  .m-line1 { display: flex; align-items: baseline; gap: 12px; }
+  .m-sender {
+    font-size: 15px;
+    color: rgba(190, 198, 240, 0.85);
+    flex: none;
+    max-width: 200px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .m-subject {
+    font-size: 16px;
+    font-weight: 600;
+    flex: 1;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .m-snippet {
+    font-size: 13px;
+    color: rgba(170, 178, 225, 0.5);
+    margin-top: 3px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .m-tag {
+    font-size: 11px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(120, 140, 255, 0.12);
+    color: rgba(178, 190, 245, 0.75);
+    flex: none;
+    letter-spacing: 0.05em;
+  }
+  .m-time {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: rgba(170, 178, 225, 0.6);
+    flex: none;
+    min-width: 76px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  /* 新邮件入场脉冲(同 reminder 到期高亮的品类语义) */
+  .m-item.fresh {
+    background: rgba(18, 20, 40, 0.86);
+    animation: freshpulse 1.2s ease-in-out 4;
+    border-color: rgba(95, 139, 255, 0.4);
+  }
+  @keyframes freshpulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(95, 139, 255, 0.3); }
+    50%      { box-shadow: 0 0 22px 3px rgba(95, 139, 255, 0.16); }
+  }
+  .m-more {
+    padding: 10px 18px;
+    font-size: 13px;
+    color: rgba(170, 178, 225, 0.45);
+  }
+
+  /* ── 未配置态:大二维码 ── */
+  .setup {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+  }
+  .setup-qr {
+    width: 220px; height: 220px;
+    padding: 18px;
+    border-radius: 20px;
+    background: rgba(18, 20, 40, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .setup-qr img { width: 100%; height: 100%; }
+  .setup-title {
+    font-size: 20px;
+    letter-spacing: 0.28em;
+    color: rgba(210, 216, 250, 0.85);
+  }
+  .setup-hint {
+    font-size: 13px;
+    letter-spacing: 0.14em;
+    color: rgba(170, 178, 225, 0.4);
+  }
+
+  /* 已配置态空收件箱 */
+  .empty {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    letter-spacing: 0.3em;
+    color: rgba(170, 178, 225, 0.4);
+  }
+
+  /* ── 右下角常驻小二维码(加账号入口)── */
+  .mini-qr {
+    position: fixed;
+    right: 20px; bottom: 20px;
+    width: 72px; height: 72px;
+    padding: 7px;
+    border-radius: 12px;
+    background: rgba(18, 20, 40, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    opacity: 0.65;
+  }
+  .mini-qr img { width: 100%; height: 100%; }
+
+  /* ── 断连徽标(SSE 掉线;app 整个不在时是 reflex 侧离线卡的事)── */
+  .offline {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 12px;
+    letter-spacing: 0.2em;
+    padding: 6px 16px;
+    border-radius: 999px;
+    background: rgba(60, 26, 40, 0.9);
+    color: rgba(255, 150, 160, 0.85);
+    border: 1px solid rgba(255, 84, 104, 0.25);
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hd">
+    <span class="eyebrow">收件箱</span>
+    <span class="hd-meta" id="hd-meta"></span>
+  </header>
+  <section id="inbox" class="inbox" hidden></section>
+  <div id="empty" class="empty" hidden>收件箱为空</div>
+  <div id="setup" class="setup" hidden>
+    <div class="setup-qr"><img id="setup-qr-img" alt="扫码配置"></div>
+    <div class="setup-title">扫码配置邮箱</div>
+    <div class="setup-hint">手机与本机需在同一局域网 · 填邮箱地址与授权码</div>
+  </div>
+</div>
+<div id="mini-qr" class="mini-qr" hidden><img id="mini-qr-img" alt="加账号"></div>
+<div id="offline" class="offline" hidden>连接中断,重连中…</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var elInbox = document.getElementById('inbox');
+  var elEmpty = document.getElementById('empty');
+  var elSetup = document.getElementById('setup');
+  var elSetupImg = document.getElementById('setup-qr-img');
+  var elMiniQr = document.getElementById('mini-qr');
+  var elMiniImg = document.getElementById('mini-qr-img');
+  var elOffline = document.getElementById('offline');
+  var elHdMeta = document.getElementById('hd-meta');
+
+  var clockOffset = 0;      // server_time − Date.now(),每条快照重算
+  var seenIds = null;       // 已见邮件 id 集合;null = 首帧(首帧不脉冲)
+
+  function now() { return Date.now() + clockOffset; }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function fmtTime(iso, t) {
+    var d = new Date(Date.parse(iso));
+    if (isNaN(d)) return '';
+    var hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    var sameDay = d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate();
+    return sameDay ? hm : (d.getMonth() + 1) + '-' + d.getDate() + ' ' + hm;
+  }
+
+  // ── 快照 → DOM 重建(仅 SSE state 事件触发)──
+  function render(snap) {
+    clockOffset = Date.parse(snap.server_time) - Date.now();
+    var t = new Date(now());
+    var accounts = snap.accounts || [];
+    var inbox = snap.inbox || [];
+    var setup = snap.setup || {};
+    var configured = !!setup.configured;
+
+    elSetup.hidden = configured;
+    elMiniQr.hidden = !configured;
+    if (setup.qr) {
+      if (elSetupImg.src !== setup.qr) elSetupImg.src = setup.qr;
+      if (elMiniImg.src !== setup.qr) elMiniImg.src = setup.qr;
+    }
+
+    var unread = 0;
+    inbox.forEach(function (m) { if (m.unread) unread++; });
+    elHdMeta.textContent = configured
+      ? accounts.length + ' 个账号' + (unread ? ' · 未读 ' + unread : '')
+      : '';
+
+    elEmpty.hidden = !configured || inbox.length > 0;
+    elInbox.hidden = !configured || inbox.length === 0;
+
+    var showTag = accounts.length > 1;
+    var isFirstFrame = seenIds === null;
+    var nextSeen = {};
+    var html = '';
+    inbox.forEach(function (m) {
+      nextSeen[m.id] = true;
+      var fresh = !isFirstFrame && seenIds && !seenIds[m.id];
+      html += '<div class="m-item' + (fresh ? ' fresh' : '') + '">' +
+              '<span class="m-dot' + (m.unread ? '' : ' read') + '"></span>' +
+              '<span class="m-main"><span class="m-line1">' +
+              '<span class="m-sender">' + esc(m.sender) + '</span>' +
+              '<span class="m-subject">' + esc(m.subject) + '</span></span>' +
+              (m.snippet ? '<div class="m-snippet">' + esc(m.snippet) + '</div>' : '') +
+              '</span>' +
+              (showTag ? '<span class="m-tag">' + esc(String(m.account).split('@')[1] || m.account) + '</span>' : '') +
+              '<span class="m-time">' + fmtTime(m.date, t) + '</span></div>';
+    });
+    if (snap.inbox_total > inbox.length) {
+      html += '<div class="m-more">…还有 ' + (snap.inbox_total - inbox.length) + ' 封</div>';
+    }
+    elInbox.innerHTML = html;
+    seenIds = nextSeen;
+  }
+
+  var es = new EventSource('/events');
+  es.addEventListener('state', function (e) {
+    try { render(JSON.parse(e.data)); } catch (err) { /* 坏帧丢弃,等下一条 */ }
+  });
+  es.onerror = function () { elOffline.hidden = false; };
+  es.onopen = function () { elOffline.hidden = true; };
+})();
+</script>
+</body>
+</html>

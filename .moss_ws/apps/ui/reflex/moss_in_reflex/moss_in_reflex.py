@@ -259,10 +259,7 @@ async def context_messages():
                 )
             )
 
-    registry = ChannelCtx.container().fetch(ResourceRegistry)
-    if registry is None:
-        logger.warning("ResourceRegistry 未绑定 — 资源列表跳过")
-        return messages
+    registry = ChannelCtx.container().force_fetch(ResourceRegistry)
     resource_msg = Message.new(tag="resources")
 
     image_infos = await registry.list_infos(scheme="pil-image")

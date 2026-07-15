@@ -1,0 +1,9 @@
+*.log
+venv/
+.venv/
+uv.lock
+.idea
+.env
+runtime/
+# 授权码明文,绝不进库
+configs/email_accounts.yml

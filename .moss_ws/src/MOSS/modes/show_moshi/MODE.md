@@ -19,7 +19,8 @@ bringup_apps: [
     # "sensors/vision",
     "web/resource_server",
     "tools/audio_player",
-    "utility/reminder"
+    "utility/reminder",
+    "utility/email"
 ]
 ctml_version: ''
 description: show模式
