@@ -85,6 +85,13 @@
               inset 0 1px 0 rgba(255, 255, 255, 0.07);
   isolation: isolate;
 }
+/* 焦点窗比基底更透一档:底色减淡 + blur 减半,让常驻星河/轨道真正透进来
+   (辅点卡浮在星河密集区,保持基底浊度以保内容可读) */
+.glass-win.focus-win {
+  background: rgba(14, 16, 34, 0.26);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  backdrop-filter: blur(12px) saturate(1.2);
+}
 /* 入场动画禁用 filter：blur(0) 残留会强制合成层，破坏 backdrop-filter 圆角裁剪（四角灰底） */
 @keyframes win-condense {
   0% { opacity: 0; transform: translateY(18px) scale(0.95); }
@@ -92,15 +99,35 @@
 }
 .win-enter { animation: win-condense 0.6s cubic-bezier(0.22, 0.61, 0.36, 1) both; }
 
-/* 焦点窗弹出：从点击来源（icon/辅点卡）飞入放大；无点击来源时从中心扩出 */
+/* 焦点窗弹出：从 icon 位置由小放大飞入（轨道常驻,起点 icon 仍在渲染,视觉锚点连续）。
+   起手小 + 早显：opacity 在 25% 就到位,让「从图标长出来」的放大过程被看清。 */
 @keyframes win-pop-out {
-  0% { opacity: 0; transform: translate(var(--pop-dx, 0px), var(--pop-dy, 0px)) scale(0.10); }
-  55% { opacity: 1; }
+  0% { opacity: 0; transform: translate(var(--pop-dx, 0px), var(--pop-dy, 0px)) scale(0.06); }
+  25% { opacity: 1; }
   100% { opacity: 1; transform: translate(0, 0) scale(1); }
 }
 .win-pop {
-  animation: win-pop-out 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: win-pop-out 0.6s cubic-bezier(0.16, 1, 0.3, 1) both;
   transform-origin: 50% 50%;
+}
+
+/* ── 聚焦不熄屏：轨道常驻,焦点态在其上盖一层 dim 遮罩压暗 ── */
+.home-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  /* 不加 backdrop blur:1px 的轨道线经不起任何模糊,一糊就没(实机验证) */
+  background: radial-gradient(
+    ellipse at center,
+    rgba(6, 8, 20, 0.16) 0%,
+    rgba(6, 8, 20, 0.40) 100%
+  );
+  transition: opacity 0.45s ease;
+}
+.home-dim-on {
+  opacity: 1;
 }
 
 /* ── 三维全景光环（icon-only）── */
@@ -178,6 +205,7 @@
 }
 
 /* ── 焦点区（焦点大窗居中 + 辅点窗绝对定位散布）── */
+/* 焦点区本身放行点击穿透:轨道常驻,空白处点击落到底下 chip;实体窗/辅点各自收回 */
 .home-focus-area {
   position: absolute;
   inset: 0;
@@ -185,6 +213,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  pointer-events: none;
+}
+.focus-slot {
+  pointer-events: auto;
 }
 /* 焦点窗：屏幕正中（与心核同心）横版卡片，不铺满 */
 .focus-slot {
@@ -454,13 +486,13 @@
 .aux-video-glyph svg { width: 100%; height: 100%; }
 .aux-hint { font-size: 12px; color: rgba(170, 178, 225, 0.6); }
 
-/* ── 日程面板(reminder app 自带页面 iframe 内嵌,JS tickAgenda 探活)── */
-.focus-agenda {
+/* ── 通用面板窗(app 自带页面 iframe 内嵌,JS tickPanel 探活;agenda/email 共用)── */
+.focus-panel {
   position: relative;
   width: 100%;
   height: 100%;
 }
-.agenda-iframe {
+.panel-iframe {
   width: 100%;
   height: 100%;
   border: 0;
@@ -468,13 +500,13 @@
   background: #04050e;
   pointer-events: none; /* 只读面板:宿主侧也拒交互 */
 }
-.agenda-offline-card {
+.panel-offline-card {
   position: absolute;
   inset: 0;
   display: none;
 }
-.focus-agenda.agenda-offline .agenda-iframe { visibility: hidden; }
-.focus-agenda.agenda-offline .agenda-offline-card { display: flex; }
+.focus-panel.panel-offline .panel-iframe { visibility: hidden; }
+.focus-panel.panel-offline .panel-offline-card { display: flex; }
 
 /* ── 倒计时(JS tickTimer 驱动,deadline 制)── */
 .focus-timer {

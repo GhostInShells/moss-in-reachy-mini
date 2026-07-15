@@ -220,4 +220,6 @@ HomeLayout 是 AI 驱动 UI 的主舞台（心核 orb + 轨道图标 + 毛玻璃
 
 - Depends on: (none)
 - Related features: MOSHI 壳窗口（apps/ui/moshi，QWebEngineView 宿主）、
-  reminder-panel-embed（agenda 面板取代 calendar，「App 自带面板」范式第一例）
+  reminder-panel-embed（agenda 面板取代 calendar，「App 自带面板」范式第一例）、
+  home-layout-stagecraft（焦点模型进阶：体量分级/聚焦不熄屏/放大过渡，
+  2026-07-15 立项，本 feature 的「单主窗 + N 辅点」模型由其演进）

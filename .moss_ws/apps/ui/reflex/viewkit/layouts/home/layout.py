@@ -164,10 +164,17 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
     def focus_index(self) -> int:
         return self._parse_focus()[1]
 
-    @rx.var(deps=["panes"])
-    def agenda_url(self) -> str:
-        """agenda 面板 iframe 源:PaneSpec 默认值即服务发现(reminder app 自带面板)。"""
-        return next((p.url for p in self.panes if p.id == "agenda"), "")
+    @rx.var(deps=["focus", "panes"])
+    def focus_pane_kind(self) -> str:
+        """焦点渲染分发键:裸 id 焦点按 panes 注册表解析 kind,查不到回退原值。"""
+        kind = self._parse_focus()[0]
+        return next((p.kind for p in self.panes if p.id == kind), kind)
+
+    @rx.var(deps=["focus", "panes"])
+    def focus_panel_url(self) -> str:
+        """panel 面板 iframe 源:PaneSpec 默认值即服务发现(app 自带面板)。"""
+        kind = self._parse_focus()[0]
+        return next((p.url for p in self.panes if p.id == kind), "")
 
     @rx.var(deps=["focus", "texts"])
     def focus_text(self) -> str:
@@ -375,7 +382,13 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
                 display="none",
             ),
             topbar(cls),
-            rx.cond(cls.focus == "", orbit(cls)),
+            # 轨道/星河常驻渲染:聚焦态不熄屏,由上层 dim 遮罩压暗、玻璃窗透出
+            orbit(cls),
+            rx.box(
+                class_name=rx.cond(
+                    cls.focus != "", "home-dim home-dim-on", "home-dim"
+                ),
+            ),
             rx.cond(cls.focus != "", focus_area(cls)),
             # 常驻 web iframe 层:无条件挂载(全景时 JS 隐藏),切焦点永不重载
             web_layer(cls),

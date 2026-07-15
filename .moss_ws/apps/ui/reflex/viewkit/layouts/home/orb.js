@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 11;
+  var VER = 13;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -196,8 +196,9 @@
     cur.dust = lerp(cur.dust, target.dust, k);
     cur.energy = lerp(cur.energy, target.energy, k);
     cur.fil = lerp(cur.fil, target.fil, k);
-    scale = lerp(scale, focused ? 0.55 : 1, 0.06);
-    alpha = lerp(alpha, focused ? 0.45 : 1, 0.06);
+    // 聚焦态自压放轻:dim 遮罩已在上层统一压暗,这里压太狠会让轨道线/呼吸彻底不可见
+    scale = lerp(scale, focused ? 0.78 : 1, 0.06);
+    alpha = lerp(alpha, focused ? 0.72 : 1, 0.06);
 
     var dpr = Math.min(window.devicePixelRatio || 1, 2);
     var W = window.innerWidth, H = window.innerHeight;
@@ -388,7 +389,7 @@
     layoutWebFrames();
     wireWebLoading();
     tickClock();
-    tickAgenda();
+    tickPanel();
     tickTimer();
   }
 
@@ -401,34 +402,34 @@
     if (el.textContent !== s) el.textContent = s;
   }
 
-  // ── 日程面板探活：reminder app 死活由客户端周期 fetch /health 感知 ──
+  // ── 面板探活：owner app 死活由客户端周期 fetch /health 感知（agenda/email 共用）──
   // 窗口开着时 app 死掉/复活都要能切换离线卡,一次性 server probe 做不到。
   // 5s 自节流 + in-flight 防重入;pane 未挂载时零探测流量。
-  function tickAgenda() {
-    var el = document.querySelector('.focus-agenda');
+  function tickPanel() {
+    var el = document.querySelector('.focus-panel');
     if (!el) return;
-    var st = window.__mossHomeAgenda || (window.__mossHomeAgenda = { last: 0, busy: false });
+    var st = window.__mossHomePanel || (window.__mossHomePanel = { last: 0, busy: false });
     var now = Date.now();
     if (st.busy || now - st.last < 5000) return;
-    var url = el.dataset.agendaUrl;
+    var url = el.dataset.panelUrl;
     if (!url) return;
     st.busy = true;
     st.last = now;
     fetch(url + 'health', { mode: 'no-cors', cache: 'no-store' })
       .then(function () {
         st.busy = false;
-        var cur = document.querySelector('.focus-agenda');
-        if (cur && cur.classList.contains('agenda-offline')) {
-          cur.classList.remove('agenda-offline');
+        var cur = document.querySelector('.focus-panel');
+        if (cur && cur.classList.contains('panel-offline')) {
+          cur.classList.remove('panel-offline');
           // 离线期 SSE 已死,重设 src 让 iframe 重连复活
-          var frame = cur.querySelector('.agenda-iframe');
-          if (frame) frame.src = cur.dataset.agendaUrl;
+          var frame = cur.querySelector('.panel-iframe');
+          if (frame) frame.src = cur.dataset.panelUrl;
         }
       })
       .catch(function () {
         st.busy = false;
-        var cur = document.querySelector('.focus-agenda');
-        if (cur) cur.classList.add('agenda-offline');
+        var cur = document.querySelector('.focus-panel');
+        if (cur) cur.classList.add('panel-offline');
       });
   }
 
