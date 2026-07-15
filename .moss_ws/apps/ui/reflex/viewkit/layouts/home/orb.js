@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 9;
+  var VER = 10;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -614,12 +614,20 @@
     var kids = layer.children;
     if (!kids.length) return;
     var w = window.innerWidth, h = window.innerHeight;
-    // 焦点窗矩形（与 .focus-slot CSS 同参数，屏幕正中）
+    // 焦点窗矩形：优先量实际 .focus-slot（图片窗自适应后尺寸随内容变），
+    // 公式仅作 fallback（与 .focus-slot CSS 默认参数一致）
     var fw = Math.min(1080, w * 0.86), fh = Math.min(h * 0.70, 640);
     var fx0 = (w - fw) / 2, fx1 = fx0 + fw;
     var fy0 = (h - fh) / 2, fy1 = fy0 + fh;
+    var slotEl = document.querySelector('.home-focus-area .focus-slot');
+    if (slotEl) {
+      var fr = slotEl.getBoundingClientRect();
+      if (fr.width > 40 && fr.height > 40) {
+        fx0 = fr.left; fx1 = fr.right; fy0 = fr.top; fy1 = fr.bottom;
+      }
+    }
     var M = 26;                          // 焦点窗与辅点窗的间距
-    var CW = 300;                        // 卡片设计宽度
+    var CW = 360;                        // 卡片设计宽度（与 .aux-slot 同参）
     var side = fx0;                      // 焦点窗两侧余量
     var sc = side < CW + M * 2 ? Math.max(0.62, (side - M * 2) / CW) : 1;
     var rxx = fx1 + M, lxx = fx0 - M - CW * sc;
@@ -627,10 +635,10 @@
     var slots = [
       [rxx, fy0],
       [lxx, fy0],
-      [rxx, fy1 - 220],
-      [lxx, fy1 - 220],
-      [rxx, (fy0 + fy1) / 2 - 110],
-      [lxx, (fy0 + fy1) / 2 - 110]
+      [rxx, fy1 - 260],
+      [lxx, fy1 - 260],
+      [rxx, (fy0 + fy1) / 2 - 130],
+      [lxx, (fy0 + fy1) / 2 - 130]
     ];
     for (var i = 0; i < kids.length; i++) {
       var kid = kids[i];

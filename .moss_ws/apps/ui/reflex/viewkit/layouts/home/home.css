@@ -192,6 +192,28 @@
   height: min(70vh, 640px);
   display: flex;
 }
+/* 图片窗自适应：窗随图走。上限 = 图与全尺寸窗之间的中间值（.focus-image max 约束），
+   下限 = 不小于辅点卡（.focus-image min-width），避免大玻璃框住小图。 */
+.focus-slot[data-focus-kind="image"] {
+  width: fit-content;
+  height: fit-content;
+  min-width: 488px;  /* 460 图宽 + 玻璃留边，空态兜底 */
+  min-height: 280px;
+  max-width: min(1080px, 86vw);
+  max-height: min(70vh, 640px);
+}
+/* 网页窗比默认焦点窗收一档：满幅玻璃框对网页显得过大 */
+.focus-slot[data-focus-kind="web"] {
+  width: min(920px, 72vw);
+  height: min(60vh, 560px);
+}
+/* 倒计时窗随内容收拢：巨幅玻璃框住几个数字太空 */
+.focus-slot[data-focus-kind="timer"] {
+  width: fit-content;
+  height: fit-content;
+  min-width: 420px;
+  min-height: 220px;
+}
 .focus-win {
   position: relative;
   flex: 1;
@@ -229,9 +251,13 @@
 .home-prose pre { background: rgba(6, 8, 20, 0.7); border-radius: 12px; padding: 14px; }
 
 .focus-image {
-  max-width: 100%;
-  max-height: 56vh;
-  object-fit: contain;
+  /* 无 object-fit：img 盒即画面，min/max 冲突时浏览器按替换元素规则尽量保比例。
+     min 高于辅点卡宽一档，max 取「原图」与「全尺寸焦点窗」的中间档。 */
+  min-width: 460px;
+  max-width: min(58vw, 760px);
+  max-height: min(50vh, 480px);
+  width: auto;
+  height: auto;
   border-radius: 14px;
   box-shadow: 0 18px 50px rgba(0, 0, 5, 0.6);
 }
@@ -382,14 +408,14 @@
 .aux-slot {
   position: absolute;
   top: 0; left: 0;
-  width: 300px;
+  width: 360px;
   pointer-events: auto;
   transform-origin: 0 0;
   will-change: transform;
 }
 .aux-card {
   border-radius: 18px;
-  padding: 14px 16px 16px 16px;
+  padding: 16px;
   cursor: pointer;
   transition: border-color 0.25s, box-shadow 0.25s;
 }
@@ -399,24 +425,6 @@
               0 0 24px rgba(90, 110, 255, 0.18),
               inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
-.aux-head { display: flex; gap: 8px; color: rgba(200, 207, 248, 0.85); margin-bottom: 10px; }
-.aux-glyph { width: 15px; height: 15px; }
-.aux-glyph svg { width: 100%; height: 100%; }
-.aux-title { font-size: 12px; letter-spacing: 0.22em; font-weight: 600; }
-.aux-close {
-  width: 15px; height: 15px;
-  color: rgba(170, 178, 225, 0.4);
-  transition: color 0.2s;
-}
-.aux-close svg { width: 100%; height: 100%; }
-.aux-close:hover { color: #ff8896; }
-.aux-expand {
-  width: 14px; height: 14px;
-  color: rgba(170, 178, 225, 0.4);
-  transition: color 0.2s;
-}
-.aux-expand svg { width: 100%; height: 100%; }
-.aux-card:hover .aux-expand { color: rgba(205, 212, 250, 0.9); }
 .aux-clamp {
   max-height: 200px;
   overflow: hidden;
@@ -426,11 +434,22 @@
 .aux-prose p { color: rgba(200, 207, 245, 0.82); font-size: 13px; line-height: 1.75; margin: 0 0 6px 0; }
 .aux-thumb {
   width: 100%;
-  height: 160px;
+  height: 220px;
   object-fit: cover;
   border-radius: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 5, 0.45);
 }
+/* 辅点视频预览:静音自动播放,点击穿透到卡片触发聚焦 */
+.aux-video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(4, 5, 14, 0.8);
+  box-shadow: 0 8px 24px rgba(0, 0, 5, 0.45);
+  pointer-events: none;
+}
+.aux-video video { width: 100%; height: 100%; object-fit: cover; }
 .aux-video-glyph { width: 26px; height: 26px; color: rgba(200, 207, 248, 0.8); }
 .aux-video-glyph svg { width: 100%; height: 100%; }
 .aux-hint { font-size: 12px; color: rgba(170, 178, 225, 0.6); }
@@ -484,10 +503,11 @@
   flex-direction: column;
   align-items: center;
   gap: 14px;
+  padding: 26px 46px;
 }
 .timer-display {
   font-family: "SF Mono", ui-monospace, Menlo, monospace;
-  font-size: clamp(64px, 12vw, 128px);
+  font-size: clamp(56px, 9vw, 96px);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.06em;
   color: rgba(200, 207, 245, 0.5);

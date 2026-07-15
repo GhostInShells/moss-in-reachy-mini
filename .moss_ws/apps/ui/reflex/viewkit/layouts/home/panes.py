@@ -122,12 +122,3 @@ GLYPH_TIMER = (
     ' stroke-linecap="round" stroke-linejoin="round">'
     '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 10v3.5l2.6 2.6M9.5 2.5h5"/></svg>'
 )
-GLYPH_EXPAND = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
-    ' stroke-linecap="round" stroke-linejoin="round">'
-    '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>'
-)
-GLYPH_CLOSE = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
-    ' stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'
-)

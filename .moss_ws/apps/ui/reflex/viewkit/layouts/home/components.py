@@ -7,8 +7,6 @@ import reflex as rx
 
 from viewkit.layouts.home.panes import (
     GLYPH_CALENDAR,
-    GLYPH_CLOSE,
-    GLYPH_EXPAND,
     GLYPH_FILE,
     GLYPH_FOLDER,
     GLYPH_IMAGE,
@@ -105,6 +103,8 @@ def _video_body(cls) -> rx.Component:
         rx.box(
             rx.video(
                 src=cls.focus_video,
+                playing=True,
+                loop=True,
                 controls=True,
                 width="100%",
                 height="100%",
@@ -242,22 +242,10 @@ def _focus_window(cls) -> rx.Component:
 
 
 def _aux_card(cls, item) -> rx.Component:
-    """辅点小窗:一个非焦点内容实例。外层槽由 JS 定位,内层卡做入场动画。"""
+    """辅点小窗:一个非焦点内容实例,纯内容无头部——点击聚焦,关闭由 AI 命令驱动。
+    外层槽由 JS 定位,内层卡做入场动画。"""
     return rx.box(
         rx.box(
-            rx.hstack(
-                rx.box(pane_glyph(item), class_name="aux-glyph"),
-                rx.text(item.label, class_name="aux-title"),
-                rx.spacer(),
-                rx.box(
-                    rx.html(GLYPH_CLOSE),
-                    class_name="aux-close",
-                    on_click=cls.close_instance(item.field, item.index).stop_propagation,
-                ),
-                rx.box(rx.html(GLYPH_EXPAND), class_name="aux-expand"),
-                class_name="aux-head",
-                align="center",
-            ),
             rx.box(
                 rx.match(
                     item.kind,
@@ -274,11 +262,19 @@ def _aux_card(cls, item) -> rx.Component:
                     ),
                     (
                         "video",
-                        rx.hstack(
-                            rx.box(rx.html(GLYPH_VIDEO), class_name="aux-video-glyph"),
-                            rx.text("视频就绪 · 点击展开", class_name="aux-hint"),
-                            align="center",
-                            spacing="2",
+                        # 内容即界面:辅点直接播放静音预览(pointer-events 关掉,
+                        # 点击落在卡片上触发聚焦),聚焦后主窗有声播放
+                        rx.box(
+                            rx.video(
+                                src=cls.videos[item.index],
+                                playing=True,
+                                muted=True,
+                                loop=True,
+                                controls=False,
+                                width="100%",
+                                height="100%",
+                            ),
+                            class_name="aux-video",
                         ),
                     ),
                     (
@@ -342,7 +338,11 @@ def _aux_card(cls, item) -> rx.Component:
 
 def focus_area(cls) -> rx.Component:
     return rx.box(
-        rx.box(_focus_window(cls), class_name="focus-slot"),
+        rx.box(
+            _focus_window(cls),
+            class_name="focus-slot",
+            custom_attrs={"data-focus-kind": cls.focus_kind},
+        ),
         rx.box(
             rx.foreach(cls.aux_panes, lambda item: _aux_card(cls, item)),
             id="home-aux",

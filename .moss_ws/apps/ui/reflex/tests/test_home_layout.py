@@ -370,23 +370,6 @@ def test_aux_panes_excludes_focus_instance():
     assert "text:0" in ids and "web:0" in ids
 
 
-def test_close_scalar_aux_sends_clear(monkeypatch):
-    # 标量辅点(timer)关闭走 ClearEvent;列表实例仍走 RemoveEvent
-    import viewkit.layouts.home.layout as hl
-
-    q = asyncio.Queue()
-    monkeypatch.setattr(hl, "QUEUE", q)
-    fn = getattr(HomeLayout.close_instance, "fn", HomeLayout.close_instance)
-
-    fn(FakeState(timer="300"), "timer", -1)
-    ev = q.get_nowait()
-    assert isinstance(ev, ClearEvent) and ev.field == "timer"
-
-    fn(FakeState(texts=["a"]), "texts", 0)
-    ev = q.get_nowait()
-    assert isinstance(ev, RemoveEvent) and (ev.field, ev.index) == ("texts", 0)
-
-
 # ── 3.7 folder 冒头 + on_poll 周期 ──
 
 def test_folder_append_promotes_and_scans(tmp_path):

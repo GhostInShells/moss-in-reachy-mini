@@ -37,7 +37,7 @@ from pathlib import Path
 import reflex as rx
 from PIL import Image
 
-from viewkit.events import AppendEvent, ClearEvent, EventModel, RemoveEvent, ReplaceEvent, SetEvent, VideoLocator
+from viewkit.events import AppendEvent, EventModel, ReplaceEvent, SetEvent, VideoLocator
 from viewkit.helpers.folder_scan import FolderEntry, FolderView, diff_folder, scan_folder
 from viewkit.helpers.mixin import LayoutMixin
 from viewkit.layouts.home.components import focus_area, orbit, topbar, web_layer
@@ -351,14 +351,6 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, LayoutMixin):
         if instance_id == self.focus:
             return
         QUEUE.put_nowait(SetEvent(field="focus", data=instance_id))
-
-    @rx.event
-    def close_instance(self, field: str, index: int):
-        # index < 0 = 标量辅点(timer):无列表可删,清空字段即关窗
-        if index < 0:
-            QUEUE.put_nowait(ClearEvent(field=field))
-            return
-        QUEUE.put_nowait(RemoveEvent(field=field, index=index))
 
     # ── 渲染 ──
     @classmethod

@@ -1,14 +1,13 @@
 ---
-title: Reflex Home Layout
-status: in-progress
-priority: P1
 created: 2026-07-13
-updated: 2026-07-14
 depends: []
-milestone:
-description: >-
-  心核 + 轨道 + 毛玻璃窗的主布局：多实例内容窗（内容即实例）、
-  主窗与心核同心、辅点槽位散布、单窗关闭（RemoveEvent 全链路）。
+description: 心核 + 轨道 + 毛玻璃窗的主布局：多实例内容窗（内容即实例）、 主窗与心核同心、辅点槽位散布、单窗关闭（RemoveEvent 全链路）。
+milestone: null
+priority: P1
+status: in-progress
+status_note: 焦点窗尺寸分型(data-focus-kind):图片窗随图走+min460/max中间档,web收一档920x560,timer fit-content+字号96;辅点卡去chrome(头部/✕/展开全删,关窗仅剩AI命令),辅点卡放大300→360
+title: Reflex Home Layout
+updated: '2026-07-15'
 ---
 
 # Reflex Home Layout
@@ -58,6 +57,12 @@ HomeLayout 是 AI 驱动 UI 的主舞台（心核 orb + 轨道图标 + 毛玻璃
 - **辅点 web 窗显示缩放预览（2026-07-14）**：辅点网页卡从「图标 + URL 文本」改为
   live iframe 缩略图：900px 设计宽、scale(0.2978) 缩到卡片内容宽 268px、
   `pointer-events: none`（点击落在卡片上触发聚焦而非页面交互），URL 一行放预览下方。
+- **视频自动播放 + 循环 + 辅点视频实预览（2026-07-14，2026-07-15 补循环）**：
+  焦点视频窗 `playing=True loop=True` 有声循环自动播放；辅点视频卡从
+  「图标 + 提示文字」改为静音循环自动播放的实预览
+  （`pointer-events: none`，点击聚焦，与辅点 web 预览同思路）。配套 MOSHI 壳
+  webview 显式关掉 Chromium 的 `PlaybackRequiresUserGesture`——AI 驱动的窗口
+  没有"用户手势"，不关则有声 autoplay 被内核拦截。
 - **web 拒嵌 = 异步后置探测 + blocked:// 标记（2026-07-14）**：很多站点用
   X-Frame-Options / CSP frame-ancestors 拒绝 iframe 内嵌，表现为白屏/灰屏。
   方案：`append_web_urls` 后窗口立即打开（loading 蒙层下），`_on_content_event`
@@ -127,6 +132,27 @@ HomeLayout 是 AI 驱动 UI 的主舞台（心核 orb + 轨道图标 + 毛玻璃
   （卡片替代座位 → 座位消失 → iframe 隐藏）。否决过「加载蒙层计时掩盖重载」
   （太 trick）。已知接受的边：`rx.foreach` 按索引作 React key，关掉靠前的 web 窗
   会让后面的 iframe 索引漂移而 remount（稳定实例 id 需要动内容模型，暂缓）。
+
+- **图片窗自适应 + 尺寸夹取（2026-07-14）**：实机 bad case——固定 1080×640 玻璃窗
+  框住小图（大框小画），辅点缩略图又过小。图片焦点窗改「窗随图走」：
+  `.focus-slot[data-focus-kind=image]` fit-content（`focus_area` 给槽位挂
+  `data-focus-kind` 属性），图片 `min-width: 460px`（高于辅点卡宽一档，
+  360 实测仍偏小）、
+  `max-width/height` 取原图与全尺寸焦点窗的中间档（58vw/50vh 封顶 760/480）；
+  不用 object-fit——img 盒即画面,min/max 冲突时浏览器按替换元素规则保比例，
+  阴影/圆角不含 letterbox 空边。辅点卡整体放大 300→360、图片缩略图 160→220。
+  连带 orb.js（VER 10）layoutAux 改为优先量实际 `.focus-slot` rect
+  （公式仅 fallback）——辅点槽位贴着实际窗缘而非假想大矩形，其余 pane 行为不变。
+  2026-07-15 续调：web 焦点窗收一档（920px/72vw × 560px/60vh，满幅对网页过大）；
+  timer 焦点窗改 fit-content（min 420×220）+ 数字字号 clamp 上限 128→96
+  ——`data-focus-kind` 通道成为各 pane 尺寸分型的统一挂点。
+
+- **辅点卡去 chrome（2026-07-14）**：辅点卡删掉整个头部——类型图标、标签、
+  ✕ 关闭、展开按钮全部移除，纯内容 + 点击聚焦（用户去框化偏好的延续：
+  内容即界面，不加操作装饰）。窗口关闭自此只剩 AI 命令一条路
+  （`remove_*` / `clear_*`），`close_instance` handler 连同其测试删除，
+  早先「RemoveEvent 全链路 + UI ✕ 按钮」决策中的用户侧按钮路径就此废止
+  （事件链路本身不变，AI 仍走同一条 QUEUE）。
 
 ## Implementation Notes
 
