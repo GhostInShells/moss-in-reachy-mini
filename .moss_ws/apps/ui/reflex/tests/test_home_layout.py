@@ -57,6 +57,8 @@ def test_build_registers_handlers():
         "set_timer", "stream_timer", "clear_timer",
         # scroll: str — 滚动命令 "实例id 方向"
         "set_scroll", "stream_scroll", "clear_scroll",
+        # ping: str — 瞬时强调 "实例id[ 档位]"
+        "set_ping", "stream_ping", "clear_ping",
     ]:
         assert hasattr(state_cls, handler), f"missing handler: {handler}"
 
@@ -101,14 +103,17 @@ def test_arrival_hidden_from_ai():
 
 
 def test_scroll_seq_hidden_from_ai():
-    """scroll_seq 是滚动命令的重触发序号(SceneMixin)——AI 面只有 scroll,
+    """scroll_seq/ping_seq 是重触发序号(SceneMixin)——AI 面只有 scroll/ping,
     序号不生成命令、不进快照。"""
     comp = HomeLayout.create()
     state_cls = comp.State
     assert "scroll_seq" not in HomeLayout.__annotations__
     assert "scroll_seq" not in state_cls.__annotations__
+    assert "ping_seq" not in HomeLayout.__annotations__
+    assert "ping_seq" not in state_cls.__annotations__
     build("home", state_cls, HomeLayout, asyncio.Queue())
     assert not hasattr(state_cls, "set_scroll_seq")
+    assert not hasattr(state_cls, "set_ping_seq")
 
 
 # ── 3. 冒头 + 焦点修复联动（纯逻辑）──
@@ -146,7 +151,7 @@ class FakeState:
 
     def __init__(self, focus="", texts=(), images=(), videos=(), web_urls=(),
                  folders=(), timer="", panes=DEFAULT_PANES, boost="", arrival=None,
-                 scroll=""):
+                 scroll="", ping=""):
         self.focus = focus
         self.texts = list(texts)
         self.images = list(images)
@@ -158,6 +163,8 @@ class FakeState:
         self.boost = boost
         self.scroll = scroll
         self.scroll_seq = 0
+        self.ping = ping
+        self.ping_seq = 0
         self.folder_views = {}
         if arrival is None:
             arrival = [
@@ -641,6 +648,36 @@ def test_scroll_seq_ignores_other_fields():
     st = FakeState(scroll="text:0 down")
     st._sync_scroll(SetEvent(field="texts", data="a"))
     assert st.scroll_seq == 0
+
+
+# ── 3.6885 ping 命令(瞬时强调,同 scroll 重触发模式)──
+
+def test_ping_seq_bumps_on_each_set():
+    # 同一强调连发两次也要重触发(桥值必变)
+    st = FakeState()
+    for _ in range(2):
+        st.ping = "image:1"
+        st._sync_scroll(SetEvent(field="ping", data="image:1"))
+    assert st.ping_seq == 2
+
+
+def test_ping_seq_no_bump_on_clear():
+    st = FakeState(ping="")
+    st._sync_scroll(ClearEvent(field="ping"))
+    assert st.ping_seq == 0
+
+
+def test_normalize_ping_id():
+    # AI 写字段名 images:1 → 归一化为 pane id image:1,档位原样保留
+    st = FakeState(images=[object(), object()], ping="images:1 glow")
+    st._normalize_scene_ids()
+    assert st.ping == "image:1 glow"
+
+
+def test_normalize_ping_bare_id():
+    st = FakeState(texts=["a"], ping="texts:0")
+    st._normalize_scene_ids()
+    assert st.ping == "text:0"
 
 
 # ── 3.69 arrival 追踪(实例身份随增删修复)──

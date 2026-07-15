@@ -749,3 +749,44 @@
   background: rgba(140, 150, 220, 0.25);
   border-radius: 3px;
 }
+
+/* ── 瞬时强调原语(占地与醒目正交:timer 阈值 / AI ping 共用同一套)──
+   JS 施加:一次性强调用 remove→reflow→add 重启动画;施加前会摘掉
+   win-pop/win-enter(入场动画已放完,末态即自然态,摘除无副作用)。 */
+@keyframes emph-pulse-kf {
+  0%, 100% { transform: scale(1); }
+  45% { transform: scale(1.055); }
+}
+@keyframes emph-glow-kf {
+  0%, 100% { box-shadow: 0 24px 70px rgba(0, 0, 5, 0.55); }
+  50% { box-shadow: 0 0 38px rgba(130, 170, 255, 0.55),
+                    0 0 90px rgba(110, 150, 255, 0.25),
+                    0 24px 70px rgba(0, 0, 5, 0.55); }
+}
+/* 档位 · pulse:卡片整体跳两下——「现在看我」 */
+.emph-pulse { animation: emph-pulse-kf 0.7s ease-in-out 2; }
+/* 档位 · glow:边缘泛光两息,不动不响——「有东西变了,不急」 */
+.emph-glow { animation: emph-glow-kf 1.3s ease-in-out 2; }
+/* timer 末段:常驻脉冲直到归零(tickTimer 按剩余秒数加/摘) */
+.timer-endgame { animation: emph-pulse-kf 0.85s ease-in-out infinite; }
+
+/* 档位 · flash:全屏光效一瞬即灭,不占窗不留痕(JS 惰性建层)*/
+#home-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(125, 255, 217, 0.30) 0%,
+    rgba(125, 255, 217, 0.10) 45%,
+    transparent 75%
+  );
+}
+#home-flash.flash-on { animation: home-flash-kf 0.9s ease-out 1; }
+@keyframes home-flash-kf {
+  0% { opacity: 0; }
+  16% { opacity: 1; }
+  100% { opacity: 0; }
+}

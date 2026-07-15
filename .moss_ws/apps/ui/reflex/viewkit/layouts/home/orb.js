@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 17;
+  var VER = 18;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -392,6 +392,7 @@
     tickPanel();
     tickTimer();
     tickScroll();
+    tickPing();
   }
 
   // ── 顶栏常驻时钟：HH:MM 变化才写 DOM ──
@@ -441,6 +442,28 @@
     var mm = ('0' + m).slice(-2), sss = ('0' + ss).slice(-2);
     return h > 0 ? h + ':' + mm + ':' + sss : mm + ':' + sss;
   }
+  // ── 瞬时强调:一次性动画重启(remove→reflow→add)──
+  // 施加前摘掉入场动画类(win-pop/win-enter 早已放完,末态即自然态,摘除无副作用;
+  // React VDOM 未变不会补回),否则 animation 属性互相覆盖强调不生效。
+  function emphasize(el, cls) {
+    if (!el) return;
+    el.classList.remove('win-pop', 'win-enter', 'emph-pulse', 'emph-glow');
+    void el.offsetWidth;
+    el.classList.add(cls);
+  }
+  // 全屏一瞬光效:#home-flash 懒创建,复发靠 reflow 重启动画
+  function fireFlash() {
+    var f = document.getElementById('home-flash');
+    if (!f) {
+      f = document.createElement('div');
+      f.id = 'home-flash';
+      document.body.appendChild(f);
+    }
+    f.classList.remove('flash-on');
+    void f.offsetWidth;
+    f.classList.add('flash-on');
+  }
+
   function tickTimer() {
     var bridge = document.getElementById('home-orb-data');
     var raw = (bridge && bridge.dataset.timer) || '';
@@ -462,7 +485,7 @@
     for (var li = 0; li < labs.length; li++) {
       if (labs[li].textContent !== st.label) labs[li].textContent = st.label;
     }
-    var txt, cls;
+    var txt, cls, endgame = false;
     if (!st.raw) {
       txt = '--:--';
       cls = 'timer-display';
@@ -472,11 +495,47 @@
       cls = 'timer-display ' + (remain <= 0 ? 'timer-done'
         : remain <= 10000 ? 'timer-danger'
         : remain <= 60000 ? 'timer-warn' : 'timer-safe');
+      endgame = remain > 0 && remain <= 10000;
+      // 到期一瞬全屏光效:仅在本会话见过正倒计时后触发一次
+      //(armed 门槛防页面重载时残留的已过期 timer 重放光效)
+      if (remain > 0) st.armed = true;
+      else if (st.armed && !st.flashed) { st.flashed = true; fireFlash(); }
     }
     for (var di = 0; di < disps.length; di++) {
       if (disps[di].textContent !== txt) disps[di].textContent = txt;
       if (disps[di].className !== cls) disps[di].className = cls;
+      // 末 10 秒:承载卡片整体脉冲(悬浮卡/舞台窗同款)
+      var card = disps[di].closest && disps[di].closest('.glass-win');
+      if (card && card.classList.contains('timer-endgame') !== endgame) {
+        if (endgame) {
+          card.classList.remove('win-pop', 'win-enter');
+          card.classList.add('timer-endgame');
+        } else {
+          card.classList.remove('timer-endgame');
+        }
+      }
     }
+  }
+
+  // ── AI 瞬时强调命令:让任意实例窗口跳一下抓住注意力 ──
+  // 桥值 "image:1 pulse#3":seq 后缀让同一命令连发也重触发;首见桥值不执行
+  // (页面重载时残留的上次强调不该重放)。档位 pulse(默认跳两下)/ glow(柔光)。
+  function tickPing() {
+    var bridge = document.getElementById('home-orb-data');
+    var raw = (bridge && bridge.dataset.ping) || '';
+    var st = window.__mossHomePing;
+    if (!st) { window.__mossHomePing = { raw: raw }; return; }
+    if (st.raw === raw) return;
+    st.raw = raw;
+    var cmd = raw.split('#')[0].trim();
+    if (!cmd) return;
+    var sp = cmd.indexOf(' ');
+    var id = sp > 0 ? cmd.slice(0, sp) : cmd;
+    var mode = sp > 0 ? cmd.slice(sp + 1).trim() : 'pulse';
+    var el = document.querySelector(
+      '.stage-cell[data-pane="' + id + '"] .glass-win, ' +
+      '.aux-slot[data-pane="' + id + '"] .glass-win');
+    emphasize(el, mode === 'glow' ? 'emph-glow' : 'emph-pulse');
   }
 
   // ── AI 滚动命令 + 流式跟尾:无鼠标环境的长内容翻阅 ──

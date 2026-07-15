@@ -151,6 +151,9 @@ class SceneMixin(rx.State, mixin=True):
     # scroll 命令的重触发序号:同一滚动命令连发两次,桥值也要变(JS 按值比对)
     scroll_seq: int = 0
 
+    # ping 命令的重触发序号(同 scroll_seq 模式)
+    ping_seq: int = 0
+
 
 class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, LayoutMixin):
     """Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类可开多个)。
@@ -182,6 +185,10 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
     # 滚动命令:"实例id 方向",方向 down|up|top|bottom(如 "text:0 down");
     # 前端执行后停在目标位置,值本身只记录最后一次滚动操作
     scroll: str = ""
+
+    # 瞬时强调:"实例id" 或 "实例id 档位",档位 pulse(默认)|glow;
+    # 目标窗口闪跳几秒后自动回位,值本身只记录最后一次强调
+    ping: str = ""
 
     @classmethod
     def name(cls) -> str:
@@ -397,18 +404,24 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
         return f"{pane_id}:{idx}" if sep else pane_id
 
     def _normalize_scene_ids(self) -> None:
-        """focus/boost/scroll 中的字段名 token 归一化为 pane id(AI 的自然错误,直接宽容)。"""
+        """focus/boost/scroll/ping 中的字段名 token 归一化为 pane id(AI 的自然错误,直接宽容)。"""
         self.focus = self._normalize_id(self.focus)
         if self.boost:
             self.boost = " ".join(self._normalize_id(i) for i in self.boost.split())
         if self.scroll:
             iid, _, rest = self.scroll.partition(" ")
             self.scroll = f"{self._normalize_id(iid)} {rest}".strip()
+        if self.ping:
+            iid, _, rest = self.ping.partition(" ")
+            self.ping = f"{self._normalize_id(iid)} {rest}".strip()
 
     def _sync_scroll(self, event: EventModel) -> None:
-        """滚动命令重触发序号:同一命令连发两次,桥值也要变(JS 按值比对)。"""
-        if getattr(event, "field", "") == "scroll" and self.scroll:
+        """滚动/强调命令重触发序号:同一命令连发两次,桥值也要变(JS 按值比对)。"""
+        field = getattr(event, "field", "")
+        if field == "scroll" and self.scroll:
             self.scroll_seq += 1
+        if field == "ping" and self.ping:
+            self.ping_seq += 1
 
     def _sync_arrival(self, event: EventModel, pre: int) -> None:
         """arrival/boost 的实例身份修复:增删事件后保持 id 与列表元素对应。
@@ -559,6 +572,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
                     "data-focus": cls.focus,
                     "data-timer": cls.timer,
                     "data-scroll": cls.scroll + "#" + cls.scroll_seq.to_string(),
+                    "data-ping": cls.ping + "#" + cls.ping_seq.to_string(),
                 },
                 display="none",
             ),

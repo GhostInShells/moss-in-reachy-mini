@@ -48,6 +48,11 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
   `<apps.ui_reflex:set_boost t="image:0 image:1"/>` 两个实例并排分屏(对比);
   `<apps.ui_reflex:clear_boost/>` 恢复自动推导。用户说「放大这张图」
   「把这两个并排」时用它;实例被关掉后失效 id 自动清理。
+- ping: 瞬时强调——让某个窗口跳一下抓住用户注意力,不改变布局。
+  `<apps.ui_reflex:set_ping t="image:1"/>` 该窗脉冲跳两下(默认);
+  `<apps.ui_reflex:set_ping t="text:0 glow"/>` 改用柔光提示(不动窗体)。
+  说「你看这张图」「注意左边这个」时配合使用,指哪个窗跳哪个;
+  只是引导视线,想真正放大内容用 boost。
 - folders: 文件夹窗列表。`<apps.ui_reflex:append_folders t="~/Downloads"/>`
   打开该目录的实时视图(单层条目,文件增/删/改会自动高亮几秒);
   `<apps.ui_reflex:remove_folders index="0"/>` 关闭。只读展示,适合让用户
@@ -58,7 +63,8 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
   这类含用户名的绝对路径。
 - timer: 倒计时。值格式 `"秒"` 或 `"秒:标签"`,
   `<apps.ui_reflex:set_timer t="300:泡面"/>` 启动倒计时——以小浮卡常驻屏幕
-  (悬浮级:不占舞台、不打断正在展示的内容,全景态也浮着),归零时脉冲提示;
+  (悬浮级:不占舞台、不打断正在展示的内容,全景态也浮着);最后 10 秒
+  浮卡自动脉冲、归零一瞬全屏光效,无需额外操作;
   `<apps.ui_reflex:clear_timer/>` 停止并收回浮卡。
 - 日程: 无独立命令,`<apps.ui_reflex:set_focus t="agenda"/>` 打开「接下来的安排」
   面板(提醒时间线,由 reminder app 提供;查询/修改提醒走 apps.reminder 命令,

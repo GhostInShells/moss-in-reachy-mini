@@ -7,7 +7,7 @@ description: HomeLayout 焦点模型进阶：体量分级（舞台/并列/悬浮
 milestone: null
 priority: P2
 status: in-progress
-status_note: 贴内容推广+环带三轮(VER17):video按内在比例贴边/text820folder720/timer浮卡220/有卫星舞台收档(has_aux)/环带四角外拉,122测试全绿,待实机复验
+status_note: 瞬时强调三件套落地(VER18):强调原语glow/pulse/flash + timer末10秒脉冲/归零全屏光效 + ping命令点名任意窗,126测试全绿,待实机复验
 title: Home Layout Stagecraft
 updated: '2026-07-15'
 ---
@@ -222,6 +222,24 @@ reflex-home-layout 落地了多实例内容窗与「单主窗 + N 辅点」焦�
     堆叠只许边边角角,不许盖住卫星内容(用户拍板)。
   - **环带四角外拉**:`bulge = 1 + 0.12·|sin 2θ|` 超椭圆化,纯椭圆对角点
     离舞台角太近。122 测试全绿。
+- **瞬时强调三件套(2026-07-15,orb.js VER 17→18)**:从「timer 末 10 秒脉冲」
+  展开为整套注意力设计——3 个触发源(内容自身时限 / 世界变化 / AI 指点)×
+  3 档强度(glow 微光 / pulse 跳 / flash 全屏一瞬),共用一套 CSS 强调原语:
+  - **CSS 原语**:`emph-pulse-kf`(scale 1→1.055 跳两下)/ `emph-glow-kf`
+    (蓝白柔光呼吸两轮)/ `#home-flash.flash-on`(全屏 radial 青绿光 0.9s 一闪,
+    z40 pointer-events:none,JS 懒创建)。`.timer-endgame` 复用 pulse kf 改
+    infinite。施加前 JS 摘掉 win-pop/win-enter(共享 animation 属性会互相
+    覆盖;入场动画早已放完、末态即自然态,React VDOM 未变不会补回)。
+  - **timer 两档**:tickTimer 末 10 秒给承载卡片(`closest('.glass-win')`,
+    悬浮卡/舞台窗同款)挂 `.timer-endgame` 持续脉冲;归零一瞬 fireFlash 全屏
+    光效,`armed` 门槛(本会话见过正倒计时才触发)防页面重载重放。
+  - **ping 命令**:新 AI 字段 `ping`("实例id" 或 "实例id 档位",档位
+    pulse 默认/glow),`ping_seq` 同 scroll_seq 重触发模式,桥值
+    `data-ping = ping + "#" + seq`;tickPing 首见跳过、按值比对,寻址
+    `.stage-cell/.aux-slot [data-pane] .glass-win`,舞台窗与卫星卡都能点名。
+    字段名归一化(`images:1`→`image:1`)一并走 `_normalize_scene_ids`。
+  - 语义分工:ping 只引导视线不改布局,真放大走 boost(LAYOUT.md 已写明)。
+  - 126 测试全绿,待实机复验(重启 app 后手动刷新页面一次,VER 18 才接管)。
 - 已知欠账(从 reflex-home-layout 继承):`rx.foreach` 按索引作 React key,
   稳定实例 id 需要动内容模型——本轮评估结论:StageItem/arrival 未根治,但淘汰
   发生在最旧端、索引位移影响有限,根治仍需内容模型改造,维持欠账。
@@ -232,7 +250,8 @@ reflex-home-layout 落地了多实例内容窗与「单主窗 + N 辅点」焦�
 - 平铺几何已收敛为「格几何按数量 + 窗自适应贴内容」两级制(2026-07-15 二轮),
   --cw/--ch 断点参数(双列宽 1400px、双行高 78vh 等)待实机再调。
 - 悬浮级「常驻卫星」与降级辅点在视觉上是否需要区分(当前同款 aux-card 几何)。
-- 倒计时悬浮感知力实机验证——不够再调级或加强瞬时强调(瞬时强调机制本轮未做)。
+- 倒计时悬浮感知力实机验证——末 10 秒卡片脉冲 + 归零全屏光效已落地(VER 18),
+  实机看强度是否够;ping 两档(pulse/glow)的视觉参数同样待实机调。
 
 ## Related
 
