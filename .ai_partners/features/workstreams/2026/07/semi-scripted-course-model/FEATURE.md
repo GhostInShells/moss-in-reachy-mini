@@ -1,14 +1,14 @@
 ---
-title: 半自由课程模型（SCORE 格式）
-status: in-progress
-priority: P1
 created: 2026-07-13
-updated: 2026-07-13
 depends: []
-milestone:
-description: >-
-  课程数据的表示与供给：SCORE 谱格式（beat/hard/soft/speaker）、渐进披露切片、
-  TRACE 落盘、素材语义索引。剧本线三问题中"保存格式"的地基 feature。
+description: 课程数据的表示与供给：SCORE 谱格式（beat/hard/soft/speaker）、渐进披露切片、 素材语义索引。剧本线三问题中"保存格式"的地基
+  feature。
+milestone: null
+priority: P1
+status: abandoned
+status_note: 被 outline-five-state-course 取代:SCORE 逐拍格式过度设计,简化为大纲+五状态运行时;讨论记录留作考古
+title: 半自由课程模型（SCORE 格式）
+updated: '2026-07-14'
 ---
 
 # 半自由课程模型（SCORE 格式）
@@ -30,6 +30,7 @@ description: >-
 ## Design Index
 
 - 总设计与选型讨论：[design/MOSHI_COURSE_DESIGN.md](design/MOSHI_COURSE_DESIGN.md)（横跨三个 feature，另两个 feature 引用至此）
+- 测试计划：[design/TEST_PLAN.md](design/TEST_PLAN.md)（四道门 G1-G4 / 轻量轮次 R1-R4，格式定稿是测试的输出而非输入，2026-07-14）
 - Key design documents: `design/`
 - Key discussion records: `discuss/`
 
@@ -49,10 +50,15 @@ description: >-
   feature 3 状态机需结构化数据源）。
   **拒绝**：duet 第三值（拍内交替用更细的拍表达，需求长出来再说）。
 - **渐进披露保留机制、换切片维度**：全谱大纲（每拍一行，带 `[H]/[A]` 标记）常驻 +
-  当前 beat 窗口（前 1 拍/本拍/后 2 拍）全文 + TRACE 永不注入。大纲常驻是岔题回归的前提。
-- **TRACE 落盘归本 feature（只录不剪）**：logos 流 + CTML + 间隔时间落 jsonl。
-  依据："字段从真实轨迹长出来"——规避格式设计最大风险（想象的字段和真实演出对不上）。
-  **拒绝**：回放/标注 UI 前置（剪辑台贵，录音笔便宜；蒸馏由人机对话逐拍完成）。
+  当前 beat 窗口（前 1 拍/本拍/后 2 拍）全文。大纲常驻是岔题回归的前提。
+- **TRACE 撤销（2026-07-13 追议，推翻同日早先拍板）**：不做任何排练/演出轨迹落盘。
+  依据（第一性清算，见设计文档第九节）：逐拍验收即存档使蒸馏窗口 = 工作记忆窗口
+  （take 的 CTML 刚输出就在 context 里）；节奏数字由人在验收时口头声明——人是唯一权威的
+  节奏测量仪，语言分辨率即需求分辨率，机器毫秒精度是伪精度；跨 session 档案已由
+  Conversation 全量持久化承载；provenance 用 moment_id 指回认知记录。
+  TRACE 本是范式 C（整场批蒸馏）的器官，拍板改逐拍式时未随之重审。
+  **复活条件**：出现"必须回看非当场轨迹"的真实场景（如无人值守演出复盘、跨场 cue 延迟
+  统计调优），或节奏字段出现亚秒级需求（如音乐卡点自动化）——届时字段再从真实需求长出来。
 - **素材语义索引归本 feature**：既是演出调度的前提，也是备课"素材前置"规划的前提。
 
 ## Open Questions

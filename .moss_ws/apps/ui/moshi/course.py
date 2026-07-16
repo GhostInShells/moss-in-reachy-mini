@@ -6,24 +6,19 @@
 - Course: 完整课程，含所有章节
 
 加载方式：
-- scan_courses(): 从文件系统快速扫描课程列表（不加载章节内容）
 - load_course(): 从 ResourceStorage 加载完整课程数据（标准路径）
 """
 
 import yaml
 from dataclasses import dataclass
-from pathlib import Path
 
 
 @dataclass
 class Chapter:
-    """单个章节数据。"""
+    """单个章节数据。章级元数据（主题/布局/时长）不进机制——语义在 body 里。"""
     id: str
     order: int
     title: str
-    theme: str
-    suggested_layout: str
-    duration: str
     content: str  # chapter md body（已剥离 YAML frontmatter）
 
 
@@ -39,7 +34,6 @@ class CourseMeta:
 class Course:
     """完整课程数据。"""
     title: str
-    performance: str       # 格式化后的表演纪律
     knowledge: str         # .meta.md body（AIOS 知识背景）
     chapters: dict[str, Chapter]
     ordered_ids: list[str]
@@ -54,42 +48,6 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
     if len(parts) < 3:
         return {}, text
     return yaml.safe_load(parts[1]) or {}, parts[2].strip()
-
-
-# ── 文件系统扫描（轻量，仅返回 CourseMeta，不加载章节内容）──────────────────
-
-async def scan_courses(assets_dir: Path) -> dict[str, CourseMeta]:
-    """扫描可用课程目录，返回 {name: CourseMeta}。不加载章节内容。
-
-    章节计数从目录下 0*.md 文件数量获取（每个文件头部有 YAML frontmatter）。
-    """
-    result: dict[str, CourseMeta] = {}
-    if not assets_dir.exists():
-        return result
-
-    for d in sorted(assets_dir.iterdir()):
-        if not d.is_dir():
-            continue
-        meta_file = d / ".meta.md"
-        if not meta_file.exists():
-            continue
-
-        fm, _ = _split_frontmatter(meta_file.read_text())
-        # 扫描章节文件（0*.md），从各文件 frontmatter 验证
-        chapter_files = sorted(d.glob("0*.md"))
-        chapters_found = 0
-        for ch_file in chapter_files:
-            ch_fm, _ = _split_frontmatter(ch_file.read_text())
-            if ch_fm.get("id"):
-                chapters_found += 1
-
-        result[d.name] = CourseMeta(
-            title=fm.get("description", d.name),
-            chapter_count=chapters_found,
-            duration=fm.get("total_duration", "?"),
-        )
-
-    return result
 
 
 # ── 标准资源加载（从 ResourceStorage，完整 Course）──────────────────────────
@@ -139,25 +97,15 @@ async def load_course(storage, name: str) -> Course:
             id=info.chapter_id,
             order=info.order,
             title=info.title,
-            theme=info.theme,
-            suggested_layout=info.suggested_layout,
-            duration=info.duration,
             content=body.strip(),
         )
 
-    # 6. 构建表演纪律字符串
-    performance = (
-        f"节奏：{course_meta.performance_rhythm}；"
-        f"连续性：{course_meta.performance_continuity}；"
-        f"容错：{course_meta.performance_fallback}"
-    )
-
-    # 7. 组装 Course
+    # 6. 组装 Course（表演纪律不再加载：新格式进 .meta.md body「## 表演提示」，
+    #    随 knowledge 常驻；遗留课 frontmatter performance.* 机制不读）
     ordered = sorted(chapters.values(), key=lambda c: c.order)
 
     return Course(
         title=course_meta.title,
-        performance=performance,
         knowledge=course_meta.knowledge,
         chapters=chapters,
         ordered_ids=[c.id for c in ordered],

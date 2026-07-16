@@ -1,14 +1,15 @@
 ---
-title: 话筒交接与节奏回归
-status: draft
-priority: P2
 created: 2026-07-13
-updated: 2026-07-13
-depends: [semi-scripted-course-model]
-milestone:
-description: >-
-  演出时的话筒流转：speaker 状态机（消费谱面 speaker diff）、human 拍 cue 匹配、
-  打断→跟随→回归闭环、显式口令交接。争论点 2（cue 精度）在此实测。
+depends:
+- semi-scripted-course-model
+description: 演出时的话筒流转：speaker 状态机（消费谱面 speaker diff）、human 拍 cue 匹配、 打断→跟随→回归闭环、显式口令交接。争论点
+  2（cue 精度）在此实测。
+milestone: null
+priority: P2
+status: abandoned
+status_note: 随 SCORE 路线废止;话筒交接由 outline-five-state-course 的五状态+显式口令承载
+title: 话筒交接与节奏回归
+updated: '2026-07-14'
 ---
 
 # 话筒交接与节奏回归
@@ -50,5 +51,6 @@ AI 有能力语义联想**自由跟随**人类（人念"武陵人捕鱼为业"�
   本 feature 晚启动不阻塞主线。
 - 备课阶段的"人排练 AI 跟随"用的是自由跟随（已验证能力），不依赖本 feature 的 cue 匹配；
   cue 在备课中被创造，在演出中被匹配——这是 2 和 3 不互相依赖的原因。
-- TRACE 里天然会录下备课排练中的"岔题→跟随→回归"样本（锚点第 7 类），是本 feature
-  启动时的白嫖数据。
+- ~~TRACE 里天然会录下备课排练中的"岔题→跟随→回归"样本~~（TRACE 已撤销，见总设计第九节）：
+  争论点 2 与回归机制的实测依据改为排练现场的人工即时反馈（"接太慢了"当场就说），
+  Conversation 认知记录可辅助回看；若将来确需跨场统计，按第九节复活条件重议。
