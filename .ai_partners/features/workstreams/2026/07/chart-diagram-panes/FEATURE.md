@@ -146,9 +146,9 @@ updated: '2026-07-16'
   按预判落地。辅点卡:diagram 截取 220px 渐隐(aux-clamp 模式),chart 170px
   定高小图。
 - **ring 归属**:按倾向落内环 0(与 text/image 同族)。
-- **`list[str]` 不生成 `update_X` 命令**(event_generator 只给
-  list[BaseModel]/list[dict] 发 update):LAYOUT.md 里改图/换数据的指引写的是
-  remove + 重新投放,不要写 update_diagrams/update_charts(一致性单测会抓)。
+- **update 命令面**:diagrams 是 `list[str]`,不生成 `update_X`,换图走
+  remove + 重新投放;charts 迁 `list[dict]` 后自动获得 `update_charts`
+  (见下文三验迁移),LAYOUT.md 指引两者已分别写清(一致性单测会抓)。
 - 测试:126 个全绿(handler 齐全性、kinds/tiers/rings 断言、FakeState 均已
   收编 diagrams/charts)。
 
@@ -195,6 +195,29 @@ updated: '2026-07-16'
   flex item shrink-to-fit 与 svg `max-width:100%` 互指成循环,SVG 缩为 0。
   `.diagram-svg { width:100% }` 定宽断循环。
 - 测试用户自跑;实机复验待做(mindmap 观感、甘特可读性、末字完整、一屏包住)。
+
+（2026-07-16 实机三验:柱状/雷达空白根因与 `charts: list[dict]` 迁移）
+
+- **只有饼图能渲染的根因是框架层类型强转,不是 ECharts**:CTML 对属性值
+  `ast.literal_eval`(token_parser),合法 JSON 属性到达命令时已是 dict;
+  旧 `charts: list[str]` 生成的 `append_str_command(t: str)` 注解触发
+  `prepare_kwargs_by_signature` 的 `annotation(value)` 强转 → `str(dict)`
+  产出 Python repr(单引号)→ 前端 `JSON.parse` 必挂。饼图碰巧含 `\n`
+  使 literal_eval 失败保持 str,纯属运气。VER 20 加的
+  `console.warn('[moss-chart]')` 直接命中此根因——可观测性投资立刻回本。
+- **修法:字段类型顺协议,`charts: list[str] → list[dict]`**,否决下游
+  literal_eval 兜底(用户拒:太丑陋)。dict 路的 append/update 走 `text__`
+  通道参数——**框架契约:接收 CTML 元素正文,恒为 str**,不经属性
+  literal_eval,`json.loads` 校验后原样入队,mixin `apply_event` 对
+  str/dict 双态都收。前端绑定 `cls.charts[i].to_string()`(JSON.stringify,
+  合法双引号 JSON)。红利:list[dict] 自动获得 `update_charts`,换数据
+  原窗原地更新,LAYOUT.md 指引已同步。
+- **坑:按旧前提(以为 text__ 收 dict)写的单测向 `_func` 传 dict**,
+  `json.loads(dict)` 抛 TypeError 后测试内 `queue.get()` 无超时永等,
+  挂死整个测试套(pytest 无输出无 CPU)。已重写为按 text__ 真实契约测
+  (JSON str 透传 + 非法 JSON 报 CommandError,全带 wait_for 超时)。
+  128 个全绿 0.7s。
+- 实机验证通过(柱状/雷达/饼图全渲染),用户确认收口。
 
 ## Related
 

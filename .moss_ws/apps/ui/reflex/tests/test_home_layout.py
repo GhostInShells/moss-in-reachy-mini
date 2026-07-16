@@ -68,25 +68,34 @@ def test_build_registers_handlers():
         assert hasattr(state_cls, handler), f"missing handler: {handler}"
 
 
-def test_append_charts_passes_dict_through():
-    """CTML 对属性值 literal_eval:JSON 属性到达命令时已是 dict。
-    append_charts 必须原样透传 dict(声明 str 会被框架 str(dict) 强转成
-    Python repr,前端 JSON.parse 必挂——实机柱状/雷达图空白根因)。"""
+def test_append_charts_validates_and_forwards_json_text():
+    """charts 的 append 走 text__ 通道参数(CTML 元素正文,恒为 str,
+    不经属性 literal_eval):合法 JSON 字符串原样入队,非法 JSON 立即
+    CommandError——曾因属性路 str(dict) 强转出 Python repr 致实机
+    柱状/雷达图空白,text__ 正文路是根治方案,此测试钉住该契约。"""
+    import json
+
+    import pytest
+
+    from ghoshell_moss import CommandError
     from viewkit.runtime.event_generator import generate_list_command
 
     comp = HomeLayout.create()
     queue = asyncio.Queue()
     commands = generate_list_command("charts", comp.State, dict, queue)
     append = next(c for c in commands if c.name() == "append_charts")
-    spec = {"series": [{"type": "bar", "data": [1, 2]}]}
+    spec = json.dumps({"series": [{"type": "bar", "data": [1, 2]}]})
 
     async def run():
         task = asyncio.ensure_future(append._func(spec))
-        ev = await queue.get()
+        ev = await asyncio.wait_for(queue.get(), timeout=5)
         assert isinstance(ev, AppendEvent)
         assert ev.data == spec
         ev.future.set_result(None)
-        await task
+        await asyncio.wait_for(task, timeout=5)
+
+        with pytest.raises(CommandError):
+            await append._func("{not json")
 
     asyncio.run(run())
 
