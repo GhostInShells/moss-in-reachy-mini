@@ -1,6 +1,7 @@
 # 课堂状态一览
 
-五个状态，一态一文件，由 switch_state 注入（文件全文即该状态的行为纪律）。
+五个状态，一态一文件，激活态的文件全文即该状态的行为纪律，每轮常驻注入 context。
+状态清单与当前状态名由框架 `<states>` 块常驻显示——md 里不再手写【当前状态】行。
 每个文件固定四段：纪律 / 可用指令与资源 / 出口表 / 自述模板。
 设计与全局转移表（唯一权威）：
 `.ai_partners/features/workstreams/2026/07/outline-five-state-course/design/FIVE_STATE_DESIGN.md`

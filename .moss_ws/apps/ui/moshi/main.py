@@ -1,9 +1,9 @@
 """Moshi — show_moshi 导演 App。
 
-五状态课堂模型：状态槽（default/authoring/narrating/following/discussing，
-switch_state 切换，状态 md 注入行为纪律）与剧情槽（load_course/create_course
-装载，回 default 自动卸载）两轴正交。context_messages 按状态分形投影课程内容；
-指令可用性由 available 显隐矩阵按状态门控。
+五状态课堂模型：状态槽由框架 StatefulChannel 承载（with_state 五态 +
+内建 switch_state），激活状态的 context 注入行为纪律（状态 md）并按状态
+分形投影课程内容，专属命令随状态并入/移出；剧情槽（load/unload_course，
+课程内容）挂 main context，两轴正交。
 
 课程数据通过标准 MOSS 资源体系（moshi-course scheme）管理：
 优先从 ResourceRegistry/IoC 获取已注册的 CourseResourceStorage，
@@ -23,8 +23,11 @@ import qasync
 from PySide6.QtWidgets import QApplication
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
+from ghoshell_moss.core.blueprint.states_channel import new_channel_state
 from ghoshell_moss.core.blueprint.mindflow import Priority
+from ghoshell_moss.core.concepts.channel import Channel
 from ghoshell_moss.core.concepts.command import Observe
+from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
 from ghoshell_moss.topics.audio import SpeechTopic
 
@@ -39,9 +42,6 @@ from framework.resources.course import (
     section_titles,
 )
 from src.window import MoshiWindow
-
-# 五状态课堂模型的固定状态集合（领域常量，非扫盘发现）
-STATES = ("default", "authoring", "narrating", "following", "discussing")
 
 
 async def _get_course_storage(matrix: Matrix) -> CourseResourceStorage:
@@ -167,14 +167,32 @@ async def _source_view(storage: CourseResourceStorage, name: str) -> str:
 async def main(matrix: Matrix, window: MoshiWindow):
     storage = await _get_course_storage(matrix)
     available = await _scan_from_storage(storage)
+    # states 走 Storage 句柄（app 自身目录下的 states/），读取经 storage.get()，
+    # 不落 pathlib。状态集合是固定领域常量（见状态定义），不扫盘枚举。
+    states = matrix.cell_workspace.root().sub_storage("states")
 
-    # 运行时状态：两轴正交 —— 状态槽（current_state）与剧情槽（course + current_id）
+    channel = build_moshi_channel(storage, available, states, window)
+    await matrix.provide_channel(channel)
+
+    # 保持 channel 存活，直到 Matrix 关闭
+    await matrix.wait_closed()
+
+
+def build_moshi_channel(
+    storage: CourseResourceStorage,
+    available: dict[str, CourseMeta],
+    states: Storage,
+    window: MoshiWindow,
+) -> Channel:
+    """构建 moshi 导演 channel（五状态机 + 剧情槽 + browse 子 channel）。
+
+    与 matrix 生命周期解耦：storage/states/window 由 main 注入，纯构建返回
+    channel——便于 test_channel 真链路测试（storage/states 指 tmp 目录、
+    window 用 fake），无需拉起整个 GUI + Matrix。
+    """
+    # 运行时状态：剧情槽（course + current_id）由闭包共享；状态槽由框架 with_state 承载
     course: Course | None = None
     current_id: str = ""  # 当前章节 id；加载即入章，无"已加载未进入"中间态
-    current_state: str = "default"  # 启动即默认态
-    # states 走 Storage 句柄（app 自身目录下的 states/），读取经 storage.get()，
-    # 不落 pathlib。状态集合是固定领域常量（见 STATES），不扫盘枚举。
-    states = matrix.cell_workspace.root().sub_storage("states")
 
     def _read_state(name: str) -> str:
         if not states.exists(f"{name}.md"):
@@ -189,117 +207,134 @@ async def main(matrix: Matrix, window: MoshiWindow):
         ),
     )
 
-    # ── context_messages ──────────────────────────────────────────────────
+    # ── 状态定义（状态轴）───────────────────────────────────────────────────
     #
-    #   Layer 0（状态槽）   — 始终可见。当前状态纪律全文，首行【当前状态】
-    #                          即状态观测点。每次现读不缓存，改纪律热生效。
-    #   Layer 1（课程列表） — 始终可见。
-    #   剧情内容            — 按状态分形投影（内存里有什么 ≠ 模型看见什么）：
-    #     default    无（硬地面态：剧情槽本应为空）
+    # 五态经 with_state 承载：激活态的 context_messages 注入纪律（状态 md）+
+    # 剧情分形投影，专属命令随激活并入 channel 命令表。default 为框架 default
+    # state（启动自动切入）。状态清单与当前态由框架 <states> 块常驻显示。
+    default_state = new_channel_state(
+        "default", "硬地面态：绝不挂课，正常对话、共在，等口令"
+    )
+
+    authoring_state = new_channel_state(
+        "authoring", "全量原文视图，共创（大纲+详文），边改边讲/切态试讲"
+    )
+    narrating_state = new_channel_state(
+        "narrating", "AI 是节拍器，按大纲逐行讲＋渲染；含气闸条款"
+    )
+    following_state = new_channel_state(
+        "following", "人是节拍器，AI 零发声只渲染；含委托应答条款"
+    )
+    discussing_state = new_channel_state(
+        "discussing", "课程暂停，答问展开，拓展内容唯此可见，防剧透"
+    )
+
+    def _course_name() -> str:
+        return _current_course_name(course, available) if course else ""
+
+    # ── context ────────────────────────────────────────────────────────────
+    #
+    #   main context（剧情轴公共层，全状态可见）：【当前课程】观测行 + 课程列表。
+    #   【当前状态】行不再手写 —— 由框架 <states> 块承担。
+    #   各状态 context：纪律 md（现读不缓存，热生效）+ 剧情分形投影
+    #     default    无投影（硬地面态：剧情槽本应为空）
     #     authoring  全量原文视图（磁盘字节原样，所见即所改）
     #     narrating  概况 + 详文（单章课=body 全文；遗留分章课=当前章）
     #     following  同 narrating（详文留槽，不抢戏靠纪律）
     #     discussing 概况；详文退场
     #
-    #   行为指导只有两个来源：状态 md（纪律）+ 课程文本本身。章级元数据
-    #   （主题/布局/时长）不注入——语义在 body 里，机制不抬结构化字段。
-    #
     @channel.build.context_messages
     async def context_messages() -> list[Message]:
-        messages: list[Message] = []
-
-        # ═══ Layer 0: 状态槽 — 始终可见 ═══
-        state_md = _read_state(current_state)
-        # 课程观测行：让"手里没课"这个事实可见（authoring 入场条款依赖它）
         if course:
-            course_line = (
-                f"【当前课程】{course.name}"
-                f"（{len(course.ordered_ids)}章）"
-            )
+            course_line = f"【当前课程】{_course_name()}（{len(course.ordered_ids)}章）"
         else:
             course_line = "【当前课程】无"
-        messages.append(
-            Message.new("moshi_state").with_content(
-                f"【当前状态】{current_state}\n{course_line}\n\n{state_md}"
-            )
-        )
-
-        # ═══ Layer 1: 课程列表 — 始终可见 ═══
         if available:
             lines = []
             for name, meta in available.items():
-                marker = " ◀ 当前" if (course and name == course.name) else ""
+                marker = " ◀ 当前" if (course and name == _course_name()) else ""
                 lines.append(
                     f"  {name}: {meta.title}（{meta.chapter_count}章, {meta.duration}）{marker}"
                 )
             courses_str = "\n".join(lines)
         else:
             courses_str = "（无可用剧本）"
-        messages.append(
+        return [
             Message.new("moshi_courses").with_content(
-                f"【可加载剧本】\n{courses_str}"
+                f"{course_line}\n\n【可加载剧本】\n{courses_str}"
             )
-        )
+        ]
 
-        # ═══ 剧情内容 — 按状态分形 ═══
-        if course and current_state == "authoring":
-            # 备课 = 原文视图（所见即所改）
-            messages.append(
+    # ── 剧情投影助手（状态 context 复用）──
+    def _discipline(name: str) -> Message:
+        return Message.new("moshi_state").with_content(_read_state(name))
+
+    def _overview() -> Message:
+        # 概况（渲染视图）；单章课不渲染章节索引（唯一章无索引价值）
+        overview = f"【当前剧本】{course.title}\n"
+        if len(course.ordered_ids) > 1:
+            chapters_summary = "\n".join(
+                f"  {course.chapters[i].order}. {course.chapters[i].title}"
+                for i in course.ordered_ids
+            )
+            overview += f"【章节索引】\n{chapters_summary}\n"
+        overview += f"\n{course.knowledge}"
+        return Message.new("moshi_overview").with_content(overview)
+
+    def _detail() -> Message | None:
+        if not current_id:
+            return None
+        chap = course.chapters[current_id]
+        if len(course.ordered_ids) == 1:
+            detail = chap.content  # 单章课：body 原文，无章头装饰
+        else:
+            detail = f"第{chap.order}章「{chap.title}」\n\n{chap.content}"
+        return Message.new("moshi_chapter").with_content(detail)
+
+    async def _lecture_ctx(state_name: str, with_detail: bool) -> list[Message]:
+        msgs = [_discipline(state_name)]
+        if course:
+            msgs.append(_overview())
+            if with_detail and (d := _detail()) is not None:
+                msgs.append(d)
+        return msgs
+
+    @default_state.context_messages
+    async def _default_ctx() -> list[Message]:
+        return [_discipline("default")]
+
+    @authoring_state.context_messages
+    async def _authoring_ctx() -> list[Message]:
+        msgs = [_discipline("authoring")]
+        if course:
+            msgs.append(
                 Message.new("moshi_source").with_content(
-                    await _source_view(storage, course.name)
+                    await _source_view(storage, _course_name())
                 )
             )
-        elif course and current_state in ("narrating", "following", "discussing"):
-            # 概况（渲染视图）；单章课不渲染章节索引（唯一章无索引价值）
-            overview = f"【当前剧本】{course.name} — {course.title}\n"
-            if len(course.ordered_ids) > 1:
-                chapters_summary = "\n".join(
-                    f"  {course.chapters[i].order}. {course.chapters[i].title}"
-                    for i in course.ordered_ids
-                )
-                overview += f"【章节索引】\n{chapters_summary}\n"
-            overview += f"\n{course.knowledge}"
-            messages.append(Message.new("moshi_overview").with_content(overview))
+        return msgs
 
-            # 详文 — discussing 态退场
-            if current_state != "discussing" and current_id:
-                chap = course.chapters[current_id]
-                if len(course.ordered_ids) == 1:
-                    # 单章课：详文注入 = body 原文，无章头装饰
-                    detail = chap.content
-                else:
-                    # 多章课：章头一行做定位（不是行为提示），body 原文
-                    detail = f"第{chap.order}章「{chap.title}」\n\n{chap.content}"
-                messages.append(Message.new("moshi_chapter").with_content(detail))
+    @narrating_state.context_messages
+    async def _narrating_ctx() -> list[Message]:
+        return await _lecture_ctx("narrating", True)
 
-        return messages
+    @following_state.context_messages
+    async def _following_ctx() -> list[Message]:
+        return await _lecture_ctx("following", True)
 
-    # ── 命令 ──────────────────────────────────────────────────────────────
+    @discussing_state.context_messages
+    async def _discussing_ctx() -> list[Message]:
+        return await _lecture_ctx("discussing", False)
+
+    # ── 命令（状态轴：随状态并入/移出，无 available= 手写显隐）──────────────
     #
-    # 显隐矩阵（available= 硬隐藏）：指令边界是状态的定义性特征。
-    # 编排性不变量沉在代码里（回 default 即卸载、建课即加载），纪律只管判断。
+    # switch_state 由框架内建（with_state 提供）：返回固定文案、同名切换 no-op。
+    # 命令归属下放各状态——状态激活时其命令并入 channel 命令表，退场即移出。
+    # 用途约束（如 authoring 态 load 仅翻参照）归状态 md 纪律管。
 
-    @channel.build.command()
-    async def switch_state(name: str) -> Observe:
-        """切换课堂状态。name ∈ default / authoring / narrating / following / discussing。"""
-        nonlocal current_state, course, current_id
-        if name not in STATES:
-            return Observe.new(f"未知状态 '{name}'。可用：{', '.join(STATES)}")
-        current_state = name
-        # 硬地面态不变量进代码：回默认即卸载，剧情槽必空，不靠纪律记忆
-        unloaded = ""
-        if name == "default" and course is not None:
-            unloaded = f"课程「{course.name}」已自动卸载，"
-            course = None
-            current_id = ""
-        # 纪律全文常驻 moshi_state 层（每轮现读），Observe 不重复回吐
-        return Observe.new(
-            f"已进入状态 {name}，{unloaded}本状态纪律见 moshi_state。"
-        )
-
-    @channel.build.command(available=lambda: current_state in ("default", "authoring"))
+    @default_state.command()
     async def load_course(name: str) -> Observe:
-        """加载课程到剧情槽（已有课时直接换）。name 为可用课程列表中的课程名。"""
+        """加载指定课程到剧情槽。name 为可用课程列表中的课程名。"""
         nonlocal course, current_id
         if name not in available:
             opts = ", ".join(available.keys())
@@ -311,8 +346,22 @@ async def main(matrix: Matrix, window: MoshiWindow):
         current_id = course.ordered_ids[0] if course.ordered_ids else ""
         chaps = " → ".join(course.ordered_ids)
         return Observe.new(
-            f"已加载「{course.name}」（{len(course.ordered_ids)}章：{chaps}）。"
+            f"已加载「{course.title}」（{len(course.ordered_ids)}章：{chaps}）。"
         )
+
+    # authoring 态同样可 load（翻参照）——二次注册同一函数
+    authoring_state.command()(load_course)
+
+    @default_state.command()
+    async def unload_course() -> Observe:
+        """卸载当前课程（课程文件在磁盘，不会丢失）。"""
+        nonlocal course, current_id
+        if course is None:
+            return Observe.new("剧情槽已空。")
+        title = course.title
+        course = None
+        current_id = ""
+        return Observe.new(f"已卸载「{title}」，剧情槽空。")
 
     # ── 写通道（authoring 态专属）──────────────────────────────────────────
     #
@@ -323,7 +372,7 @@ async def main(matrix: Matrix, window: MoshiWindow):
     async def _post_write(name: str, filename: str, head: str) -> str:
         """写后自校环的 channel 半段：重扫列表 → 条件 reload → 节结构报告。"""
         nonlocal available, course, current_id
-        loaded_name = course.name if course else ""
+        loaded_name = _current_course_name(course, available) if course else ""
         available = await _scan_from_storage(storage)
         # 索引消失显式警告（预检拦不住人手改坏磁盘的兜底场景），不许静默
         path_key = f"{name}/_meta" if filename == ".meta.md" else f"{name}/{filename}"
@@ -343,24 +392,21 @@ async def main(matrix: Matrix, window: MoshiWindow):
                 struct = "，节结构：" + " → ".join(titles)
         return f"{head}重扫：课程有效{struct}。"
 
-    @channel.build.command(available=lambda: current_state == "authoring")
-    async def create_course(name: str, description: str = "") -> Observe:
-        """脚手架新建课程（.meta.md + 01-all.md 格式示范占位），建后自动加载进原文视图。description 可选，备课中随时补。"""
-        nonlocal available, course, current_id
+    @authoring_state.command()
+    async def create_course(name: str, description: str) -> Observe:
+        """脚手架新建课程（.meta.md + 01-all.md 格式示范占位）。建后 load_course 进原文视图再写。"""
+        nonlocal available
         try:
             storage.create_course(name, description)
         except CourseWriteError as e:
             return Observe.new(f"未建课：{e}")
         available = await _scan_from_storage(storage)
-        # 建后必然要进原文视图，编排沉进代码：脚手架落盘即装入剧情槽
-        course = await _load_course(storage, name)
-        current_id = course.ordered_ids[0] if course.ordered_ids else ""
         return Observe.new(
-            f"已建课并加载「{name}」（.meta.md + 01-all.md 脚手架），"
-            f"原文视图见 moshi_source。"
+            f"已建课「{name}」（.meta.md + 01-all.md 脚手架，description 带草稿标记"
+            f"【备课中】，备完 edit 去掉）。请 load_course 进入原文视图。"
         )
 
-    @channel.build.command(available=lambda: current_state == "authoring")
+    @authoring_state.command()
     async def write_course_file(course_name: str, filename: str, *, text__: str = "") -> Observe:
         """整写课程文件，text__ 为磁盘全文（一个字节不差）。文件不存在或大半推翻用 write；改一处用 edit。"""
         target_exists = True
@@ -375,7 +421,7 @@ async def main(matrix: Matrix, window: MoshiWindow):
         head = f"已写入 {course_name}/{filename}（{'覆盖' if target_exists else '新建'}）。"
         return Observe.new(await _post_write(course_name, filename, head))
 
-    @channel.build.command(available=lambda: current_state == "authoring")
+    @authoring_state.command()
     async def edit_course_file(course_name: str, filename: str, *, text__: str = "") -> Observe:
         """局部修改课程文件。text__ 内为 SEARCH/REPLACE 块（一次一处，不做批量）。
         SEARCH/REPLACE 标记含 <，必须用 CDATA 包裹：:
@@ -422,14 +468,10 @@ async def main(matrix: Matrix, window: MoshiWindow):
         return Observe.new(await _post_write(course_name, filename, f"已改 1 处{where}。"))
 
     def _chapters_available() -> bool:
-        # 章节指令只伺候分章课（单章课对模型直接不可见），且仅 narrating 态
-        return (
-            current_state == "narrating"
-            and course is not None
-            and len(course.ordered_ids) > 1
-        )
+        # 章节指令只伺候分章课（单章课对模型直接不可见）；narrating 归属由命令挂载保证
+        return course is not None and len(course.ordered_ids) > 1
 
-    @channel.build.command(available=_chapters_available)
+    @narrating_state.command(available=_chapters_available)
     async def next_chapter() -> Observe:
         """推进到下一章。"""
         nonlocal current_id
@@ -447,7 +489,7 @@ async def main(matrix: Matrix, window: MoshiWindow):
         chap = course.chapters[current_id]
         return Observe.new(f"已进入第{chap.order}章「{chap.title}」。")
 
-    @channel.build.command(available=_chapters_available)
+    @narrating_state.command(available=_chapters_available)
     async def jump_chapter(id: str) -> Observe:
         """跳转到指定章节。id 为章节标识符。"""
         nonlocal current_id
@@ -460,13 +502,25 @@ async def main(matrix: Matrix, window: MoshiWindow):
         chap = course.chapters[id]
         return Observe.new(f"已跳转到第{chap.order}章「{chap.title}」。")
 
+    # ── 注册状态（default 为框架 default state，启动自动切入）──
+    channel.with_state(default_state, is_default=True)
+    channel.with_state(authoring_state)
+    channel.with_state(narrating_state)
+    channel.with_state(following_state)
+    channel.with_state(discussing_state)
+
     # browse 子 channel：网页窗遥控器（frame 树的根在 window 手里）
     channel.import_channels(build_browse_channel(window))
 
-    await matrix.provide_channel(channel)
+    return channel
 
-    # 保持 channel 存活，直到 Matrix 关闭
-    await matrix.wait_closed()
+
+def _current_course_name(course: Course, available: dict[str, CourseMeta]) -> str:
+    """反向查找当前加载的课程名（从 available 中匹配 title）。"""
+    for name, meta in available.items():
+        if meta.title == course.title:
+            return name
+    return ""
 
 
 async def _run():

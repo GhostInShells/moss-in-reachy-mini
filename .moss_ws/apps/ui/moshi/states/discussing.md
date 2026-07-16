@@ -19,7 +19,8 @@
 
 - "继续讲" → switch_state(narrating)；从冻结处半句承接续讲，并按大纲行重建当前段画面。
 - "我来讲" → switch_state(following)。
-- "今天到这" → switch_state(default)（课程自动卸载），回到地面态。
+- "今天到这" → switch_state(default) → unload_course，回到地面态。
+- **不要调用 stop_current_state**：回默认态一律 switch_state(default)。stop_current_state 是框架内建命令（藏不掉），但它清空为无态、脱离五态模型——不要用。
 
 ## 自述模板
 

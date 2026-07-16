@@ -27,6 +27,7 @@
 - "我们聊聊" → switch_state(discussing)。
 - "今天到这" → switch_state(default)（课程自动卸载），回到地面态。
 - "这个你答" → **不切状态**，执行上面的委托应答条款。
+- **不要调用 stop_current_state**：回默认态一律 switch_state(default)。stop_current_state 是框架内建命令（藏不掉），但它清空为无态、脱离五态模型——不要用。
 
 ## 自述模板
 
