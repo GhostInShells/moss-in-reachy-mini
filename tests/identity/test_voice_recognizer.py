@@ -43,11 +43,41 @@ def test_match_score_empty(recognizer: VoiceRecognizer):
     assert recognizer.match_score(_emb(1.0)) == (None, 0.0)
 
 
-def test_enroll_is_incremental_average(recognizer: VoiceRecognizer):
+def test_enroll_accumulates_samples(recognizer: VoiceRecognizer):
     recognizer.enroll("p", _emb(1.0))
     recognizer.enroll("p", _emb(3.0))
     assert recognizer.match(_emb(2.0)) == "p"
     assert recognizer.get_person_ids() == ["p"]
+
+
+def test_multi_sample_match_takes_max(recognizer: VoiceRecognizer):
+    # 同人两个正交样本(如近讲/远场两通道):任一方向命中即认出，不被平均抵消。
+    a = np.array([1.0, 0.0] + [0.0] * 190, dtype=np.float32)
+    b = np.array([0.0, 1.0] + [0.0] * 190, dtype=np.float32)
+    recognizer.enroll("p", a)
+    recognizer.enroll("p", b)
+    assert recognizer.match(a) == "p"
+    assert recognizer.match(b) == "p"
+    _, score = recognizer.match_score(b)
+    assert score == pytest.approx(1.0, abs=1e-6)
+
+
+def test_legacy_single_embedding_format_loads(storage, registry: PersonRegistry):
+    # 旧格式(增量平均单质心)读入视为一个样本，向后兼容。
+    import json
+
+    registry.add(PersonRef(person_id="old"))
+    emb_storage = storage.sub_storage("old").sub_storage("embeddings")
+    emb_storage.put(
+        "voice_ecapa.json",
+        json.dumps({"embedding": _emb(1.0).tolist(), "sample_count": 6}).encode(),
+    )
+    r = VoiceRecognizer(identity_storage=storage, registry=registry)
+    assert r.match(_emb(1.0)) == "old"
+    # 再 enroll 落盘转为新格式
+    r.enroll("old", np.array([1.0, 0.0] + [0.0] * 190, dtype=np.float32))
+    data = json.loads(emb_storage.get("voice_ecapa.json"))
+    assert "embeddings" in data and data["sample_count"] == 2
 
 
 def test_load_reads_enabled_only(storage, registry: PersonRegistry):
