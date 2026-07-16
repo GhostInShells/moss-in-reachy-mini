@@ -13,6 +13,7 @@ from ghoshell_moss.core.blueprint.ghost import GhostWorkspace
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import Articulator, Moment, ThinkingEffort
 from ghoshell_moss.core.concepts.errors import InterpretError
+from ghoshell_moss.core.concepts.interpreter import Interpretation
 from ghoshell_moss.core.concepts.shell import MOSShell
 from ghoshell_moss.contracts.logger import LoggerItf, get_moss_logger
 from ghoshell_moss.ghosts.atom import Atom, AtomMeta
@@ -100,6 +101,8 @@ class LynnGhost(Atom):
         self._flash_model = meta.build_flash_model()
         self._store: LocalConversationStore | None = None
         self._conversation = None
+        # 打断执行记账 stash: moment_id → Interpretation
+        self._interp_stash: dict[str, Interpretation] = {}
 
     def _get_conversation(self):
         if self._conversation is not None:
@@ -112,6 +115,79 @@ class LynnGhost(Atom):
 
     # ── 覆写：从 Conversation 加载历史 ──────────────
 
+    # ── 打断执行报告 ──────────────────────────────────
+    #
+    # 方案 A (task 级记账): stash shell.interpreting().interpretation()
+    # 在 save_model_request, 下一轮读时注入 <shell_report>。
+    # 数据源 = Interpretation.task 粒度记账(success/cancelled/failed),
+    # 见 FEATURE.md "2026-07-15 Interpretation 接入通道调查"。
+    #
+    # 注意: _gen_report 用 pop 消费 stash(一次性,读完即删),保证:
+    #   - 正常轮(stash 读完/无对应 entry)→ None,零注入
+    #   - 模型流被取消(save_model_request 没跑)→ 无 stash,零注入
+    #   - 流已完成但 shell 执行被打断 → stash 有 interp.interrupted=True → 注入
+
+    def _stash_interpretation(self, moment_id: str) -> None:
+        """LLM 流结束时 stash 当前 turn 的 Interpretation 引用。
+
+        引用在 shell.clear() 时被 task done-callbacks 原位 mutate 终态化
+        (synced by _set_result → _task_done_callback → on_done_task)。
+        下一轮读时始终一致,无需额外同步。
+        """
+        shell = self._container.get(MOSShell)
+        if shell is None:
+            return
+        interp = shell.interpreting()
+        if interp is None or interp.is_closed():
+            return
+        self._interp_stash[moment_id] = interp.interpretation()
+        # 只保留最近 2 条,防止泄露
+        if len(self._interp_stash) > 2:
+            keys = sorted(self._interp_stash.keys())
+            for k in keys[:-2]:
+                self._interp_stash.pop(k, None)
+
+    def _gen_report(self, moment_id: str | None) -> str | None:
+        """读取 stash,生成 <shell_report> 注记。
+
+        Returns:
+          str  — 打断报告,注入下一轮 ModelRequest 最前面
+          None — 正常轮 / stash 缺失 / moment_id 失配 / 未终态化,零注入
+        """
+        if moment_id is None:
+            return None
+        interp = self._interp_stash.pop(moment_id, None)
+        if interp is None:
+            return None
+        if not interp.done:
+            # 未终态化(罕见竞态):保守不注,下一轮若无打断仍可回退。
+            return None
+        if not interp.interrupted:
+            return None  # 正常轮
+
+        unexecuted: list[str] = []
+        unexecuted.extend(interp.cancelled_tasks.values())
+        unexecuted.extend(interp.failed_tasks.values())
+        unexecuted.extend(interp.pending_tasks.values())
+
+        done_count = len(interp.success_tasks)
+        cancelled_count = len(interp.cancelled_tasks)
+        failed_count = len(interp.failed_tasks)
+
+        notes = (
+            f"（已执行 {done_count} 个，已取消 {cancelled_count} 个，"
+            f"失败 {failed_count} 个）"
+        )
+        if unexecuted:
+            lines = ["上轮输出被打断，以下命令未被执行："]
+            lines.append("  " + ", ".join(sorted(set(unexecuted))))
+            lines.append(notes)
+        else:
+            lines = ["上轮输出被打断，全部命令已执行完毕。", notes]
+        return (
+            "<shell_report>\n" + "\n".join(lines) + "\n</shell_report>"
+        )
+
     def model_history(self) -> list[ModelMessage]:
         convo = self._get_conversation()
         max_turns = convo.config.max_turns
@@ -119,16 +195,34 @@ class LynnGhost(Atom):
         effective = turns[-max_turns:] if max_turns > 0 and turns else turns
 
         history: list[ModelMessage] = []
+        prev_moment_id: str | None = None  # 上轮 AI response 的 moment.id
+
         for record in effective:
-            if record.user_input:
-                history.append(
-                    ModelRequest(parts=[TextPart(content=record.user_input)])
-                )
-            elif record.moment_json:
+            # 提前解析 moment_json 以获取 moment_id
+            current_moment_id = None
+            if record.moment_json:
                 moment = Moment.model_validate_json(record.moment_json)
-                history.append(self.to_model_request(moment))
+                current_moment_id = moment.id
+
+            if record.user_input:
+                parts: list[TextPart] = [TextPart(content=record.user_input)]
+                report = self._gen_report(prev_moment_id)
+                if report:
+                    parts.insert(0, TextPart(content=report))
+                history.append(ModelRequest(parts=parts))
+            elif record.moment_json:
+                request = self.to_model_request(moment)
+                report = self._gen_report(prev_moment_id)
+                if report:
+                    request.parts.insert(0, TextPart(content=report))
+                history.append(request)
+
             if record.logos:
                 history.append(ModelResponse(parts=[TextPart(content=record.logos)]))
+
+            if current_moment_id is not None:
+                prev_moment_id = current_moment_id
+
         return history
 
     def save_model_request(self, moment: Moment, response: ModelResponse) -> None:
@@ -142,6 +236,7 @@ class LynnGhost(Atom):
         )
         convo.append_with_logos(moment, logos)
         convo.save()
+        self._stash_interpretation(moment.id)
 
     def on_articulate_exit(self, articulator, logos, error) -> None:
         # Atom 版统计内存 _history — Lynn 的历史在 ConversationStore,
@@ -193,6 +288,17 @@ class LynnGhost(Atom):
         moment = articulator.moment
         request = self.to_model_request(moment)
         history = self.model_history()
+
+        # 活轮注入: 上轮打断报告(与 model_history 共用 _gen_report)。
+        # pop 一性次消费: model_history 已消耗时这里不会重复注入。
+        convo = self._get_conversation()
+        if convo.turns:
+            last = convo.turns[-1]
+            if last.moment_json:
+                last_moment = Moment.model_validate_json(last.moment_json)
+                report = self._gen_report(last_moment.id)
+                if report:
+                    request.parts.insert(0, TextPart(content=report))
 
         # 不设总闸: '' 走烘焙默认 (LYNN_DEFAULT_THINKING 档位),
         # 显式 effort 无论默认档位是什么都按声明生效.
