@@ -7,6 +7,7 @@ from framework.audio.mic_level import MicLevelTopic
 from framework.audio.role_transport import AUDIO_ROLES, RoleAudioTransport
 from framework.audio.speaking_state import SpeakingStateTopic
 from framework.audio.transcript import TranscriptTopic
+from framework.audio.voice_setup import VoiceSetupConfig
 
 __all__ = [
     "AUDIO_ROLES",
@@ -17,4 +18,5 @@ __all__ = [
     "RoleAudioTransport",
     "SpeakingStateTopic",
     "TranscriptTopic",
+    "VoiceSetupConfig",
 ]

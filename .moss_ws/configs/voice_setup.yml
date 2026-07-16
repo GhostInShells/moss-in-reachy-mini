@@ -1,0 +1,18 @@
+# 语音链路部署开关 (ghoshell_moss config: framework.audio.voice_setup:VoiceSetupConfig)
+# audio_capture / listener 两个 app 启动时读取, 改这里即切换, 无需动 env 或代码。
+# 同名 env 仍可临时覆盖 (LISTENER_ROLES / AUDIO_CAPTURE_ROLES /
+# REACHY_AUDIO_DEVICE_* / LISTENER_ASR_BACKEND / LISTENER_DISABLE_TTS_GATE)。
+
+# 有没有 Reachy Mini。true = 双通道(primary 私有麦 + ambient 板载只感知);
+# false = 只跑 primary(省去启动时探测缺席 WiFi Reachy 的失败警告)。
+reachy_present: false
+
+# primary 私有麦设备名(子串匹配, 大小写不敏感)。电脑内置麦填 macbook。
+mic_device: macbook
+
+# ASR 后端: funasr(5090 流式 WS, 团队标配) / volcengine(需 VOLCENGINE_BM_ASR_*) / qwen(离线)
+asr_backend: volcengine
+
+# TTS 播放时是否屏蔽麦克风。false = 播放中也听(基3 能喊「停下」, 烟2 口径);
+# 无私有麦、回声严重的部署设 true。
+tts_gate: false

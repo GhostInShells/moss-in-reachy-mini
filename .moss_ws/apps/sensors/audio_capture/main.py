@@ -18,7 +18,7 @@ from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
 
-from framework.audio import AUDIO_ROLES, RoleAudioTransport
+from framework.audio import AUDIO_ROLES, RoleAudioTransport, VoiceSetupConfig
 
 load_dotenv()
 
@@ -78,17 +78,18 @@ class _DeviceSelectingCaptureSource(MiniAudioCaptureSource):
         )
         return None
 
-def _parse_roles() -> list[str]:
+def _parse_roles(default: str = "primary,ambient") -> list[str]:
     """解析本进程要跑的采集 role 列表。
 
-    AUDIO_CAPTURE_ROLES(逗号分隔) > legacy AUDIO_CAPTURE_ROLE(单 role) > 默认双通道。
+    AUDIO_CAPTURE_ROLES(逗号分隔) > legacy AUDIO_CAPTURE_ROLE(单 role) >
+    default(来自 voice_setup.yml 的 reachy_present)。
     解析结果为空(显式设了空串)退回 [""] = 传统单实例(audio/pcm 无后缀)。
     """
     raw = os.environ.get("AUDIO_CAPTURE_ROLES")
     if raw is None:
         raw = os.environ.get("AUDIO_CAPTURE_ROLE")
     if raw is None:
-        raw = "primary,ambient"
+        raw = default
     roles: list[str] = []
     for part in raw.split(","):
         r = part.strip().lower()
@@ -105,7 +106,8 @@ async def main(matrix: Matrix) -> None:
     base_logger = matrix.logger or logging.getLogger("moss.audio_capture")
     base_logger.info("Audio capture app starting")
 
-    roles = _parse_roles()
+    setup = matrix.configs.get_or_create(VoiceSetupConfig())
+    roles = _parse_roles(setup.roles())
 
     # 故障隔离: 每条 pipeline 各自 try/except, 一条起不来(如 Reachy WebRTC 探测失败)
     # 只降级不拖死其他 —— 保持合并前双进程互不牵连的语义。
@@ -116,7 +118,7 @@ async def main(matrix: Matrix) -> None:
             transport = RoleAudioTransport(matrix=matrix, role=role)
             if role:
                 logger.info("Audio capture role=%s (stream audio/pcm/%s)", role, role)
-            capture = await _create_capture_source(matrix, transport, AudioCaptureConfig(), logger, role)
+            capture = await _create_capture_source(matrix, transport, AudioCaptureConfig(), logger, role, setup)
             await capture.start()
             logger.info("Audio capture started (device: %s)", capture.device_explain())
             started.append(capture)
@@ -145,16 +147,27 @@ async def _create_capture_source(
     config: AudioCaptureConfig,
     logger: logging.Logger,
     role: str = "",
+    setup: VoiceSetupConfig | None = None,
 ):
     """Try Reachy Mini WebRTC first; fall back to miniaudio (local mic).
 
     T2 双通道下按 role 选物理源: primary=私有麦(本地 miniaudio, 强制 local),
     ambient=Reachy 板载麦(WebRTC)。env 用 role 后缀覆盖全局值。
+
+    开箱即用: primary 缺省即 force_local + voice_setup.yml 的 mic_device
+    (默认 Insta360 Mic Air, 团队标配私有麦), env 全空也能起; 显式设
+    REACHY_AUDIO_FORCE_LOCAL_PRIMARY=0 可改回 WebRTC 探测。
+    ambient 缺省仍走 WebRTC 探测 Reachy 板载麦, 不受影响。
     """
 
     # Allow explicit override via env var (for Lite/USB users).
-    force_local = _role_env("REACHY_AUDIO_FORCE_LOCAL", role).strip().lower() in ("1", "true", "yes")
+    force_local_raw = _role_env("REACHY_AUDIO_FORCE_LOCAL", role).strip().lower()
+    if not force_local_raw and role == "primary":
+        force_local_raw = "1"
+    force_local = force_local_raw in ("1", "true", "yes")
     device_pattern = _role_env("REACHY_AUDIO_DEVICE", role)
+    if not device_pattern and role == "primary" and setup is not None:
+        device_pattern = setup.mic_device
 
     if force_local:
         logger.info("Audio capture: force local → using miniaudio (role=%s, device=%r)", role or "-", device_pattern)

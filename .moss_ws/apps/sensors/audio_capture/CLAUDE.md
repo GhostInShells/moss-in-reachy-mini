@@ -3,8 +3,11 @@
 ## 关键文件
 
 - `APP.md` — App 元信息声明
-- `main.py` — 入口脚本。按 AUDIO_CAPTURE_ROLES(默认 primary,ambient) 一进程跑多条采集
-  pipeline：primary=本地 miniaudio 私有麦, ambient=Reachy 板载 WebRTC → audio/pcm/{role}
+- `main.py` — 入口脚本。按 AUDIO_CAPTURE_ROLES 一进程跑多条采集 pipeline
+  (缺省由 `configs/voice_setup.yml` 的 reachy_present 推导: true=primary,ambient /
+  false=只 primary)：primary=本地 miniaudio 私有麦(缺省 force_local +
+  voice_setup.yml 的 mic_device), ambient=Reachy 板载 WebRTC → audio/pcm/{role}。
+  env (REACHY_AUDIO_{FORCE_LOCAL,DEVICE}[_ROLE]) 仅作临时覆盖。
 - `CLAUDE.md` — 这个文件
 
 ## 运行时

@@ -73,16 +73,13 @@ Consumes `sensors/audio_capture` PCM, emits `SpeechTopic` + `AudioSignal`
 `audio/pcm/primary`(私有麦, 全反馈+压制发起), ambient 消费 `audio/pcm/ambient`
 (Reachy 板载, 只感知)。ECAPA 声纹模型全进程共享一份(embed 加锁串行, 省 ~235MB),
 每 role 各自一个 SpeakerIdentityService(匿名聚类仍按通道独立)。单 role 调试设
-`LISTENER_ROLES=primary`; 空串=传统单实例(无 role 后缀)。The ASR backend is chosen at
-startup by `LISTENER_ASR_BACKEND`:
+`LISTENER_ROLES=primary`; 空串=传统单实例(无 role 后缀)。部署级开关(有无机器人/
+麦克风/ASR 后端/TTS 门控)集中在 `configs/voice_setup.yml`
+(`framework.audio.voice_setup:VoiceSetupConfig`, roles 缺省由 reachy_present
+推导), 同名 env 仅作临时覆盖。The ASR backend is chosen at
+startup by `voice_setup.yml asr_backend` (env `LISTENER_ASR_BACKEND` overrides):
 
-- `volcengine` (default) — cloud streaming ASR (`VolcengineASR`). Server-side
-  VAD splits utterances; partials carry text.
-- `qwen` — on-device Qwen3-ASR (`QwenASR` in `qwen_asr_engine.py`). No real
-  streaming on Mac (needs vLLM), so it does its own energy-VAD segmentation
-  inside `recognize()`; SPEECH_STARTED fires at VAD onset with **empty** text,
-  the transcript arrives with the final.
-- `funasr` — self-hosted Fun-ASR-Nano streaming WS on the LAN
+- `funasr` (default) — self-hosted Fun-ASR-Nano streaming WS on the LAN
   (`FunASRWebSocket` in `funasr_asr_engine.py`). Pure network client, no
   torch. True text-bearing partials; server-side fsmn-VAD locks sentences —
   first locked sentence is the utterance's final. Because the server VAD
@@ -98,13 +95,23 @@ startup by `LISTENER_ASR_BACKEND`:
   `LISTENER_ASR_HOTWORDS`; sent per-connection by both roles),
   `FUNASR_STABLE_TICKS` (see above).
   See workstream `funasr-streaming-listener` for protocol and design.
+- `volcengine` — cloud streaming ASR (`VolcengineASR`; needs
+  `VOLCENGINE_BM_ASR_APPID/TOKEN`, else 401). Server-side VAD splits
+  utterances; partials carry text.
+- `qwen` — on-device Qwen3-ASR (`QwenASR` in `qwen_asr_engine.py`). No real
+  streaming on Mac (needs vLLM), so it does its own energy-VAD segmentation
+  inside `recognize()`; SPEECH_STARTED fires at VAD onset with **empty** text,
+  the transcript arrives with the final.
 
 All implement `ghoshell_moss.contracts.asr.ASR`, so `main.py` below the backend
 construction is backend-agnostic: TTS gating, ECAPA speaker attribution and
 signal emission are shared — non-volcengine paths get speaker attribution for
 free.
 
-- `LISTENER_DISABLE_TTS_GATE=1` disables the TTS gate (debugging).
+- TTS gate 默认关闭 (`voice_setup.yml tts_gate: false`, 烟2 口径: 基3 热词
+  硬停要求播放中听得见「停下」, Mic Air 近讲回声可接受)。无私有麦、回声严重的
+  部署设 `tts_gate: true` (或 env `LISTENER_DISABLE_TTS_GATE=0`) 恢复门控。
+  内部状态机的 TTS 边沿检测(`_speaker_running`)不受此开关影响。
 - `LISTENER_MIC_GATE=0` disables the 契约② logical mute gate (primary only;
   subscribes `MicKeyTopic`, latest `mic_mute` = hold ASR + drop PCM, mid-utterance
   mute flushes the in-flight utterance — EOF forces final, dispatched normally.
@@ -156,8 +163,7 @@ free.
   有挡板不入语音 buffer。同 utterance 只触发一次 (FunASR partial 整段重
   解码会反复命中)。命中句的 SPEECH_FINAL 照常放行, 慢脑回短确认。
   `LISTENER_FAST_COMMAND_ENABLE=0` 关闭; `LISTENER_FAST_COMMANDS`
-  (逗号分隔) 追加词。播放中要能听到"停下"需 TTS gate 关闭
-  (`LISTENER_DISABLE_TTS_GATE=1`)。
+  (逗号分隔) 追加词。播放中要能听到"停下"需 TTS gate 关闭(现为默认)。
 - 句中应和 backchannel (m1-voice-track): primary 开麦对话态里用户长说话时,
   `_BackchannelPacer` 定节奏 (本句有声 3~5s uniform 随机首触发, 之后 6~10s
   随机重触发; 内部状态机 != listening 时不触发也不推进 due) 发
@@ -178,8 +184,11 @@ wheel 里的 `VolcengineASR` 发给火山的初始化请求写死、不带任何
 
 - **热词/人名**:启动时从 PersonRegistry 已注册人名 + `LISTENER_ASR_HOTWORDS`(逗号分隔,
   机器人名字也放这里)收集,写入 `corpus.context` 的 `hotwords`。
-- **最近对话**:订阅 `SpeechTopic` window(自己识别的 human 语音 + speech_module 的 ghost
-  语音都在里面),每轮识别前取最近 `LISTENER_ASR_CONTEXT_TURNS` 句拼进 `corpus.context.history`。
+- **最近对话**:订阅 `SpeechTopic` window,每轮识别前取最近 `LISTENER_ASR_CONTEXT_TURNS` 句
+  拼进 `corpus.context.history`。注意:window 里实际只有 listener 自己发的 human 语音——
+  ghost 语音进不来(wheel 的 say 命令路径没有发布逻辑,SpeechChannelModule 的 publishing
+  只作用于未注册的 __content__ 路径),context 只有用户单侧发言。若要补 ghost 侧,可在
+  `InterruptSafeTTSSpeech` 挂发布钩子。
 - **纠错词/预建热词表**:`correct_words`(代码内配)与 `LISTENER_ASR_BOOSTING_TABLE_ID`。
 - `LISTENER_ASR_ENABLE_CONTEXT=0` 整体关闭,回退为不带 corpus 的原始请求。
 

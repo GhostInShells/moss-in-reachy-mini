@@ -3,14 +3,16 @@
 Consumes PCM stream from audio_capture, feeds it to an ASR backend, publishes
 SpeechTopic on final recognition, emits AudioSignal to mindflow.
 
-T2 双通道合并版: 一个进程内按 LISTENER_ROLES(默认 "primary,ambient")跑多条
-识别 pipeline, 各自订阅 audio/pcm/{role}; ECAPA 声纹模型全进程共享一份(embed
+T2 双通道合并版: 一个进程内按 LISTENER_ROLES 跑多条识别 pipeline(缺省由
+configs/voice_setup.yml 的 reachy_present 推导: true=primary,ambient / false=
+只 primary), 各自订阅 audio/pcm/{role}; ECAPA 声纹模型全进程共享一份(embed
 加锁串行), 匿名聚类仍按通道独立(每 pipeline 一个 SpeakerIdentityService)。
 
-The backend is selected at startup by ``LISTENER_ASR_BACKEND``:
-  - ``volcengine`` (default) — cloud streaming ASR.
+The backend is selected at startup by ``voice_setup.yml asr_backend``
+(env ``LISTENER_ASR_BACKEND`` overrides):
+  - ``funasr``     (default) — self-hosted Fun-ASR-Nano streaming WS (LAN).
+  - ``volcengine``           — cloud streaming ASR (needs VOLCENGINE_BM_ASR_*).
   - ``qwen``                 — on-device Qwen3-ASR (energy-VAD segmentation).
-  - ``funasr``               — self-hosted Fun-ASR-Nano streaming WS (LAN).
 
 All implement ``ghoshell_moss.contracts.asr.ASR``, so everything below the
 backend construction is backend-agnostic: TTS gating, speaker attribution and
@@ -59,6 +61,7 @@ from framework.audio import (
     RoleAudioTransport,
     SpeakingStateTopic,
     TranscriptTopic,
+    VoiceSetupConfig,
 )
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
@@ -298,10 +301,17 @@ class _RolePrefixLogger(logging.LoggerAdapter):
         return f"[{self.extra['role']}] {msg}", kwargs
 
 
-def _parse_roles() -> list[str]:
+# voice_setup.yml (matrix.configs) 在 main() 启动时载入并覆盖这两个模块级缺省;
+# 模块级只是兜底, 让单测/离线调用函数时无需 Matrix。
+_VOICE_SETUP = VoiceSetupConfig()
+_TTS_GATE_DISABLED = not _VOICE_SETUP.tts_gate
+
+
+def _parse_roles(default: str = "primary,ambient") -> list[str]:
     """解析本进程要跑的识别 role 列表。
 
-    LISTENER_ROLES(逗号分隔) > legacy LISTENER_ROLE(单 role) > 默认双通道。
+    LISTENER_ROLES(逗号分隔) > legacy LISTENER_ROLE(单 role) >
+    default(来自 voice_setup.yml 的 reachy_present)。
     解析结果为空(显式设了空串)退回 [""] = 传统单实例(订阅 audio/pcm 无后缀)。
     须与 audio_capture 侧的 AUDIO_CAPTURE_ROLES 对应。
     """
@@ -309,7 +319,7 @@ def _parse_roles() -> list[str]:
     if raw is None:
         raw = os.environ.get("LISTENER_ROLE")
     if raw is None:
-        raw = "primary,ambient"
+        raw = default
     roles: list[str] = []
     for part in raw.split(","):
         r = part.strip().lower()
@@ -346,10 +356,12 @@ def _is_tts_playing(runtime_window, logger: logging.Logger | None = None) -> boo
     AudioRuntimeTopic 是状态快照。从最新往最旧查，找到 speaker
     的最新状态即可；旧的状态可能已被 running=False 覆盖。
 
-    环境变量 ``LISTENER_DISABLE_TTS_GATE=1`` 可关闭此门控，
-    用于需要 ASR 与 TTS 同时工作的调试或特殊场景。
+    门控默认关闭（voice_setup.yml ``tts_gate: false``，烟2 口径 primary
+    gate OFF——基3 热词硬停要求播放中听得见「停下」，Mic Air 近讲回声可
+    接受）。``tts_gate: true`` 或 env ``LISTENER_DISABLE_TTS_GATE=0``
+    恢复门控（无私有麦、回声严重的部署用）。
     """
-    if os.environ.get("LISTENER_DISABLE_TTS_GATE") == "1":
+    if _TTS_GATE_DISABLED:
         return False
     for topic in reversed(runtime_window.values()):
         if topic.device_name == "speaker":
@@ -450,7 +462,20 @@ async def main(matrix: Matrix) -> None:
     base_logger = matrix.logger or logging.getLogger("moss.listener")
     base_logger.info("Listener app starting")
 
-    roles = _parse_roles()
+    # -- voice_setup.yml: 部署级开关(有无机器人/麦克风/ASR 后端/TTS 门控) --
+    # 同名 env 仍可临时覆盖 (LISTENER_ROLES / LISTENER_ASR_BACKEND /
+    # LISTENER_DISABLE_TTS_GATE)。
+    global _VOICE_SETUP, _TTS_GATE_DISABLED
+    _VOICE_SETUP = matrix.configs.get_or_create(VoiceSetupConfig())
+    env_gate = os.environ.get("LISTENER_DISABLE_TTS_GATE")
+    _TTS_GATE_DISABLED = (env_gate == "1") if env_gate is not None else not _VOICE_SETUP.tts_gate
+    base_logger.info(
+        "voice_setup: reachy_present=%s mic_device=%r asr_backend=%s tts_gate=%s",
+        _VOICE_SETUP.reachy_present, _VOICE_SETUP.mic_device,
+        _VOICE_SETUP.asr_backend, not _TTS_GATE_DISABLED,
+    )
+
+    roles = _parse_roles(_VOICE_SETUP.roles())
 
     # -- identity(人名解析), 各 pipeline 只读共享 --
     # 持久声纹识别(person:)：从 identity 库只读加载离线录入的声纹。
@@ -610,9 +635,10 @@ async def run_pipeline(
         )
 
     # -- ASR backend selection (all implement the ASR contract) --
-    # LISTENER_ASR_BACKEND=volcengine (default, cloud streaming)
-    #   | qwen (on-device batch) | funasr (LAN streaming WS).
-    backend = os.environ.get("LISTENER_ASR_BACKEND", "volcengine").strip().lower()
+    # voice_setup.yml asr_backend (默认 funasr, 团队标配 LAN streaming WS;
+    #   volcengine 需要 VOLCENGINE_BM_ASR_APPID/TOKEN 否则 401; qwen 离线),
+    #   env LISTENER_ASR_BACKEND 临时覆盖。
+    backend = (os.environ.get("LISTENER_ASR_BACKEND") or _VOICE_SETUP.asr_backend).strip().lower()
     # volcengine_ctx: 非 None 时表示当前后端支持上下文注入,主循环据此刷新 context。
     volcengine_ctx: ContextualVolcengineASR | None = None
     if backend == "qwen":
@@ -667,8 +693,10 @@ async def run_pipeline(
 
     # -- volcengine 上下文来源:最近对话 window --
     # 静态热词已在 backend 构造前统一生成(人名 + 项目术语 + env 补充)。
-    # 最近对话订阅 SpeechTopic window:listener 自己发的 human 语音与 speech_module 发的
-    # ghost 语音都在里面,每轮识别前取最近几句拼进 context。
+    # 最近对话订阅 SpeechTopic window。注意:实际只有 listener 自己发的 human 语音——
+    # ghost 语音进不来(wheel 的 say 命令路径没有发布逻辑, SpeechChannelModule 的
+    # publishing 只作用于未注册的 __content__ 路径), 所以 context 只有用户单侧发言。
+    # 若要补 ghost 侧, 可在 InterruptSafeTTSSpeech 挂发布钩子。
     dialogue_window = None
     if volcengine_ctx is not None:
         dialogue_window = transport.topic_window(SpeechTopic, max_size=8)
