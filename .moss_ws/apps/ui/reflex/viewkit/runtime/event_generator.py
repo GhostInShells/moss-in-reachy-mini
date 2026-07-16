@@ -208,8 +208,8 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
     if field_type == str:
         setattr(state_class, f"stream_{name}", stream_last_decorated)
 
-    # update 仅对结构化元素（BaseModel / dict）有意义，str 列表无 id 概念
-    if issubclass(field_type, (pydantic.BaseModel, dict)):
+    # update 对 str 列表也支持（原地编辑文本窗口，避免弹新窗）
+    if issubclass(field_type, (pydantic.BaseModel, dict, str)):
         setattr(state_class, f"update_{name}", update_decorated)
 
     async def append_command(text__):
@@ -298,6 +298,19 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
             func=stream_command,
             name=f"stream_{name}",
             doc=f"追加一个元素到{name}，并流式渲染",
+        ))
+
+        async def update_str_command(index: int, chunks__):
+            # 累积 CDATA 内容（保留换行），再一次性 UpdateEvent
+            content = ""
+            async for chunk in chunks__:
+                content += chunk
+            await _await_event(queue, UpdateEvent(field=name, index=index, data=content))
+
+        commands.append(PyCommand(
+            func=update_str_command,
+            name=f"update_{name}",
+            doc=f"原地更新{name}列表中指定索引的元素内容，不会新增窗口。内容通过 CDATA 传入以保留换行",
         ))
     if issubclass(field_type, pydantic.BaseModel):
         commands.extend([
