@@ -1,18 +1,27 @@
-"""CourseResourceStorage — moshi-course 资源存储后端.
+"""CourseResourceStorage — moshi-course 资源存储后端（host + app 共享）.
 
 基于 ghoshell_moss.contracts.resource 抽象实现。
 scheme = "moshi-course", host = "workspace-courses".
 path 编码: "{course_name}/_meta" (课程级) 或 "{course_name}/{chapter_file}" (章节级).
 
-扫描 assets/moshi_courses/ 下的课程目录，每个 .meta.md 定义课程，
-0*.md 章节文件各自携带 YAML frontmatter。
+底层数据落在 workspace assets 的 moshi_courses/ 下：每个课程一个目录，
+.meta.md 定义课程，0*.md 章节文件各自携带 YAML frontmatter。
+
+寻址走 MOSS Storage 契约（构造时注入 course_storage: Storage）；Storage 无目录
+遍历 API，故 scan() 在构造处一次性 .abspath() 转 pathlib 作遍历根。
+
+本模块住在共享的 framework.resources，host 侧 mode 与 app 进程都能 import：
+host 侧经 CourseResourceStorageMeta 注册进 ResourceRegistry（locator 可消费），
+app 侧（moshi 备课）直接构造 storage 走 bespoke 写通道。
 """
 
 import logging
+import shutil
 import yaml
 from pathlib import Path
 from typing import Sequence
 
+from ghoshell_moss.contracts import Storage
 from pydantic import Field
 
 from ghoshell_moss.contracts.resource import (
@@ -47,6 +56,20 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
     if len(parts) < 3:
         return {}, text
     return yaml.safe_load(parts[1]) or {}, parts[2].strip()
+
+
+def _decode_path(path: str) -> tuple[str, str]:
+    """把资源 path 解码为 (course_name, filename)。
+
+    path 编码 `{course}/_meta` → 物理文件 `.meta.md`；
+    `{course}/{chapter_file}` → 物理文件 `{chapter_file}`。
+    非法（空段/多段）返回 ("", "")。
+    """
+    course_name, _, tail = path.partition("/")
+    if not course_name or not tail or "/" in tail:
+        return "", ""
+    filename = ".meta.md" if tail == "_meta" else tail
+    return course_name, filename
 
 
 # ── 写通道：预检、异常与显示助手 ──────────────────────────────────────────
@@ -281,10 +304,15 @@ class CourseResourceInfo(ResourceInfo):
 
 
 class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
-    """课程资源项。meta 立即可用，get() 返回文件内容（章节 markdown 或课程 body）。"""
+    """课程资源项。meta 立即可用，get() 返回文件内容（章节 markdown 或课程 body）。
 
-    def __init__(self, meta: CourseResourceInfo) -> None:
+    put 场景下由调用方构造：meta.path 定位目标，content 为待写磁盘原文。
+    """
+
+    def __init__(self, meta: CourseResourceInfo, content: str | None = None) -> None:
         self._meta = meta
+        if content is not None:
+            self._content = content
 
     @classmethod
     def meta_type(cls) -> type[CourseResourceInfo]:
@@ -305,13 +333,16 @@ class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
 class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     """moshi-course 资源存储。
 
-    启动时 scan() 扫描 assets_dir 下所有课程目录。
-    结果全量缓存在内存中（课程数据量小，百 KB 级）。
+    构造时注入 course_storage: Storage（寻址走 MOSS workspace 契约）。
+    Storage 无目录遍历 API，故构造处一次性 .abspath() 转 pathlib 作 scan 根。
+    scan() 扫描根下所有课程目录，结果全量缓存在内存（课程数据量小，百 KB 级）。
     """
 
-    def __init__(self, assets_dir: str | Path, host: str = "workspace-courses") -> None:
+    def __init__(self, course_storage: Storage, host: str = "workspace-courses") -> None:
         self._host = host
-        self._assets_dir = Path(assets_dir)
+        self._course_storage = course_storage
+        # Storage 无遍历 API：寻址收口在此，一次转 pathlib 作所有磁盘操作的根
+        self._root: Path = course_storage.abspath()
         self._metas: list[CourseResourceInfo] = []
         self._by_path: dict[str, CourseResourceInfo] = {}
         self._file_paths: dict[str, Path] = {}  # path → 文件路径，供 item.get() 用
@@ -386,22 +417,63 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         meta = self._by_path.get(path)
         if meta is None:
             return None
-        item = CourseResourceItem(meta)
         # 注入文件路径用于 get() 时读取内容
         file_path = self._file_paths.get(path)
+        content = None
         if file_path and file_path.exists():
-            item._content = file_path.read_text(encoding="utf-8")
-        return item
+            content = file_path.read_text(encoding="utf-8")
+        return CourseResourceItem(meta, content)
 
     async def put(self, item: ResourceItem[CourseResourceInfo, str]) -> str:
-        # 契约的通用写入口暂不开放：今天没有任何通用搬运流程写课程，
-        # moshi 写命令直接走 write_file。出现"从 hub 装课/跨库复制"场景时再实现。
-        raise NotImplementedError("CourseResourceStorage: 通用 put 未开放，写课程走 write_file")
+        """资源级写入口 = 课程主体增删（upsert 单文件）。
+
+        从 item.info.path 解码 (course, filename)，item.get() 取磁盘原文，
+        走 precheck_content → 落盘 → refresh，返回 locator。课程目录不存在则新建
+        （put 是通用搬运入口，允许建课；与 bespoke create_course 的脚手架职责分开）。
+        """
+        meta = item.info
+        course_name, filename = _decode_path(meta.path)
+        if not course_name:
+            raise CourseWriteError(
+                f"put: 非法 path '{meta.path}'（应为 {{course}}/_meta 或 {{course}}/{{file}}）"
+            )
+        content = await item.get()
+        precheck_content(filename, content)
+        course_dir = self._root / course_name
+        course_dir.mkdir(parents=True, exist_ok=True)
+        (course_dir / filename).write_text(content, encoding="utf-8")
+        self.refresh()
+        return CourseResourceInfo(
+            host=self._host, path=meta.path, description=meta.description
+        ).locator
 
     async def delete(self, path: str) -> bool:
-        raise NotImplementedError("CourseResourceStorage is read-only")
+        """资源级删除 = 课程主体删除。
+
+        删 {course}/_meta → 连同整个课程目录移除（课程主体消亡）；
+        删 {course}/{file} → 仅移除该章节文件。命中返回 True，refresh 同步索引。
+        """
+        course_name, filename = _decode_path(path)
+        if not course_name:
+            return False
+        course_dir = self._root / course_name
+        if not course_dir.is_dir():
+            return False
+        if filename == ".meta.md":
+            shutil.rmtree(course_dir)
+            self.refresh()
+            return True
+        target = course_dir / filename
+        if not target.is_file():
+            return False
+        target.unlink()
+        self.refresh()
+        return True
 
     # ── 写通道（moshi 备课态专用，channel 命令做门面）─────────────────
+    #
+    # bespoke 局部编辑门面：改课程内具体文件，与资源级 put/delete（课程主体增删）
+    # 是两个层次。后续将抽成通用「文件修改 channel」，届时这些方法退场。
 
     def _resolve_file(
         self, course_name: str, filename: str, must_exist: bool
@@ -422,7 +494,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
                 f"文件名 '{filename}' 不在白名单（.meta.md 或 0*.md）——"
                 "扫描通配罩不住的文件写进去会静默消失。"
             )
-        course_dir = self._assets_dir / course_name
+        course_dir = self._root / course_name
         if not course_dir.is_dir():
             names = "、".join(self._course_names()) or "（无）"
             raise CourseWriteError(
@@ -466,12 +538,12 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
 
         self._ensure_scanned()
         names = self._course_names()
-        if name in names or (self._assets_dir / name).exists():
+        if name in names or (self._root / name).exists():
             raise CourseWriteError(
                 f"课程「{name}」已存在（现有：{'、'.join(names)}）。改稿请 load_course。"
             )
 
-        course_dir = self._assets_dir / name
+        course_dir = self._root / name
         course_dir.mkdir(parents=True)
         (course_dir / ".meta.md").write_text(
             _META_TEMPLATE.format(description=desc), encoding="utf-8"
@@ -484,16 +556,16 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     # ── scan ─────────────────────────────────────────────────────────
 
     def scan(self) -> None:
-        """扫描 assets_dir 下所有课程目录，构建 meta 索引。"""
+        """扫描根目录下所有课程目录，构建 meta 索引。"""
         self._metas.clear()
         self._by_path.clear()
         self._file_paths.clear()
 
-        if not self._assets_dir.exists():
+        if not self._root.exists():
             self._scanned = True
             return
 
-        for course_dir in sorted(self._assets_dir.iterdir()):
+        for course_dir in sorted(self._root.iterdir()):
             if not course_dir.is_dir():
                 continue
             meta_file = course_dir / ".meta.md"
@@ -589,7 +661,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
 class CourseResourceStorageMeta(ResourceStorageMeta):
     """注册 CourseResourceStorage 到 ResourceRegistry。
 
-    同时实现 ResourceStorageMeta，可被 MOSS.manifests.resources 扫描发现。
+    同时实现 ResourceStorageMeta，可被 MOSS.manifests.resources / mode resources 扫描发现。
     """
 
     def __init__(
@@ -604,8 +676,8 @@ class CourseResourceStorageMeta(ResourceStorageMeta):
         from ghoshell_moss.contracts.workspace import Workspace
 
         workspace = con.force_fetch(Workspace)
-        assets_dir = workspace.assets().abspath() / self._assets_sub_path
-        storage = CourseResourceStorage(assets_dir, host=self._host)
+        course_storage = workspace.assets().sub_storage(self._assets_sub_path)
+        storage = CourseResourceStorage(course_storage, host=self._host)
         storage.scan()
         return storage
 

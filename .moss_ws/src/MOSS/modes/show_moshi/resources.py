@@ -6,3 +6,6 @@ from MOSS.manifests.resources import *  # noqa: F403
 
 from framework.resources.local_video import LocalWebmResourceMeta
 local_webm_storage_meta = LocalWebmResourceMeta()
+
+from framework.resources.course import CourseResourceStorageMeta
+course_storage_meta = CourseResourceStorageMeta()

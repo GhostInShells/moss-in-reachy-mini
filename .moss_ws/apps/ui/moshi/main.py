@@ -18,7 +18,6 @@ switch_state 切换，状态 md 注入行为纪律）与剧情槽（load_course/
 import asyncio
 import logging
 import sys
-from pathlib import Path
 
 import qasync
 from PySide6.QtWidgets import QApplication
@@ -32,7 +31,7 @@ from ghoshell_moss.topics.audio import SpeechTopic
 from course import Course, CourseMeta, load_course as _load_course
 from src.browse_channel import build_browse_channel
 from src.dock_model import derive_dock_items
-from src.course_storage import (
+from framework.resources.course import (
     CourseResourceStorage,
     CourseWriteError,
     match_sections,
@@ -41,22 +40,21 @@ from src.course_storage import (
 )
 from src.window import MoshiWindow
 
+# 五状态课堂模型的固定状态集合（领域常量，非扫盘发现）
+STATES = ("default", "authoring", "narrating", "following", "discussing")
+
 
 async def _get_course_storage(matrix: Matrix) -> CourseResourceStorage:
-    """获取 CourseResourceStorage 实例。
+    """构造 CourseResourceStorage 实例（备课写通道的直接后端）。
 
-    标准路径：从 IoC 容器获取已注册实例（由 mode 的 resources.py 注册）。
-    回退路径：直接构建（开发/测试环境，mode manifests 未加载时）。
+    走 audio_importer 范式：直接构造。ResourceRegistry 只路由 locator→ResourceItem
+    （读路径），不交回具体 storage 实例；且 storage 只进 registry、不进 IoC 容器
+    （见 ResourceStorageFactoryBootstrapper），force_fetch 拿不到。加上 app 是独立
+    进程独立容器，host 侧注册也不在本进程。故 app 直接构造——与 host 注册的 storage
+    指向同一批磁盘课程文件（workspace.assets() host/app 共享），只是各持一个句柄。
     """
-    # 标准路径：从 IoC 容器获取已注册的 CourseResourceStorage
-    try:
-        return matrix.container.force_fetch(CourseResourceStorage)
-    except (KeyError, AttributeError):
-        pass
-
-    # 回退：直接构建（开发/测试环境，mode manifests 未加载时）
-    assets_dir = matrix.workspace.assets().abspath() / "moshi_courses"
-    storage = CourseResourceStorage(assets_dir)
+    course_storage = matrix.workspace.assets().sub_storage("moshi_courses")
+    storage = CourseResourceStorage(course_storage)
     storage.scan()
     return storage
 
@@ -174,7 +172,14 @@ async def main(matrix: Matrix, window: MoshiWindow):
     course: Course | None = None
     current_id: str = ""  # 当前章节 id；加载即入章，无"已加载未进入"中间态
     current_state: str = "default"  # 启动即默认态
-    states_dir = Path(__file__).parent / "states"
+    # states 走 Storage 句柄（app 自身目录下的 states/），读取经 storage.get()，
+    # 不落 pathlib。状态集合是固定领域常量（见 STATES），不扫盘枚举。
+    states = matrix.cell_workspace.root().sub_storage("states")
+
+    def _read_state(name: str) -> str:
+        if not states.exists(f"{name}.md"):
+            return ""
+        return states.get(f"{name}.md").decode("utf-8")
 
     channel = new_channel(
         name="moshi",
@@ -204,8 +209,7 @@ async def main(matrix: Matrix, window: MoshiWindow):
         messages: list[Message] = []
 
         # ═══ Layer 0: 状态槽 — 始终可见 ═══
-        state_file = states_dir / f"{current_state}.md"
-        state_md = state_file.read_text(encoding="utf-8") if state_file.exists() else ""
+        state_md = _read_state(current_state)
         # 课程观测行：让"手里没课"这个事实可见（authoring 入场条款依赖它）
         if course:
             course_line = (
@@ -279,12 +283,8 @@ async def main(matrix: Matrix, window: MoshiWindow):
     async def switch_state(name: str) -> Observe:
         """切换课堂状态。name ∈ default / authoring / narrating / following / discussing。"""
         nonlocal current_state, course, current_id
-        path = states_dir / f"{name}.md"
-        if not path.exists():
-            opts = ", ".join(sorted(
-                p.stem for p in states_dir.glob("*.md") if p.stem != "README"
-            ))
-            return Observe.new(f"未知状态 '{name}'。可用：{opts}")
+        if name not in STATES:
+            return Observe.new(f"未知状态 '{name}'。可用：{', '.join(STATES)}")
         current_state = name
         # 硬地面态不变量进代码：回默认即卸载，剧情槽必空，不靠纪律记忆
         unloaded = ""
