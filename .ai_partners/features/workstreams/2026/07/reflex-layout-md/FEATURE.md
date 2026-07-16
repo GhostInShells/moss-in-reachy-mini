@@ -6,10 +6,10 @@ description: layout 的 AI 元信息与实现代码分家：每个 layout 一个
 milestone: null
 priority: P2
 status: completed
-status_note: LayoutMixin 重构落地:apply_event/on_poll 收编进 mixin,快照 refresh_from 全量投影;75
+status_note: 07-16 三层披露去重(方案A):<states>填 summary 成唯一名录+当前指针,instruction 去名录,current-layout 去冗余头;test_layout_manifest 9 passed
   tests passed,随 reflex 主提交入库
 title: Reflex LAYOUT.md
-updated: '2026-07-14'
+updated: '2026-07-16'
 ---
 
 # Reflex LAYOUT.md
@@ -156,6 +156,8 @@ show_moshi 那份甚至靠注释行当注册表，不优雅。
   current-layout 消息里按 `_LAYOUT.name` 查 `layout_description(l)` 拼进正文。
   description 仍保留 MD 正文（states 单行摘要用），但层级1 的完整披露靠
   context_messages。
+  （**2026-07-16 修正**：state description 已从"MD 正文"改为"纯 summary"，
+  见下方"三层披露去重"条——`<states>` 单行现渲染 summary 而非正文压行。）
 - **归属互验防误认领**：单文件 layout（media.py 等）的 module 目录是
   `layouts/` 本身,若那里出现别人的 LAYOUT.md 不能被它认领——
   `manifest_for()` 要求 frontmatter `class` == 类名,不匹配即回退 docstring。
@@ -192,6 +194,32 @@ show_moshi 那份甚至靠注释行当注册表，不优雅。
     可能连锁、future/ack 语义复杂化;联动本该与触发事件同事务原子完成。
   - 测试:新增 `tests/test_layout_mixin.py`(7 个,直接测通用 reducer);
     test_home_layout 的 hook 测试改测 `_sync_focus`/`on_poll`;全量 73 passed。
+- **三层披露去重(2026-07-16,用户实机看 prompt 发现三块重合)**:
+  - 病灶:上下文里 `<instruction>`(层级0 目录)、框架强制输出的 `<states>`
+    块、`<current-layout>`(层级1)三处内容高度重合——`<instruction>` 列
+    `name (status): summary` 名录,`<states>` 又裸列一遍 layout 名 +
+    `Current state: home`,`<current-layout>` 开头再来一句
+    `当前layout为name: home`。当前 layout 是 home 时几乎全是复读。
+    根因:框架 `<states>` 块(`ctml/v1_0/prompts.py`,遍历
+    `meta.states` 渲染 `- {name}: {desc}` + `Current state`)删不掉、
+    是契约,但原设计把 state description 当层级1 正文塞(见上条实测修正
+    的历史),后又一度置空,`<states>` 沦为空壳噪声还和 instruction 名录撞车。
+  - 方案 A(语义分工,让三块各占一件事,不互抄):
+    - `<states>` 成为**唯一的带简介 layout 名录 + 当前指针**——state
+      description 填**纯 summary**(不是层级1 正文、也不带 name/status
+      前缀,因 `<states>` 每行已单列 name)。新增
+      `manifest.layout_summary()` 供此路;`build()` 加 `description`
+      参数,`moss_in_reflex.py` 调用点 `build(..., description=layout_summary(l))`。
+    - `<instruction>` 去掉 layout 名录,只留前端 URL + "用 switch_layout
+      切换,可选见 `<states>`"(名录权威唯一归 `<states>`);import 由
+      `catalog_line` 换 `layout_summary`,`catalog_line` 函数保留(测试仍在)。
+    - `<current-layout>` 去掉 `当前layout为name: {name}` 冗余头(当前是
+      谁看 `<states>` 的 `Current state` 即可),只留 LAYOUT.md 正文。
+  - 结果:名录+当前指针 → `<states>` 独占;当前详解 → `<current-layout>`
+    独占;instruction 只讲 URL 与怎么切,零重复。空 desc 时的 `- home:`
+    现渲染为 `- home: 心核+轨道+毛玻璃多实例主舞台,通用内容展示首选`。
+  - 测试:`test_layout_manifest.py` 新增 `test_layout_summary_is_bare_summary`
+    (断言纯 summary、被 `catalog_line` 包含、不带 `home (` 前缀),9 passed。
 
 ## Related
 

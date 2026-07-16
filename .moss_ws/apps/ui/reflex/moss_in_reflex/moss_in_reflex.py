@@ -19,7 +19,7 @@ from viewkit.events import LayoutEvent, StreamEvent, SetEvent, AppendEvent, Upda
 from viewkit.helpers.layout_snapshot import LayoutSnapshot
 from viewkit.runtime.bus import QUEUE
 from viewkit.runtime.event_generator import build
-from viewkit.runtime.manifest import catalog_line, layout_description
+from viewkit.runtime.manifest import layout_summary, layout_description
 from ghoshell_moss.core.concepts.topic import TopicModel
 
 
@@ -90,9 +90,8 @@ LAYOUTS = load_layouts()
 LAYOUT_COMPONENTS = [(l.name(), l.create()) for l in LAYOUTS]
 LAYOUT_CHANNEL_STATES = []
 
-for i, _l in enumerate(LAYOUTS):
-    _n, _lc = LAYOUT_COMPONENTS[i]
-    LAYOUT_CHANNEL_STATES.append(build(_n, _lc.State, _l, QUEUE))
+for _l, (_n, _lc) in zip(LAYOUTS, LAYOUT_COMPONENTS):
+    LAYOUT_CHANNEL_STATES.append(build(_n, _lc.State, QUEUE, description=layout_summary(_l)))
 
 # Layout 状态镜像 — Reflex State 的模块级只读缓存
 # self.layout 是权威数据源（持久化，hot-reload 存活），_LAYOUT 是模块级镜像
@@ -244,7 +243,7 @@ async def context_messages():
             break
     messages = [
         Message.new(tag="current-layout").with_content(
-            Text(text=f"当前layout为name: {_LAYOUT.name}" + (f"\n{usage}" if usage else ""))
+            Text(text=usage or f"(layout {_LAYOUT.name} 无使用说明)")
         )
     ]
 
@@ -296,13 +295,12 @@ def _frontend_url():
 
 
 def _instruction() -> str:
-    """channel instruction:前端地址 + 层级0 layout 目录(常驻可见的清单)。
+    """channel instruction:前端地址 + 切换指引。
 
-    每行「name (status): summary」来自各 layout 的 LAYOUT.md frontmatter
-    (无 MD 回退 docstring 首行);正文只在进入该 layout 时注入。
+    可选 layout 名录(name + summary)由框架的 <states> 常驻输出,
+    此处不再重复;正文只在进入该 layout 时由 <current-layout> 注入。
     """
-    catalog = "\n".join(f"- {catalog_line(l)}" for l in LAYOUTS)
-    return f"{_frontend_url()}\n可用 layouts(用 switch_layout 切换):\n{catalog}"
+    return f"{_frontend_url()}\n用 switch_layout 切换 layout,可选 layout 见 <states>。"
 
 
 async def switch_layout(layout_name: str) -> Observe:
