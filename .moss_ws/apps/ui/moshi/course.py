@@ -32,7 +32,8 @@ class CourseMeta:
 
 @dataclass
 class Course:
-    """完整课程数据。"""
+    """完整课程数据。name 是课程目录名——唯一身份标识；title 只作展示。"""
+    name: str
     title: str
     knowledge: str         # .meta.md body（AIOS 知识背景）
     chapters: dict[str, Chapter]
@@ -105,6 +106,7 @@ async def load_course(storage, name: str) -> Course:
     ordered = sorted(chapters.values(), key=lambda c: c.order)
 
     return Course(
+        name=name,
         title=course_meta.title,
         knowledge=course_meta.knowledge,
         chapters=chapters,
