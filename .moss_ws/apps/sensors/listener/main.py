@@ -25,6 +25,7 @@ import asyncio
 import logging
 import math
 import os
+import random
 import threading
 import time
 from collections.abc import AsyncIterable
@@ -70,56 +71,76 @@ from framework.speaker import (
     VoiceRecognizer,
 )
 
-# ASR 期望的采样率 (16kHz 是语音识别的行业标准)
-_ASR_SAMPLE_RATE = 16000
-
-
-def _pipeline_stale_seconds(role: str) -> float:
-    """发给 mindflow 的 ASR signal 保鲜期(秒), 按 role 取值。
-
-    LISTENER_SIGNAL_STALE_SECONDS_{ROLE} > LISTENER_SIGNAL_STALE_SECONDS > role 默认。
-    primary 默认 3.0 —— 被高优事件压制后堆积的旧语音超期即丢, 避免占用解除后
-    积压的旧语音挨个回放去打扰大脑。ambient 默认 300 —— ambient FINAL 只入
-    buffer 等下一个 primary impulse 合并进脑, 信号存活必须分钟级, 否则观众话
-    在合并前就过期(原 listener_ambient 薄壳的 setdefault=300)。
-    """
-    v = os.environ.get(f"LISTENER_SIGNAL_STALE_SECONDS_{role.upper()}") if role else None
-    if v is None:
-        v = os.environ.get("LISTENER_SIGNAL_STALE_SECONDS")
-    if v is None:
-        v = "300" if role == "ambient" else "3.0"
-    return float(v)
-
-# 声纹归属(ECAPA)最多等这么久(秒)。ECAPA 偶发的慢推理不应阻塞
-# SpeechTopic 发布 —— 超时就略过归属,speaker 退为 unknown。
-_SPEAKER_ATTRIBUTION_TIMEOUT = float(
-    os.environ.get("LISTENER_SPEAKER_ATTRIBUTION_TIMEOUT", "0.5")
+from config import (
+    _ASR_BOOSTING_TABLE_ID,
+    _ASR_CONTEXT_TURNS,
+    _ASR_ENABLE_CONTEXT,
+    _ASR_SAMPLE_RATE,
+    _ASR_STATIC_HOTWORDS,
+    _BACKCHANNEL_ENABLE,
+    _BACKCHANNEL_FIRST_WINDOW,
+    _BACKCHANNEL_REPEAT_WINDOW,
+    _BACKCHANNEL_STALE_SECONDS,
+    _FAST_COMMAND_ENABLE,
+    _FAST_COMMAND_STALE_SECONDS,
+    _FAST_COMMAND_STRIP_RE,
+    _FAST_COMMAND_WORDS,
+    _MIC_LEVEL_INTERVAL,
+    _PROJECT_HOTWORDS,
+    _SPEAKER_ATTRIBUTION_TIMEOUT,
+    _SUPPRESS_LEAD,
+    _pipeline_stale_seconds,
 )
 
-# -- volcengine ASR 上下文注入(仅 volcengine 后端) --
-# 携带热词/人名/最近对话给火山大模型 ASR,降低人名、领域词、机器人名字的识别误差。
-# LISTENER_ASR_ENABLE_CONTEXT=0 关闭(回退为不带 corpus 的原始请求)。
-_ASR_ENABLE_CONTEXT = os.environ.get("LISTENER_ASR_ENABLE_CONTEXT", "1") != "0"
-# 逗号分隔的静态热词/领域词,机器人自己的名字也放这里。
-_ASR_STATIC_HOTWORDS = [
-    w.strip() for w in os.environ.get("LISTENER_ASR_HOTWORDS", "").split(",") if w.strip()
-]
-# T2-6: 项目术语默认热词——防 "moss→mos/most"、"莫斯→陌生" 类劣化。
-# 启动时与已注册人名合并成默认热词表, funasr/volcengine 两后端共用。
-_PROJECT_HOTWORDS = ["莫斯", "幽灵", "MOSS", "Reachy", "Ghost", "CTML"]
-# 每轮识别前从 SpeechTopic window 取最近几句对话拼进 context 帮助消歧。0 表示不带对话。
-_ASR_CONTEXT_TURNS = int(os.environ.get("LISTENER_ASR_CONTEXT_TURNS", "4"))
-# 可选:火山控制台预建热词表 ID。
-_ASR_BOOSTING_TABLE_ID = os.environ.get("LISTENER_ASR_BOOSTING_TABLE_ID", "")
 
-# -- T2-5 压制开放麦 --
-# primary started 事件的回溯 onset 补偿(秒): 流式 ASR 首个 partial 比真实开口
-# 晚 ~1s, 非对话态首句(无 mic_open 锚点)把区间起点往前扩这么多。
-_SUPPRESS_LEAD = float(os.environ.get("LISTENER_SUPPRESS_LEAD", "1.0"))
+def _match_fast_command(text: str) -> str | None:
+    """归一化后子串命中停止词表, 返回命中词(未命中返回 None)。"""
+    normalized = _FAST_COMMAND_STRIP_RE.sub("", text)
+    if not normalized:
+        return None
+    for word in _FAST_COMMAND_WORDS:
+        if word in normalized:
+            return word
+    return None
 
-# -- T3 契约① 能量电平 --
-# MicLevelTopic 的最小发布间隔(秒), ~10Hz。
-_MIC_LEVEL_INTERVAL = 0.1
+
+class _BackchannelPacer:
+    """句中应和的纯计时逻辑: 首触发窗 + 周期重触发窗, 便于离线单测。
+
+    start(ts) 在 utterance 起始调用, 抽首触发时刻; should_fire(now, state)
+    在每个 partial 上问询 —— 到点且 state 允许则推进下一次 due 并返回 True;
+    state 不允许时不触发也不推进 due(状态恢复 listening 后立即补上)。
+    """
+
+    def __init__(
+        self,
+        first_window: tuple[float, float] = _BACKCHANNEL_FIRST_WINDOW,
+        repeat_window: tuple[float, float] = _BACKCHANNEL_REPEAT_WINDOW,
+        rng: random.Random | None = None,
+    ) -> None:
+        self._first_window = first_window
+        self._repeat_window = repeat_window
+        self._rng = rng or random
+        self._due: float | None = None
+        self.count = 0
+
+    def start(self, ts: float) -> None:
+        self._due = ts + self._rng.uniform(*self._first_window)
+        self.count = 0
+
+    def reset(self) -> None:
+        self._due = None
+        self.count = 0
+
+    def should_fire(self, now: float, state: str | None) -> bool:
+        if self._due is None or now < self._due:
+            return False
+        # 无状态机(单实例 role="")视同 listening。
+        if state is not None and state != "listening":
+            return False
+        self._due = now + self._rng.uniform(*self._repeat_window)
+        self.count += 1
+        return True
 
 
 def _resample_audio(samples: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
@@ -339,7 +360,7 @@ def _is_tts_playing(runtime_window, logger: logging.Logger | None = None) -> boo
 
 
 def _speaker_running(runtime_window) -> bool:
-    """契约③ 专用 TTS 播放态: 与 _is_tts_playing 不同, 不受
+    """交互状态机专用 TTS 播放态: 与 _is_tts_playing 不同, 不受
     LISTENER_DISABLE_TTS_GATE 影响 —— primary 平时就是 gate-disabled 跑的,
     但状态机仍需要真实的 TTS 边沿。"""
     for topic in reversed(runtime_window.values()):
@@ -358,50 +379,36 @@ def _current_turn_id(mic_window) -> str:
     return ""
 
 
-def _pub_interaction(transport, logger, topic) -> None:
-    """发布契约③ 状态迁移(None = 无效迁移, 静默跳过)。"""
-    if topic is None:
-        return
-    transport.pub_topic(topic)
-    logger.info(
-        "契约③ interaction state -> %s (trigger=%s seq=%d)",
-        topic.state, topic.trigger, topic.seq,
-    )
+def _apply_interaction(sm, logger, trigger: str, turn_id: str = "") -> None:
+    """推进内部交互状态机(None = 无效迁移, 静默跳过), 迁移时记日志。"""
+    state = sm.apply(trigger, turn_id=turn_id)
+    if state is not None:
+        logger.info("interaction state -> %s (trigger=%s)", state, trigger)
 
 
 async def _interaction_state_loop(
     sm: InteractionStateMachine,
-    transport,
     mic_window,
     runtime_window,
     logger,
 ) -> None:
-    """契约③ 边沿检测 + 心跳(100ms tick)。
+    """内部状态机的 mic/TTS 边沿检测(100ms tick)。
 
-    mic 按键与 TTS 播放态在此聚合; ASR final 在识别主循环里直接 apply
-    (那里才知道 final 落定时刻)。心跳同 seq 重发当前态, 供迟到订阅者对齐。
+    ASR final / speech_started / interrupt 在识别主循环里直接 apply
+    (那里才知道落定时刻)。状态机仅供进程内 backchannel 门使用, 不上总线。
     """
-    heartbeat = float(os.environ.get("INTERACTION_STATE_HEARTBEAT", "5.0"))
     last_mic_ts = 0.0
     last_speaker = _speaker_running(runtime_window)
-    next_heartbeat = time.time() + heartbeat
     while True:
         if mic_window is not None:
             for topic in mic_window.values():
                 if topic.ts > last_mic_ts:
                     last_mic_ts = topic.ts
-                    _pub_interaction(
-                        transport, logger, sm.apply(topic.event, turn_id=topic.turn_id)
-                    )
+                    _apply_interaction(sm, logger, topic.event, turn_id=topic.turn_id)
         speaker = _speaker_running(runtime_window)
         if speaker != last_speaker:
             last_speaker = speaker
-            _pub_interaction(
-                transport, logger, sm.apply("tts_started" if speaker else "tts_ended")
-            )
-        if time.time() >= next_heartbeat:
-            transport.pub_topic(sm.snapshot())
-            next_heartbeat = time.time() + heartbeat
+            _apply_interaction(sm, logger, "tts_started" if speaker else "tts_ended")
         await asyncio.sleep(0.1)
 
 
@@ -560,21 +567,29 @@ async def run_pipeline(
         speaking_window = transport.topic_window(SpeakingStateTopic, max_size=20)
         logger.info("Subscribed to SpeakingStateTopic window for primary-speech suppression")
 
-    # -- T3 契约③: 交互状态机(仅 primary 实例发布单一状态流) --
-    # mic/TTS 边沿由 100ms loop 聚合; ASR final 在识别主循环里直接 apply。
+    # -- 交互状态机(仅 primary): 内部实现, 供 backchannel 门, 不上总线。 --
+    # mic/TTS 边沿由 100ms loop 检测; ASR final/speech_started/interrupt 在
+    # 识别主循环里直接 apply。原契约③ InteractionStateTopic 已撤回。
     interaction_sm = None
     interaction_task = None
     if role == "primary":
         interaction_sm = InteractionStateMachine()
         interaction_task = asyncio.create_task(
-            _interaction_state_loop(interaction_sm, transport, mic_window, runtime_window, logger)
+            _interaction_state_loop(interaction_sm, mic_window, runtime_window, logger)
         )
-        logger.info("契约③ interaction state machine started")
+        logger.info("interaction state machine started (internal, backchannel gate)")
 
     # -- T3 契约①: 逐字稿上屏(primary/单实例)。LISTENER_PUBLISH_PARTIALS=0 关闭。 --
     publish_transcripts = (
         role in ("", "primary") and os.environ.get("LISTENER_PUBLISH_PARTIALS") != "0"
     )
+
+    # -- 基3: 热词硬停(primary/单实例)。 --
+    fast_command_enabled = role in ("", "primary") and _FAST_COMMAND_ENABLE
+
+    # -- 句中应和(primary/单实例)。计时逻辑在 _BackchannelPacer。 --
+    backchannel_enabled = role in ("", "primary") and _BACKCHANNEL_ENABLE
+    backchannel_pacer = _BackchannelPacer()
 
     # -- T3 契约①: ~10Hz 麦克风能量电平(primary/单实例)。LISTENER_MIC_LEVEL=0 关闭。 --
     # 挂在 _audio_generator 的 on_chunk 上: 只在识别喂音频期间(开麦且未静音)发布,
@@ -696,6 +711,8 @@ async def run_pipeline(
             utterance_id = unique_id()
             started_emitted = False
             utterance_started_ts = 0.0
+            fast_command_fired = False
+            backchannel_pacer.reset()
 
             utterance_published = False
 
@@ -743,6 +760,48 @@ async def run_pipeline(
                             ts_start=utterance_started_ts or time.time(),
                         ))
 
+                # 基3: 热词硬停 —— partial 命中即发 fast_command 信号(final 也查:
+                # qwen 后端 partial 无文本, final 兜底)。同 utterance 只触发一次:
+                # FunASR partial 是整段重解码, 命中词会在后续 partial 反复出现。
+                # id 用新值(不复用 utterance_id): 同 id 会被 SPEECH_STARTED 的
+                # attention absorb, absorbed impulse 不触发 shell.clear()。
+                if fast_command_enabled and not fast_command_fired and result.text:
+                    matched = _match_fast_command(result.text)
+                    if matched:
+                        fast_command_fired = True
+                        fast_meta = AudioSignal(action=AudioAction.WAKE_WORD)
+                        fast_md = fast_meta.model_dump(
+                            exclude_defaults=True, exclude_none=True
+                        )
+                        fast_md["fast_command"] = "stop"
+                        fast_md["matched"] = matched
+                        if role:
+                            fast_md["channel"] = role
+                        matrix.session.add_signal(Signal(
+                            id=f"{utterance_id}-fast",
+                            name=fast_meta.signal_name(),
+                            priority=Priority.CRITICAL,
+                            messages=[
+                                Message.new().with_content(f"用户喊停：{result.text}")
+                            ],
+                            description=f"Fast command: {matched}",
+                            metadata=fast_md,
+                            complete=True,
+                            stale_timeout=_FAST_COMMAND_STALE_SECONDS,
+                        ))
+                        logger.info(
+                            "基3 fast_command hit: matched=%s text=%r (utterance=%s mono=%.3f)",
+                            matched,
+                            result.text,
+                            utterance_id,
+                            time.monotonic(),
+                        )
+
+                        # 命中瞬间进 interrupted —— backchannel 状态门在插话
+                        # 瞬间关闭, 不等 TTS 边沿(确认音播完要 ~1-2s)。
+                        if interaction_sm is not None:
+                            _apply_interaction(interaction_sm, logger, "interrupt")
+
                 # Emit SPEECH_STARTED on the first intermediate result for
                 # attention preemption (incomplete impulse with interrupt=True).
                 # Streaming backends (volcengine) carry partial text here; batch
@@ -770,11 +829,13 @@ async def run_pipeline(
                     utterance_started_ts = time.time()
                     logger.info("Emitted SPEECH_STARTED signal (utterance=%s)", utterance_id)
 
-                    # 契约③: 无按键部署时兜底进 listening(有按键时已 listening, no-op)
+                    if backchannel_enabled:
+                        backchannel_pacer.start(utterance_started_ts)
+
+                    # 无按键部署时兜底进 listening(有按键时已 listening, no-op);
+                    # speaking 中开口 = F1 让位 → interrupted, backchannel 门关。
                     if interaction_sm is not None:
-                        _pub_interaction(
-                            transport, logger, interaction_sm.apply("speech_started")
-                        )
+                        _apply_interaction(interaction_sm, logger, "speech_started")
 
                     # T2-5: 广播说话区间起点。对话态首句锚在 mic_open 按键
                     # 时刻(~0ms 零裸奔), 后续句回溯 lead 补偿 partial 延迟。
@@ -797,6 +858,41 @@ async def run_pipeline(
                             utterance_id,
                             onset,
                         )
+
+                # 句中应和: 说话到点且状态机允许则发 backchannel 信号,
+                # ghost 侧 BackchannelNucleus 直发 shell 说短应和。fast_command
+                # 命中的 utterance 已进 interrupted, 状态门自然拦住。
+                if (
+                    backchannel_enabled
+                    and not result.is_final
+                    and started_emitted
+                    and backchannel_pacer.should_fire(
+                        time.time(),
+                        interaction_sm.state if interaction_sm is not None else None,
+                    )
+                ):
+                    bc_meta = AudioSignal(action=AudioAction.WAKE_WORD)
+                    bc_md = bc_meta.model_dump(exclude_defaults=True, exclude_none=True)
+                    bc_md["backchannel"] = "1"
+                    if role:
+                        bc_md["channel"] = role
+                    # id 不复用 utterance_id(同 fast_command: 同 id 会被
+                    # SPEECH_STARTED 的 attention absorb, nucleus 收不到)。
+                    matrix.session.add_signal(Signal(
+                        id=f"{utterance_id}-bc{backchannel_pacer.count}",
+                        name=bc_meta.signal_name(),
+                        priority=Priority.WARNING,
+                        messages=[Message.new().with_content("用户仍在说话, 句中应和")],
+                        description="Backchannel cue",
+                        metadata=bc_md,
+                        complete=True,
+                        stale_timeout=_BACKCHANNEL_STALE_SECONDS,
+                    ))
+                    logger.info(
+                        "Backchannel cue #%d fired (utterance=%s)",
+                        backchannel_pacer.count,
+                        utterance_id,
+                    )
 
                 if result.is_final and result.text:
                     # If TTS started mid-feed, the generator aborted early.
@@ -932,9 +1028,9 @@ async def run_pipeline(
                     logger.info("Emitted SPEECH_FINAL signal (utterance=%s)", utterance_id)
                     utterance_published = True
 
-                    # 契约③: final 落定 → thinking
+                    # final 落定 → thinking(backchannel 门关, 等 TTS 边沿续走)
                     if interaction_sm is not None:
-                        _pub_interaction(transport, logger, interaction_sm.apply("final"))
+                        _apply_interaction(interaction_sm, logger, "final")
                     break
 
             # T2-5: 关窗 —— final 落定 / TTS abort / mic_mute flush / 静音超时

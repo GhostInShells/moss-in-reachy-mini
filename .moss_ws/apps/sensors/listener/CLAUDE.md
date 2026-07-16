@@ -93,7 +93,8 @@ startup by `LISTENER_ASR_BACKEND`:
   (default `ws://192.168.1.14:8000`), `LANGUAGE` (shared with qwen, mapped
   Chinese→中文, unknown values pass through), `FUNASR_HOTWORDS` (comma-sep,
   T2-6: merged with — not replacing — the default hotword list: registered
-  person names + project terms 莫斯/MOSS/Reachy/Ghost/CTML +
+  person names + project terms 莫斯/MOSS/Ghost/CTML/Reachy/Reachy Mini/
+  nucleus/channel/Matrix/mindflow/Cell +
   `LISTENER_ASR_HOTWORDS`; sent per-connection by both roles),
   `FUNASR_STABLE_TICKS` (see above).
   See workstream `funasr-streaming-listener` for protocol and design.
@@ -117,16 +118,22 @@ free.
   running, bystander speech outside the window enters perception immediately).
   `LISTENER_SUPPRESS_PRIMARY=0` disables (ambient side). Empty window = no
   suppression, so single-instance deployments are unaffected.
-- T3 聆听反馈 (m1-voice-track): primary publishes three presentation-layer
+- T3 聆听反馈 (m1-voice-track): primary publishes two presentation-layer
   streams; the perception path (SpeechTopic/AudioSignal) is untouched.
-  - 契约③ `InteractionStateTopic` (`audio/interaction_state`): single state
-    stream idle/listening/thinking/speaking(/interrupted, F1 hook only) from
-    the pure state machine in `interaction_state.py`. mic/TTS edges detected
-    by a 100ms loop (`_interaction_state_loop`; TTS via `_speaker_running`,
-    deliberately NOT honoring `LISTENER_DISABLE_TTS_GATE`); `final` applied
-    inline after SPEECH_FINAL. Heartbeat re-publishes the current state with
-    the **same seq** every `INTERACTION_STATE_HEARTBEAT` (default 5s) —
-    consumers dedupe by seq. Primary role only.
+  - 内部交互状态机 (原契约③, **2026-07-16 撤回**——不再发布
+    `audio/interaction_state`, schema 已删。理由与消费方适配口径见
+    m1-voice-track FEATURE.md「契约③撤回记录」): pure state machine
+    idle/listening/thinking/speaking/interrupted in `interaction_state.py`,
+    process-internal only — sole consumer is the backchannel state gate.
+    mic/TTS edges detected by a 100ms loop (`_interaction_state_loop`;
+    TTS via `_speaker_running`, deliberately NOT honoring
+    `LISTENER_DISABLE_TTS_GATE`); `final` applied inline after
+    SPEECH_FINAL; `interrupt` applied inline at the 基3 fast_command hit
+    point (gate closes at hit instant instead of waiting ~1-2s for the
+    TTS edge — the 「好。」confirmation's stop/play gap is often swallowed
+    by player debounce, so interrupted exits via final→thinking or
+    tts_ended, both allowed); `speech_started` while speaking =
+    F1 barge-in → interrupted. Primary role only.
   - 契约① `TranscriptTopic` (`audio/transcript`): partial (full-replacement
     text, seq increments per utterance) + final alongside SpeechTopic.
     Primary/single-instance; `LISTENER_PUBLISH_PARTIALS=0` disables.
@@ -138,6 +145,28 @@ free.
     subscribes MicKeyTopic → `Head.notify_mic_key` → IdleMode.listening
     (ListeningMove). State machine unit tests:
     `tests/test_interaction_state.py`.
+- 基3 热词硬停 (fast_command): primary/单实例在 partial (final 兜底) 上归一化
+  子串匹配停止词表 (PR#98 九词: 立刻停下/立即停下/马上停下/快停下/停下/
+  别说了/不要说了/先停/闭嘴)，命中即发 name="audio" 信号
+  (metadata.fast_command="stop"、Priority.CRITICAL、complete、stale 2s、
+  id=`{utterance_id}-fast` —— 不复用 utterance_id, 同 id 会被 attention
+  absorb 而停不下来)。消费者是 ghost 侧 FastCommandNucleus
+  (src/framework/mindflow/fast_command_nucleus.py) → FATAL interrupt
+  impulse → shell.clear() 停 TTS+在途动作; FillerAudioNucleus 对这类信号
+  有挡板不入语音 buffer。同 utterance 只触发一次 (FunASR partial 整段重
+  解码会反复命中)。命中句的 SPEECH_FINAL 照常放行, 慢脑回短确认。
+  `LISTENER_FAST_COMMAND_ENABLE=0` 关闭; `LISTENER_FAST_COMMANDS`
+  (逗号分隔) 追加词。播放中要能听到"停下"需 TTS gate 关闭
+  (`LISTENER_DISABLE_TTS_GATE=1`)。
+- 句中应和 backchannel (m1-voice-track): primary 开麦对话态里用户长说话时,
+  `_BackchannelPacer` 定节奏 (本句有声 3~5s uniform 随机首触发, 之后 6~10s
+  随机重触发; 内部状态机 != listening 时不触发也不推进 due) 发
+  name="audio" 信号 (metadata.backchannel="1"、Priority.WARNING、
+  complete、stale 1.5s、id=`{utterance_id}-bc{n}` 防 absorb)。消费者是
+  ghost 侧 BackchannelNucleus (src/framework/mindflow/backchannel_nucleus.py)
+  —— 不产 impulse 直发 shell 说短应和 (嗯/对/是的, 词池禁含停止热词
+  子串); FillerAudioNucleus 同样有挡板。`LISTENER_BACKCHANNEL_ENABLE=0`
+  关闭。Pacer 单测: `tests/test_backchannel_pacer.py`。
 - `LANGUAGE=Chinese|English` forces the qwen/funasr backend's language (else auto).
 - qwen VAD knobs live at the top of `qwen_asr_engine.py`.
 
