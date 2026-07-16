@@ -35,7 +35,7 @@ class Course:
     """完整课程数据。name 是课程目录名——唯一身份标识；title 只作展示。"""
     name: str
     title: str
-    knowledge: str         # .meta.md body（AIOS 知识背景）
+    knowledge: str         # COURSE.md body（AIOS 知识背景）
     chapters: dict[str, Chapter]
     ordered_ids: list[str]
 
@@ -101,7 +101,7 @@ async def load_course(storage, name: str) -> Course:
             content=body.strip(),
         )
 
-    # 6. 组装 Course（表演纪律不再加载：新格式进 .meta.md body「## 表演提示」，
+    # 6. 组装 Course（表演纪律不再加载：新格式进 COURSE.md body「## 表演提示」，
     #    随 knowledge 常驻；遗留课 frontmatter performance.* 机制不读）
     ordered = sorted(chapters.values(), key=lambda c: c.order)
 

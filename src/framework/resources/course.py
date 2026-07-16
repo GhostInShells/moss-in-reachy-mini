@@ -5,7 +5,7 @@ scheme = "moshi-course", host = "workspace-courses".
 path 编码: "{course_name}/_meta" (课程级) 或 "{course_name}/{chapter_file}" (章节级).
 
 底层数据落在 workspace assets 的 moshi_courses/ 下：每个课程一个目录，
-.meta.md 定义课程，0*.md 章节文件各自携带 YAML frontmatter。
+COURSE.md 定义课程，0*.md 章节文件各自携带 YAML frontmatter。
 
 寻址走 MOSS Storage 契约（构造时注入 course_storage: Storage）；Storage 无目录
 遍历 API，故 scan() 在构造处一次性 .abspath() 转 pathlib 作遍历根。
@@ -32,28 +32,18 @@ from ghoshell_moss.contracts.resource import (
 )
 from ghoshell_container import IoCContainer, INSTANCE
 
-# 通用文本编辑机制已抽到 framework.channels.text_edit（依赖方向：领域 → 通用）。
-# 这里 re-export 以保持既有 import（main.py 等）不变；CourseWriteError 是 FileEditError
-# 的领域别名。precheck_content 含 .meta.md 领域规则，留在本模块。
-from framework.channels.text_edit import (
-    FileEditError,
-    FileEditError as CourseWriteError,
-    match_sections,
-    parse_search_replace_block,
-    section_titles,
-)
-from framework.channels.text_edit import _split_frontmatter
+# frontmatter 切分复用通用实现（依赖方向：领域 → 通用）。
+from framework.channels.text_edit import FileEditError, _split_frontmatter
+
+# 课程级元信息的物理文件名（path token `_meta` 映射到它）。
+COURSE_META_FILENAME = "COURSE.md"
 
 __all__ = [
     "CourseResourceInfo",
     "CourseResourceItem",
     "CourseResourceStorage",
     "CourseResourceStorageMeta",
-    "CourseWriteError",
-    "parse_search_replace_block",
     "precheck_content",
-    "section_titles",
-    "match_sections",
 ]
 
 
@@ -62,26 +52,26 @@ __all__ = [
 def _decode_path(path: str) -> tuple[str, str]:
     """把资源 path 解码为 (course_name, filename)。
 
-    path 编码 `{course}/_meta` → 物理文件 `.meta.md`；
+    path 编码 `{course}/_meta` → 物理文件 `COURSE.md`；
     `{course}/{chapter_file}` → 物理文件 `{chapter_file}`。
     非法（空段/多段）返回 ("", "")。
     """
     course_name, _, tail = path.partition("/")
     if not course_name or not tail or "/" in tail:
         return "", ""
-    filename = ".meta.md" if tail == "_meta" else tail
+    filename = COURSE_META_FILENAME if tail == "_meta" else tail
     return course_name, filename
 
 
 # ── 写通道：预检（course 领域规则，非通用；通用机制见 channels.text_edit）──────
 
 def precheck_content(filename: str, content: str) -> None:
-    """写前预检：落盘前在内存里校验，不过则抛 CourseWriteError（拒写）。
+    """写前预检：落盘前在内存里校验，不过则抛 FileEditError（拒写）。
 
     规则（作者面硬约定）：
     - 内容以 ``---`` 行开头 ⇒ 必须是合法 frontmatter（成对 ``---``、YAML 可解析）；
       否则内容完全自由。
-    - ``.meta.md`` 附加：description 非空（课程列表/标题/反查的唯一承重字段）。
+    - ``COURSE.md`` 附加：description 非空（课程列表/标题/反查的唯一承重字段）。
 
     坏 YAML 若落盘会让 refresh() 扫描降级跳过该文件（课程"消失"），
     故必须在门口拦，磁盘永远不出现扫不动的文件。
@@ -91,7 +81,7 @@ def precheck_content(filename: str, content: str) -> None:
     if stripped.startswith("---"):
         parts = stripped.split("---", 2)
         if len(parts) < 3:
-            raise CourseWriteError(
+            raise FileEditError(
                 "内容以 --- 行开头但 frontmatter 未闭合（缺第二个 --- 行）。"
                 "补全 frontmatter，或不要以 --- 行开头。"
             )
@@ -100,12 +90,12 @@ def precheck_content(filename: str, content: str) -> None:
         except yaml.YAMLError as e:
             mark = getattr(e, "problem_mark", None)
             loc = f"frontmatter 第 {mark.line + 1} 行" if mark else "frontmatter"
-            raise CourseWriteError(f"{loc} YAML 解析失败：{e}") from e
+            raise FileEditError(f"{loc} YAML 解析失败：{e}") from e
         if not isinstance(fm, dict):
-            raise CourseWriteError("frontmatter 必须是 YAML 映射（key: value 形式）。")
-    if filename == ".meta.md" and not str(fm.get("description") or "").strip():
-        raise CourseWriteError(
-            ".meta.md 的 frontmatter 必须含非空 description"
+            raise FileEditError("frontmatter 必须是 YAML 映射（key: value 形式）。")
+    if filename == COURSE_META_FILENAME and not str(fm.get("description") or "").strip():
+        raise FileEditError(
+            "COURSE.md 的 frontmatter 必须含非空 description"
             "（课程列表、标题与反查全靠它承重）。"
         )
 
@@ -113,7 +103,7 @@ def precheck_content(filename: str, content: str) -> None:
 # 脚手架模板（create_course 由机制渲染，AI 的创作从"填模板"开始）
 _META_TEMPLATE = """\
 ---
-description: {description}
+description: 【备课中】{description}
 ---
 
 ## 大纲
@@ -202,7 +192,7 @@ class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
         return self._meta
 
     async def get(self) -> str:
-        """返回文件磁盘原文（章节 md 或 .meta.md），无文件路径时回退课程 knowledge。"""
+        """返回文件磁盘原文（章节 md 或 COURSE.md），无文件路径时回退课程 knowledge。"""
         return getattr(self, "_content", self._meta.knowledge)
 
 
@@ -313,7 +303,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         meta = item.info
         course_name, filename = _decode_path(meta.path)
         if not course_name:
-            raise CourseWriteError(
+            raise FileEditError(
                 f"put: 非法 path '{meta.path}'（应为 {{course}}/_meta 或 {{course}}/{{file}}）"
             )
         content = await item.get()
@@ -338,7 +328,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         course_dir = self._root / course_name
         if not course_dir.is_dir():
             return False
-        if filename == ".meta.md":
+        if filename == COURSE_META_FILENAME:
             shutil.rmtree(course_dir)
             self.refresh()
             return True
@@ -349,82 +339,46 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         self.refresh()
         return True
 
-    # ── 写通道（moshi 备课态专用，channel 命令做门面）─────────────────
+    # ── 脚手架建课（course 领域动作，非通用文件编辑）─────────────────
     #
-    # bespoke 局部编辑门面：改课程内具体文件，与资源级 put/delete（课程主体增删）
-    # 是两个层次。后续将抽成通用「文件修改 channel」，届时这些方法退场。
+    # 逐字编辑（read/write/edit）由通用 editor channel 的 pin 模型承担；
+    # 建课是 course 领域专属脚手架（模板 + 双查重），留在这里。
 
-    def _resolve_file(
-        self, course_name: str, filename: str, must_exist: bool
-    ) -> Path:
-        """校验并解析课程文件路径。校验不过抛 CourseWriteError。
+    def create_course(self, name: str, description: str) -> None:
+        """脚手架建课：目录 + COURSE.md + 01-all.md（格式示范级占位）→ refresh。
 
-        - 拒路径穿越：course_name/filename 含 ``/`` 或 ``..`` 即报错；
-        - filename 白名单：``.meta.md`` 或 ``0*.md``——写扫描通配罩不住的
-          文件名 = 静默消失的新形态，在门口拦。
-        """
-        for label, val in (("course_name", course_name), ("filename", filename)):
-            if not val or "/" in val or "\\" in val or ".." in val:
-                raise CourseWriteError(f"{label} 非法：'{val}'（不得为空或含路径分隔符/..）")
-        if filename != ".meta.md" and not (
-            filename.startswith("0") and filename.endswith(".md")
-        ):
-            raise CourseWriteError(
-                f"文件名 '{filename}' 不在白名单（.meta.md 或 0*.md）——"
-                "扫描通配罩不住的文件写进去会静默消失。"
-            )
-        course_dir = self._root / course_name
-        if not course_dir.is_dir():
-            names = "、".join(self._course_names()) or "（无）"
-            raise CourseWriteError(
-                f"课程「{course_name}」不存在。现有课程：{names}。新课请先 create_course。"
-            )
-        path = course_dir / filename
-        if must_exist and not path.is_file():
-            raise CourseWriteError(f"文件 {course_name}/{filename} 不存在。")
-        return path
-
-    def read_file(self, course_name: str, filename: str) -> str:
-        """读课程文件磁盘原文（edit 的匹配基准面）。"""
-        return self._resolve_file(course_name, filename, must_exist=True).read_text(
-            encoding="utf-8"
-        )
-
-    def write_file(self, course_name: str, filename: str, content: str) -> None:
-        """写课程文件：写前预检 → 落盘 → refresh（更新 available 索引）。
-
-        预检不过抛 CourseWriteError，磁盘不动。channel 层负责条件 reload
-        与 Observe 报告（自校环的后半段）。
-        """
-        path = self._resolve_file(course_name, filename, must_exist=False)
-        precheck_content(filename, content)
-        path.write_text(content, encoding="utf-8")
-        self.refresh()
-
-    def create_course(self, name: str, description: str = "") -> None:
-        """脚手架建课：目录 + .meta.md + 01-all.md（格式示范级占位）→ refresh。
-
-        - 课程身份是目录名（name），name 查重，撞车抛 CourseWriteError；
-        - description 可选——建课时课还没内容，简介本就写不出来，备课中再补；
-          留空回退为课程名（.meta.md 的 description 不允许为空）；
-        - 01-all.md 与 .meta.md 同生 ⇒ ordered_ids 永不为空。
+        - name + description 双查重，撞车抛 FileEditError（description 是
+          反查的唯一结构化字段，必须可区分）；
+        - 草稿标记【备课中】由模板写进 description，备完最后一步 edit 去掉；
+        - 01-all.md 与 COURSE.md 同生 ⇒ ordered_ids 永不为空。
         """
         if not name.strip():
-            raise CourseWriteError("课程名不能为空。")
+            raise FileEditError("课程名不能为空。")
         if "/" in name or "\\" in name or ".." in name:
-            raise CourseWriteError(f"课程名非法：'{name}'（不得含路径分隔符/..）")
-        desc = description.strip() or name.strip()
+            raise FileEditError(f"课程名非法：'{name}'（不得含路径分隔符/..）")
+        desc = description.strip()
+        if not desc:
+            raise FileEditError("description 不能为空（课程列表与反查靠它承重）。")
 
         self._ensure_scanned()
         names = self._course_names()
         if name in names or (self._root / name).exists():
-            raise CourseWriteError(
+            raise FileEditError(
                 f"课程「{name}」已存在（现有：{'、'.join(names)}）。改稿请 load_course。"
             )
+        for m in self._metas:
+            if m.chapter_id:
+                continue
+            existing = m.description.replace("【备课中】", "").strip()
+            if existing == desc:
+                raise FileEditError(
+                    f"description 与课程「{m.course_name}」撞车。"
+                    "description 是课程反查的唯一依据，请换一句可区分的简介。"
+                )
 
         course_dir = self._root / name
         course_dir.mkdir(parents=True)
-        (course_dir / ".meta.md").write_text(
+        (course_dir / COURSE_META_FILENAME).write_text(
             _META_TEMPLATE.format(description=desc), encoding="utf-8"
         )
         (course_dir / "01-all.md").write_text(
@@ -447,10 +401,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         for course_dir in sorted(self._root.iterdir()):
             if not course_dir.is_dir():
                 continue
-            meta_file = course_dir / ".meta.md"
+            meta_file = course_dir / COURSE_META_FILENAME
             if not meta_file.exists():
                 continue
-            # per-course 容错：单个课程写坏（如 .meta.md 坏 YAML）只跳过该课，不崩全局扫描
+            # per-course 容错：单个课程写坏（如 COURSE.md 坏 YAML）只跳过该课，不崩全局扫描
             try:
                 self._scan_course(course_dir, meta_file)
             except Exception:
@@ -520,7 +474,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         )
         self._metas.append(course_info)
         self._by_path[meta_path] = course_info
-        # 注册 .meta.md 文件路径：get(_meta).get() 返回磁盘原文（备课态原文视图消费）
+        # 注册 COURSE.md 文件路径：get(_meta).get() 返回磁盘原文（备课态原文视图消费）
         self._file_paths[meta_path] = meta_file
 
     def _course_names(self) -> list[str]:
