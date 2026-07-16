@@ -18,11 +18,16 @@ from ghoshell_moss.channels.mac_channel import new_mac_control_channel
 from ghoshell_moss.channels.terminal_channel import new_terminal_channel
 from ghoshell_moss.channels.mermaid_draw import new_mermaid_channel
 from ghoshell_moss.channels.web_bookmark import new_web_bookmark_channel
+from framework.identity import identity_chan
 
 main = new_default_shell_main_channel()
 
 main.import_channels(
     AppStoreChannel(name='apps'),
+    # identity: body-agnostic 说话人认知通道。listener 声纹归因把说话人名字写进
+    # SpeechTopic,filler 的 <identity:pin/> 靠它把此人钉进关注池、给下一轮 LLM
+    # 带上认知。无机体 mode 也能用(不依赖躯体)。
+    identity_chan,
     # new_mac_control_channel(name='mac'),
     # new_mermaid_channel(name='mermaid'),
     # new_terminal_channel(name='bash'),
