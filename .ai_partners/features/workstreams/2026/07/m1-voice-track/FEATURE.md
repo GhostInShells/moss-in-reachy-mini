@@ -10,10 +10,13 @@ description: M1 语音链路总纲（一个月）：T2 单人绑定（常开近�
 milestone: M1
 priority: P0
 status: in-progress
-status_note: T3 聆听反馈 2026-07-14 落地收口：聆听姿态+契约③ interaction_state+契约① transcript/mic_level，真机双进程集成验证通过；下一阶段基3
-  快速响应
+status_note: F1 开口让位 2026-07-16 落地：SPEECH_STARTED incomplete impulse 提强度(AUDIO_BARGE_IN_STRENGTH=200)修复防守
+  attention 3s 保护窗内插话被压制，真机 TTS 播放中插话 +18~22ms 停声；句中 backchannel 07-15 收窄恢复已记录。语音全栈
+  07-16 移植到 show_moshi 无机体 mode（per-mode emotion_chan 关机体标签 + 挂 identity 通道 + 单轨 env），契约② 增右 Option
+  PTT，真机验证进行中。打断队头阻塞（wheel TTS clear 不传导）07-16 修复真机过（停下确认 13s→1.4s）；垫话 5 大桶收敛
+  默认开；应和/问候丰富化落地。F2 委托/驱动模式未做，宿主形态评审点保留
 title: M1 Voice Track
-updated: '2026-07-14'
+updated: '2026-07-16'
 ---
 
 # M1 Voice Track
@@ -477,9 +480,10 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
    volcengine 复用同表。实测 "你知道MOSS吗" 识别正确（此前劣化
    mos/BOSS）。
 7. **验证已过/遗留**（步骤 7）：主讲→响应、旁人→只进感知+随下轮
-   合并进脑、双通道去重、逻辑静音进出——已过。**遗留三件不阻塞 T2
-   收口**：stable_ticks 对聊定档、AEC 门控实测（ambient 播放期 gate off
-   自转写率）——均需真实对聊/播放场景，归 D 日程实测；F1 播放中
+   合并进脑、双通道去重、逻辑静音进出——已过。**遗留不阻塞 T2
+   收口**：stable_ticks 对聊定档已收（2026-07-16 定 1，见 backchannel
+   微坑条）；AEC 门控实测（ambient 播放期 gate off
+   自转写率）——需真实播放场景，归 D 日程实测；F1 播放中
    主讲打断（primary gate OFF 配置）未专项验证，归 F1/烟2。另：
    person 库人名现值为拼音（"nan"），改中文名后热词与进脑称呼
    收益才兑现。
@@ -530,7 +534,8 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
    阻尼，短 final 垫话门槛见基3 步骤 6。
 4. **联合验收（A1+A3 合一场景）**：主讲人开麦按键 → 机器人出聆听姿态、
    屏幕同拍切聆听态；旁人说话 → 都不动。双进程集成测试 + 真机。
-5. **句中 backchannel——撤销（2026-07-11）**：07-10 曾设计开麦窗口内的
+5. **句中 backchannel——撤销（2026-07-11）→ 收窄恢复（2026-07-15）**：
+   07-10 曾设计开麦窗口内的
    中间 final 触发轻量应和（档0 点头 / 档1 规则稀疏出词 / 档2 小模型
    选词），前提是"静音键 = 回合边界"——窗口内 final 只缓冲不派发，
    应和填充等待感。随"开麦窗口 = 对话态"反转（见 Key Decisions
@@ -541,6 +546,23 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
    说话过程中的**非声音**持续反馈由步骤 3 补位（partial 上屏 +
    能量脉动）——补的是撤销后留下的"说话中无反馈"空窗，不是恢复
    出声应和本身。
+   **收窄恢复（2026-07-15，真机验证通过）**：07-11 反对的是讲述态
+   乱应和，对话态长说话的"在听"感仍缺——恢复但范围收窄到
+   **仅 primary 开麦对话态**（listening 态门，机器人 speaking/
+   thinking/interrupted 时不应和；讲述态维持不出声）。实现：listener
+   侧 `_BackchannelPacer` 定节奏（本句有声 3~5s 随机首触发、之后
+   6~10s 随机重触发），发 `backchannel` 标记信号；ghost 侧
+   `BackchannelNucleus` 不产 impulse **直发 shell**
+   （parse_text_to_tasks+push_task）出短应和（嗯/嗯嗯/对/是的/嗯哼，
+   词池禁含停止热词子串防 TTS 回声自触发；FillerAudioNucleus 丢弃
+   该标记信号防混入语音 buffer）。走 impulse 不可行：logos 只有拿
+   attention 才出声，高优抢占会在 FINAL 竞态清 AudioNucleus buffer。
+   真机 14s 独白应和 2 次换词、整句 final 完整、停下回归过。
+   已知微坑：应和诱发的用户微停顿会撞 `FUNASR_STABLE_TICKS=1`
+   提前定稿（解法 = 调 2）。**定档（2026-07-16，用户拍板）= 保持 1**：
+   抢答率优先于偶发提前定稿，此微坑接受不修（调 2 会给每句 final
+   多压 ~1s 延迟，代价更实）。DEFAULT_STABLE_TICKS 默认即 1、`.env`
+   无覆盖，无需改动。
 
 ### T3 落地记录（2026-07-14，1-4+联合验收全落地，真机双进程集成验证通过）
 
@@ -652,6 +674,59 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
 7. **验证**：partial 命中到躯体动作的端到端延迟实测（目标：明显快于
    final ~1s 路径）；误触发率靠词表收窄观察。
 
+### 基3 落地记录（2026-07-15，MVP 热词硬停落地，真机双进程集成验证通过）
+
+MVP 裁剪照推进节奏口径：词表只收"停下"类九词、映射只做"中断+TTS 停"；
+"看这里"词表与步骤 6 垫话调优归打磨期。设计待定项定案与实测效果：
+
+1. **二选一定案 = 语义路径达标，不升级依赖、不做带外急停**（设计段
+   引言的 PR98 ~29s 教训在本仓库未复现）：本仓库 wheel 的仲裁是事件
+   驱动——nucleus notify 同步唤醒 impulse loop，FATAL 短路仲裁并即时
+   abort 当前 attention，`shell.clear()` 级联 TTS batch 关闭 + 播放器
+   缓冲清空。实测命中→player cleared **15-55ms**（15/18/20/55ms
+   四次采样），F1 线 1-2s 大幅达标。带外备胎仅记录不实现：项目侧
+   nucleus 可持 shell 直接 clear（CTMLShell 在 matrix container 可取），
+   实测超线再启用。
+2. **listener 侧命中**（步骤 1/2/5 落地）：九词默认表 +
+   `LISTENER_FAST_COMMANDS` 追加（合并语义同热词）+
+   `LISTENER_FAST_COMMAND_ENABLE` 开关；partial/final 双检查（qwen
+   后端无文本 partial 时 final 兜底）；per-utterance 一次性触发标记
+   去重；仅 primary role 生效。**信号形状防坑**：signal id 必须新造
+   `{utterance_id}-fast`——复用 utterance_id 会被本句 SPEECH_STARTED
+   attention 同 id absorb，absorbed impulse 不走 interrupt 处理，
+   停不下来。CRITICAL + complete + stale 2s（迟到的停止令作废）。
+   前提口径：播放中要听到"停下"需 `LISTENER_DISABLE_TTS_GATE=1`
+   （烟2 的 primary gate OFF 口径；Mic Air 近讲回声可接受，AEC 实测
+   归 D 日程）。
+3. **nucleus 落点修正**（步骤 3 原设计放 filler_audio_nucleus，落地改
+   独立核）：`src/framework/mindflow/fast_command_nucleus.py`
+   `FastCommandNucleus`，仿 wheel InterruptNucleus 的 cache + 胜利侧
+   冷静期（0.5s 防抖）；反应从映射表 `FAST_COMMANDS` 查出，logos 走
+   filler 已验证的 t0 通路，"看这里"加表项即可。filler 侧加对偶挡板
+   （带 fast_command 标记的信号直接 return，防混进语音 buffer）；
+   home mode nuclei.py 注册独立 Meta，与 audio_nucleus 并存收
+   "audio" 信号。
+4. **实现期发现 wheel 卡死 bug，定案 = stop 的 logos 必须非空**：
+   首版 stop 空 logos（shell.clear 即全部反应），真机首测暴露"停后
+   整机变聋"——effort='none' 的 articulator 零 delta 关流，logos 队列
+   首项是 None EOF；wheel `BaseAction.wait_ready` 把它当首个 delta
+   预取走，而 `_logos()` 只消费非 None 预取值（内部 None 检查是
+   死代码），feed 从此永等 → attention 卡在第 1 帧永不结束（看门狗
+   只救 0 帧的）→ FATAL 压制一切后续语音。解法 = `logos="好。"`：
+   队列首项变真 delta，feed 正常收尾，兼作 t0 即时确认音（命中后
+   ~0.7s 出声）。wheel 自带 InterruptNucleus 有同款隐患（本部署
+   未走到该路径），归上游修。
+5. **验证实录**（2026-07-15 真机双进程）：5 次喊停（"停下"×4、
+   "你别说了"命中"别说了"×1）全部即停（声音 + 在途动作）；停后
+   「好。」即时确认 + 命中句 final 照常派发、慢脑回短确认（步骤 4
+   放行验证通过）；**停后继续对话正常**（聋 bug 修后 9 分钟连续
+   会话无复发）；同 utterance 只触发一次。单测：nucleus 侧
+   `tests/mindflow/test_fast_command_nucleus.py`（impulse 构造/忽略/
+   冷静期）+ listener 侧 `tests/test_fast_command.py`（归一匹配/
+   env 追加/开关/去重）。**遗留不阻塞**：ambient 喊停不触发与
+   TTS 未播时喊停未专项实测（前者结构保证——命中仅 primary role
+   做；后者 shell.clear 幂等），归 F1/烟2 顺手回归。
+
 ### T6 打断/委托/接管 — 具体实现
 
 1. **F1 打断即停——三端同秒（声/体/屏，烟2 口径）**：链路件全就位后
@@ -701,6 +776,182 @@ B-4 委托通路 ↔ T6·F2。四阶段依赖顺序不变，但节奏由 D 日�
 4. **验证**：按验收锚 Beat 5 场景整场跑——打断、追问、委托三个时刻
    连续发生，双进程集成测试 + 真机。
 
+### T6 落地记录（2026-07-15，最小档：interrupted 接停下链路，真机双进程验证通过）
+
+本轮范围定为最小档——线 B 职责 = 语音转文字 + 状态 topic 发布，状态
+怎么渲染归线 A（线 A 已确认要做"被打断"视觉态）。只把契约③
+`interrupted` 接到基3 已验证的停下链路上，补齐烟2"打断广播三端"的
+屏端信号源（声/体停基3 已交付）。F1 开口让位、F2 委托、三种驱动模式
+均未做；驱动模式的宿主形态协作评审点保留。
+
+1. **触发点**：listener fast_command 命中处 inline
+   `apply("interrupt")` 并发布（照抄 SPEECH_FINAL 后 inline apply 的
+   现成 pattern），天然仅 primary。屏端在命中瞬间拿到 interrupted
+   （trigger 字段区分成因），不等 TTS 边沿（确认音播完要 ~1-2s，且
+   与正常播完不可区分）。契约零改动——interrupt/interrupted 枚举
+   D2 冻结稿已备，改的只是状态机内部迁移表（放宽出口 = 只增）。
+2. **interrupted 出口补齐**（原迁移表进得去出不来，靠下一次
+   tts_started/mic 键才能救）：`final` 放宽为 listening|interrupted →
+   thinking（被打断句的 final 照常放行，慢脑回短确认）；`tts_ended`
+   放宽为 speaking|interrupted → listening/idle 按 turn_id（「好。」
+   确认音播完收尾——player debounce 常吞掉停/播之间的边沿，此时
+   interrupted 会跨过确认音存活到 tts_ended 或 final）。
+3. **验证实录**（真机双进程喊停）：命中 16:15:39.756 →
+   interrupted 发布 39.757（**1ms**，seq 递增、turn_id 在窗）→
+   命中句 final → thinking（出口通路验证，无死胡同）。实测边沿
+   如预判被 debounce 吞掉，救出走的正是本轮补的 final 出口；
+   前序正常对话状态流（seq 1-6）回归无恙。单测 16 例全过
+   （`tests/test_interaction_state.py`：任意态进 interrupted、去重、
+   四个出口、seq 单调/心跳同 seq 回归）。
+
+### F1 开口让位落地记录（2026-07-16，真机双进程验证通过）
+
+既有"开口即让位"链路（primary SPEECH_STARTED → incomplete impulse
+interrupt=True）实为**半残**：日志实锤只在机器人回答尾声/闲置时生效
+（+65ms 停声），**正在回答的头 3s 内开口整机装聋**——TTS 播到自然
+结束，约 2s 后才被 FINAL 驱动打断。而日常插话恰恰砸在刚开播的头几秒。
+
+1. **根因 = 仲裁平手判负 + 失败即丢**：SPEECH_STARTED impulse 默认
+   strength=100，挑战强度 100×1.1（同源加成）=110；防守 attention 每
+   收到一个 LLM delta 刷新活跃，活跃后 3s 保护窗内 current_strength
+   恒 110——`110 < 110` 判负被压制，且 AudioNucleus.suppress 连带清空
+   信号 buffer，这次开口永久丢弃（只能等 FINAL）。保护窗过后防守方
+   线性衰减，挑战才赢——这就是尾声成功/开播失败的分界。
+2. **修法 = incomplete impulse 提强度**（改自有
+   `FillerAudioNucleus._rebuild_impulse`，wheel 零改动）：incomplete
+   分支在既有 interrupt=True 旁补 `strength=200`（env
+   `AUDIO_BARGE_IN_STRENGTH`，设 100 回退旧行为）→ 挑战 220 > 110，
+   保护窗内也能赢。只动 incomplete：complete FINAL 保持 100，其它
+   信号源相对关系不变；FATAL 防守（停下热词）走优先级短路不受强度
+   影响，基3 不回归。
+3. **触发档位 = 档B 首 partial（~1s），档A 能量 onset 不做**——按
+   本节步骤 1 的定档判据（误触率优先于速度）：空 partial 引擎硬规则
+   吞掉，非人声环境音结构性免疫；回声物理隔离（TTS 出 Reachy Mini
+   喇叭、让位只听 Mic Air 贴嘴私麦）。与"停下"并存互补：让位 =
+   听完回答新内容，"停下" = 唯一通向安静的路。
+4. **验证实录**：TTS 已播 5.7s 时插话 → +1ms 抢到 attention、
+   **+18ms 停声**；TTS 播放中插话 → +3ms / **+22ms 停声**；整场
+   5 次 primary 开口全部即时抢占、零压制。回归：ambient T2-5 压制、
+   TTS 正常播放、backchannel 应和均无恙。单测 4 例
+   （`tests/mindflow/test_filler_audio_nucleus_barge_in.py`：incomplete
+   提强度、FINAL 保持默认、started→final 收敛、ambient 照旧丢弃）。
+5. **遗留不阻塞**：契约③ `speaking --开口让位→ interrupted` 的状态
+   发布未接（现 interrupted 仅停下成因；开口让位走 ghost 内部抢占，
+   listener 状态机看到的是 speaking→…tts_ended 链路），屏端"被让位
+   打断"信号源归后续与线 A 对齐时补。
+
+### show_moshi 无机体部署落地记录（2026-07-16，真机验证进行中）
+
+语音全栈（T2/T3/基3/F1 + 启动问候）此前只在 home mode 接线，本轮移植到
+show_moshi（演出 director mode，ui/moshi 字幕台消费 SpeechTopic）。核心约束 =
+show_moshi **无 reachy mini 机体且不可加**，main 通道由
+`new_default_shell_main_channel()` 现搭（既无 `reachy_mini` 也无 `identity`
+通道），与 home 复用全局 main（含 identity）不同——移植不是拷贝 nuclei，得
+补齐机体缺失带来的通道空洞。
+
+1. **感知核移植 = 同一份 `framework/mindflow` 工厂，per-mode 构造参数区分
+   机体**：show_moshi/nuclei.py 注册四核（audio/fast_command/backchannel/
+   greeting），与 home 同源。唯一差异 = audio 核
+   `FillerAudioNucleusMeta(emotion_chan="")`——filler 垫话默认前缀
+   `<reachy_mini:emotion .../>`，show_moshi main 无 reachy_mini 通道，未知
+   通道 CTML 在 ghost 动作循环 `ignore_wrong_command=False` 下抛
+   InterpretError（**不是静默跳过**），会打断反射发声。新增 `emotion_chan`
+   构造参（默认保留 home 的 reachy_mini），置空则 filler 只发文本。走构造参
+   **不走全局 env**——`.env` 与 home 共享，env 开关会污染 home 机体渲染。
+2. **identity 通道显式挂载**：filler 的 pin 前缀 `<identity:pin name="X"/>`
+   同样依赖通道存在。home 复用全局 main（identity 挂在
+   manifests/channels.py），show_moshi 现搭 main 没有。channels.py
+   `import_channels` 补 `identity_chan`（机体无关，与 reachy_mini 平级）。
+   核验：main.children = `['apps','identity']`。
+3. **MODE.md bringup**：补 `sensors/audio_capture`、`sensors/listener`、
+   `sensors/mic_key` 三件（Ctrl+O/P 失效即因 mic_key 未拉起）。
+4. **无机器人 env**：`.env` 设 `AUDIO_CAPTURE_ROLES=primary` /
+   `LISTENER_ROLES=primary`，只跑私有麦单轨，省掉启动探测缺席 WiFi Reachy
+   板载麦的失败告警。机器人回来删两行即恢复双轨。
+5. **player.py 打断即时归位**（home 机体侧，顺带修）：
+   `ReachyMiniStreamPlayer.clear()` 打断时立即发 speaker AudioRuntimeTopic
+   `running=False`，不再等消抖 timer 撑到打断前预计的自然播完时刻——否则
+   speaker 假 running 卡住 reflex 心核/屏端"表达中"态（真机实测撑 6s）。与
+   契约③撤回后"播报态 ← AudioRuntimeTopic 快照"的消费口径对齐。
+6. **契约② 增第三触发 = 长按右 Option 说话（PTT）**：切换键
+   （ctrl+o/ctrl+p）之外加"按下说话、松开静音"。**共用同一逻辑闸**：按下
+   发 mic_open、松开发 mic_mute，不管麦是谁开的——ctrl+o 开麦态按一下右
+   Option 松开也回静音态（顺带快速关麦）。选右 Option：修饰键长按无系统
+   连发、单按对焦点窗口零副作用；否 ctrl+i（终端里即 Tab，同 ctrl+m=回车
+   之弊）。pynput 双监听并存：GlobalHotKeys 管切换键（仅 press 语义）+
+   原生 Listener 管 PTT（需 press/release 成对），共享同一份输入监控权限。
+7. **验证**：manifests 发现四核齐 + main.children 含 identity + filler 渲染
+   核验（无机体 = 纯文本 `让我看看，`，有机体 = 带 emotion 标签）已过；真机
+   show_moshi（问候可闻、开口让位、热词硬停、Ctrl+O/P + 右 Option PTT、
+   moshi 字幕台）验证进行中。
+
+### 打断队头阻塞修复落地记录（2026-07-16，真机验证通过）
+
+show_moshi 首轮试验实锤：「停下」后的确认音「好。」迟到 **13s**，且期间
+用户继续说的整句被丢。根因在 wheel：`BaseTTSSpeech.clear()` 只清
+`_outputted` 文本记账，**不调 `tts.clear()`**——打断前已 commit 的 TTS
+batch 成为僵尸，继续占用唯一一条串行合成连接（VolcengineTTS.clear 本身
+写得对，只是没人调），打断后的新语音被队头阻塞。丢句是连带伤害：
+「好。」turn 的 FATAL attention 防守窗被僵尸从 ~1-2s 撑到 14s，窗内用户
+讲话的 challenge（220）打不过 FATAL，suppress 清 buffer 整句丢弃。
+
+1. **修法 = IoC 换绑，零 wheel 改动**：`framework/audio/
+   interrupt_safe_tts_speech.py` 的 `InterruptSafeTTSSpeech(BaseTTSSpeech)`
+   在 `clear()` 里补一句 `await self.tts().clear()`（`TTS.clear` 是
+   contracts 层抽象方法，幂等）；manifests/providers.py 把
+   `TTSSpeechServiceProvider` 换成 `InterruptSafeTTSSpeechProvider`。
+   wheel 修复 clear 传导后本文件可删、换回原 Provider。
+2. **真机效果**：停下命中→「好。」首音 **1.4s**（修复前 13s）；每轮新
+   attention 可见 `[BaseTTSSpeech] clear` 正常传导。单测
+   `tests/audio/test_interrupt_safe_tts_speech.py`（传导/未启动 noop/
+   返回值兼容基类）。
+3. **归上游报 bug 两条**（待报）：① BaseTTSSpeech.clear 不传导
+   tts.clear（一行修复，证据 13s/+19~27s 两回）；② FATAL 防守窗内
+   用户讲话被 suppress 清 buffer 整句丢——修复后残余 1-2s 边界仍在，
+   仲裁层 wheel 领地，本仓不动。
+
+### 垫话意图分桶落地记录（2026-07-16，5 大桶收敛 + 默认开启）
+
+起点状态的"意图分桶体验未验"债清偿（基3 步骤 6 的调优项）。Ollama
+（qwen2.5:1.5b）起了、评测集跑了，结论 = **桶从 23 细桶收敛到 5 大桶**
+（WORK/POS/NEG/WOW/SOCIAL）：
+
+1. **判别力天花板定粒度**：1.5b 评测集 23 桶仅 38%、5 桶 59%；3b 更准
+   （9 桶 64%）但 p50 ~500ms，速度优先不取（1.5b p50 ~270ms /
+   p90 ~325ms，用户体感"秒回"）。失血集中在情感细类互串与"正向情感
+   陈述句被当成任务"——5 桶下任务类（WORK）判得最准，恰是垫话语气
+   差异最大、判错最穿帮的边界；情感类内部判错仍是应和语气，符合
+   "判错无害"。评测工具入库：`.moss_ws/scripts/filler_bucket_eval`。
+2. **措辞审校顺带做掉**（基3 步骤 6 的 filler-intent-refinement 部分）：
+   逐桶 phrases 收敛为中性、可被大模型续接、桶内所有子意图都兼容的
+   短语；few-shot 从每桶单例扩为多例（egs）。
+3. **防连抽**：`_pick_no_repeat(key, pool)` 记各池上一次选择、下次排除
+   （只记 1 次——池子 4~6 个，排除更多退化成轮播），emoji 与 phrase
+   分池防重。
+4. 默认开启（`FILLER_QWEN=0` 临时回退纯随机模板）；分类超时 0.6s 硬
+   回退兜底池，绝不拖慢感知。
+
+### 应和/问候丰富化落地记录（2026-07-16，真机验证待）
+
+排练反馈"应和能不能更丰富"落地两件（context-aware 选词挂账，等排练
+反馈再定）：
+
+1. **应和（backchannel）**：词池 5→14 条（哦。/这样啊。/然后呢？/
+   嗯，你说。/我在听。/有意思。/真的呀？/哈哈。/原来如此。…），
+   防连抽（相邻绝不重复）；每次随机套一档柔和语气
+   （neutral/comfort/tender），经 `<say voice:dict="{'emotion': …}">`
+   逐 batch 生效、不改默认音色。停止热词子串硬约束不变，守卫单测
+   扩到新池 + 语气软档白名单。
+2. **启动问候（greeting）**：固定"嗯，我在。"改随机池 6 条（我在呢。/
+   嗨，我醒啦。/我来啦。/准备好了。…）+ 随机语气
+   （neutral/happy/tender）。env 语义：`STARTUP_GREETING` 未设置 =
+   随机池；非空 = 固定句覆盖；显式置空 = 关闭（原关闭语义不变）。
+   TTS 冷启动预热效果不受影响。新增守卫单测
+   `tests/mindflow/test_greeting_nucleus.py`。
+3. **真机验证点**：`ignore_wrong_command=True` 下 `<say>` 解析异常会
+   静默丢弃——起真机看日志 `Backchannel: speaking … emotion=…` /
+   `Startup greeting spoken: … emotion=…` 并确认出声、语气有变化。
+
 ### 横向接口：D2 三份契约草案（字段冻结稿，带会对齐）
 
 公共约定：三份契约由 **`turn_id`（开麦窗口 ID）** 串联——mic_open 生成、
@@ -737,7 +988,8 @@ partial 级**跟随渲染**（J1 画面跟）仍进打磨期——partial 发布
 决策，不进契约（07-13 已定独立小 app `sensors/mic_key`，stub 兼真机，
 见 T2 落地记录 3）。
 
-**契约③ 状态 topic**：`state`（idle/listening/thinking/speaking/
+**契约③ 状态 topic**（**2026-07-16 已整体撤回**，理由与消费方替代口径
+见「契约③撤回记录」；以下为原冻结稿存档）：`state`（idle/listening/thinking/speaking/
 interrupted）、`trigger`（mic_open/mic_mute/tts_start/tts_end/
 interrupt——07-11 删 timeout：状态 = 最后一次按键，无静默超时自动
 转移）、`turn_id`（可空）、`ts`/`seq`（单调序号，乱序
@@ -756,15 +1008,9 @@ listening（烟2/J2 屏端停即消费 interrupted）。
 三个 topic 均已上总线，schema 在 `src/framework/audio/`（manifest 注册
 `.moss_ws/src/MOSS/manifests/topics.py`），发布者均为 primary listener：
 
-- **契约③ = `audio/interaction_state`**（`InteractionStateTopic`）：
-  字段 `state` / `trigger` / `turn_id` / `ts` / `seq`。trigger 落地枚举
-  按"只增不改"扩为 `mic_open/mic_mute/speech_started/final/tts_started/
-  tts_ended/heartbeat/interrupt`（tts_start/tts_end 定名为过去式；增
-  `speech_started` = 无按键部署的 idle→listening 兜底、`final` = →thinking
-  迁移、`heartbeat` = 心跳标记）。心跳 N=5s（`INTERACTION_STATE_HEARTBEAT`），
-  同 seq 重发当前态——**消费方必须按 seq 去重**（seq 未变 = 非新迁移，
-  只用于迟到订阅者对齐，晚启动的屏 ≤5s 拿到当前态）。UI 映射建议：
-  listening=字幕框亮起 / thinking=转圈 / speaking=播报态 / idle=息屏。
+- **契约③ = `audio/interaction_state`——2026-07-16 已撤回**（schema 已删，
+  不要再对接；原字段/心跳/seq 去重协议见上方存档段。消费方按
+  「契约③撤回记录」的适配口径改订已有 topic）。
 - **契约① 上屏载体修正 = 独立 `audio/transcript`**（`TranscriptTopic`），
   不是 SpeechTopic 增量——wheel 的 SpeechTopic pydantic `extra=ignore`
   加不了字段，D2 冻结稿的字段集原样搬进新 topic：`kind`（partial/final）、
@@ -783,8 +1029,50 @@ listening（烟2/J2 屏端停即消费 interrupted）。
 `matrix.session.topics.create_window_for(Model, max_size=N)` +
 `window.on_change(cb)`——**回调来自线程池**，进事件循环需
 `call_soon_threadsafe`。现成参考消费者 = `.moss_ws/scripts/t3_topic_sniffer/`
-（`moss script run t3_topic_sniffer`，可直接对真机跑，去重/全量替换/
+（`moss script run t3_topic_sniffer`，可直接对真机跑，全量替换/
 频率统计逻辑齐全），GUI 侧从它抄起最快。
+
+### 契约③撤回记录（2026-07-16，耳朵只发物理观测，心智状态归 Ghost 层）
+
+**结论**：`audio/interaction_state`（`InteractionStateTopic`）从总线契约
+撤回，schema 已删（`src/framework/audio/interaction_state.py` + manifest
+注册）。状态机降级为 primary listener **进程内部实现**（app 内
+`interaction_state.py`，唯一消费者 = backchannel 状态门），不再发布。
+
+**理由**：
+
+1. **职责错位**：交互状态本质是 Ghost 级会话状态，listener 只是恰好
+   订阅了三路信号的感知器官。"thinking" 实为"耳朵听完一句、还没听到
+   回声"的推断——对大脑一无所知（挂死盲区：大脑决定不出声就永远
+   thinking）；"speaking" 问的是扬声器振膜（AudioRuntimeTopic），不是
+   Ghost 的表达意图。物理 I/O 与心智状态解耦（不出声的执行动作、
+   全双工边听边说）时标签必然撒谎。
+2. **冗余编码**：5 态里 3 态（idle/listening/speaking）是
+   MicKeyTopic / AudioRuntimeTopic 的重新编码；`trigger` 是状态机实现
+   细节，泄漏进了冻结契约。
+3. **传输语义错配**：状态本该是快照语义（TopicWindow max_size=1 天然
+   对齐迟到订阅者，AudioRuntimeTopic 即先例），做成事件流后被迫发明
+   心跳 + 同 seq 重发 + 消费方逐个实现 seq 去重。
+4. **回合制标量装不下双工**：idle→listening→thinking→speaking 是纯
+   回合制假设，与 Mindflow 的 Duplex 立场冲突；interrupted"只定义不
+   触发"进冻结稿即征兆，executing 无处安放同根。
+5. **撤回成本≈0**：总线上唯一订阅者是 t3_topic_sniffer 诊断脚本；
+   reachy 聆听姿态本就直接消费 MicKeyTopic。
+
+**消费方适配口径（屏端/GUI/心核接入以本节为准，均为已有 topic）**：
+
+- 聆听态（麦开/关）← `audio/mic_key`（`MicKeyTopic`；先例
+  `src/moss_in_reachy_mini/channel.py` 聆听姿态）。
+- 播报态 ← wheel `AudioRuntimeTopic`（`device_name=="speaker"` 的
+  `running`，快照语义 max_size=1，无需心跳/去重；打断即时归位见
+  `player.py` clear 的 speaker topic reset）。
+- 字幕/用户在说与说完 ← `audio/transcript`（`TranscriptTopic`）。
+- 麦克风能量 ← `audio/mic_level`（`MicLevelTopic`）。
+- 思考中/表达中 ← 待 `ghost/state`（wheel `GhostStateTopic`，
+  articulating/waiting/idle，已定义无发布者——补发布者另立
+  workstream，见 Open / Next）。急需 thinking 视觉态时，可在消费侧
+  用"transcript final 已到 && speaker 未 running"做一层薄近似，
+  将来只换订阅。
 
 ### 半句切断与上下文补全（横切：思考时的听觉完整性）
 
@@ -914,6 +1202,11 @@ listening（烟2/J2 屏端停即消费 interrupted）。
 ## Open / Next
 
 M1 完成后的后续优化（按当前判断排序，不进 M1 排期）：
+
+- **`GhostStateTopic` 补发布者**：`ghost/state`（articulating/waiting/idle）
+  wheel 已定义无发布者。契约③撤回后，thinking/表达中等心智状态的唯一
+  正确来源是 Ghost 层自报——落地后屏端/心核换订阅即可，thinking 挂死
+  盲区与 executing 缺位在该层才有解。
 
 - **情感/音频事件（SER/AED）接入**：FunASR 模型本身支持，但
   `serve_realtime_ws.py` 不输出该字段，需改 5090 服务端（hands-off，
