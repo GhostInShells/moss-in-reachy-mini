@@ -14,7 +14,7 @@ from ghoshell_moss.contracts.workspace import LocalStorage
 from ghoshell_moss.core.ctml.shell.ctml_shell import new_ctml_shell
 
 from course import CourseMeta
-from framework.resources.course import CourseResourceStorage
+from framework.resources.course import COURSE_META_FILENAME, CourseResourceStorage
 from main import build_moshi_channel
 
 
@@ -35,10 +35,17 @@ class _FakeWebview:
 
 
 class FakeWindow:
-    """browse 子 channel 只在构建时握 window 句柄，状态机测试不触发其命令。"""
+    """browse 子 channel 只在构建时握 window 句柄，状态机测试不触发其命令。
+
+    状态铭文推送（set_state_glyph）在此记录供断言——真 Qt 组件不进测试。
+    """
 
     def __init__(self):
         self.webview = _FakeWebview()
+        self.glyphs: list[tuple[str, str]] = []
+
+    def set_state_glyph(self, label: str, course_title: str = "") -> None:
+        self.glyphs.append((label, course_title))
 
 
 _META = """---
@@ -69,7 +76,7 @@ _STATE_MD = {
 def _seed_course(courses: Path, name: str, desc: str, chapters: dict[str, str]) -> None:
     cdir = courses / name
     cdir.mkdir(parents=True)
-    (cdir / ".meta.md").write_text(_META.format(desc=desc), encoding="utf-8")
+    (cdir / COURSE_META_FILENAME).write_text(_META.format(desc=desc), encoding="utf-8")
     for filename, body in chapters.items():
         (cdir / filename).write_text(body, encoding="utf-8")
 
@@ -88,10 +95,16 @@ async def _build_available(storage: CourseResourceStorage) -> dict[str, CourseMe
 
 
 class _Harness:
-    """一个 running 的 CTMLShell + moshi channel，暴露 run(ctml) 与 meta()。"""
+    """一个 running 的 CTMLShell + moshi channel，暴露 run(ctml) 与 meta()。
 
-    def __init__(self, shell):
+    signals 捕获 moshi 发出的「不过大脑」command signal 的 CTML 文案（pin/unpin），
+    真发 zenoh 不可测，故注入捕获替身验证信号文案与时机。
+    """
+
+    def __init__(self, shell, signals: list[str], window: FakeWindow):
         self._shell = shell
+        self.signals = signals
+        self.window = window
 
     async def run(self, ctml: str):
         interp = await self._shell.interpreter(clear_after_exit=True)
@@ -141,14 +154,16 @@ async def moshi_harness(tmp_path: Path, *, multi_chapter: bool = False):
     storage = CourseResourceStorage(LocalStorage(courses))
     storage.scan()
     available = await _build_available(storage)
+    signals: list[str] = []
+    window = FakeWindow()
     channel = build_moshi_channel(
-        storage, available, LocalStorage(states_dir), FakeWindow()
+        storage, available, LocalStorage(states_dir), window, signals.append
     )
 
     shell = new_ctml_shell()
     shell.main_channel.import_channels(channel)
     async with shell:
-        yield _Harness(shell)
+        yield _Harness(shell, signals, window)
 
 
 # ── 启动即默认态 ────────────────────────────────────────────────────────────
@@ -163,9 +178,8 @@ async def test_startup_is_default_state(tmp_path):
 async def test_default_commands_only_plot_axis(tmp_path):
     async with moshi_harness(tmp_path) as h:
         cmds = await h.commands()
-        assert {"load_course", "unload_course", "switch_state"} <= cmds
-        # 备课/章节命令不在 default 态并入
-        assert "create_course" not in cmds
+        assert {"load_course", "unload_course", "create_course", "switch_state"} <= cmds
+        # 章节命令不在 default 态并入
         assert "next_chapter" not in cmds
         # stop_current_state 在 default 态被框架自动隐藏（封印靠此 + 纪律双保）
         assert "stop_current_state" not in cmds
@@ -184,12 +198,15 @@ async def test_default_context_has_course_list_no_discipline_line(tmp_path):
 # ── 切态：命令随状态并入/移出 ────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_authoring_state_exposes_write_channel(tmp_path):
+async def test_authoring_state_drops_write_commands(tmp_path):
+    # 逐字编辑（write/edit）已移交 host 通用编辑器 channel（editor），moshi 侧不再持有。
+    # 建课（create_course）是 course 领域脚手架，仍留在 moshi，备课态可发起。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         assert await h.state() == "authoring"
         cmds = await h.commands()
-        assert {"create_course", "write_course_file", "edit_course_file"} <= cmds
+        assert not ({"write_course_file", "edit_course_file"} & cmds)
+        assert "create_course" in cmds  # 建课脚手架，default/authoring 皆可
         assert "load_course" in cmds  # authoring 亦可 load（翻参照）
         assert "next_chapter" not in cmds
 
@@ -215,14 +232,66 @@ async def test_narrating_multi_chapter_shows_chapter_commands(tmp_path):
 # ── context 按状态分形投影 ──────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_authoring_context_is_source_view(tmp_path):
+async def test_authoring_context_only_discipline(tmp_path):
+    # 原文视图现由 host 通用编辑 channel 按 pinned 集承担；moshi authoring context
+    # 只留行为纪律，不再自注入课程原文。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
         ctx = await h.context_text()
         assert "DISCIPLINE_AUTHORING" in ctx
-        assert "【原文视图】" in ctx  # 原文视图注入
-        assert "单章正文MARK_DETAIL" in ctx
+        assert "【原文视图】" not in ctx
+
+
+# ── 备课态发「不过大脑」pin/unpin 信号 ──────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_authoring_startup_pins_current_course(tmp_path):
+    # 进备课态前已加载课程 → startup 发一条 pin_dir 声明整目录可编辑（COURSE.md 排除）。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:load_course name="show"/>')
+        h.signals.clear()
+        await h.run('<moshi:switch_state name="authoring"/>')
+        assert h.signals == [
+            f'<editor:pin_dir name="moshi_courses/show" exclude="{COURSE_META_FILENAME}" />',
+        ]
+
+
+@pytest.mark.asyncio
+async def test_authoring_close_unpins_current_course(tmp_path):
+    # 只按目录名 unpin 当前课，不发空名清场（通用 channel pinned 是共享注册表）。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:load_course name="show"/>')
+        await h.run('<moshi:switch_state name="authoring"/>')
+        h.signals.clear()
+        await h.run('<moshi:switch_state name="default"/>')
+        assert h.signals == [
+            '<editor:unpin name="moshi_courses/show" />',
+        ]
+
+
+@pytest.mark.asyncio
+async def test_load_in_authoring_unpins_old_pins_new(tmp_path):
+    # 备课态在场时切课：先按旧课目录名 unpin，再 pin_dir 新课目录（切课干净）。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        h.signals.clear()
+        await h.run('<moshi:load_course name="show"/>')
+        # 旧课（show）先按目录名 unpin，再 pin_dir 新课（同为 show）目录
+        assert h.signals == [
+            '<editor:unpin name="moshi_courses/show" />',
+            f'<editor:pin_dir name="moshi_courses/show" exclude="{COURSE_META_FILENAME}" />',
+        ]
+
+
+@pytest.mark.asyncio
+async def test_load_outside_authoring_emits_nothing(tmp_path):
+    # 非备课态 load 不动 pin（可编辑范围只在备课态声明）。
+    async with moshi_harness(tmp_path) as h:
+        h.signals.clear()
+        await h.run('<moshi:load_course name="show"/>')
+        assert h.signals == []
 
 
 @pytest.mark.asyncio
@@ -274,3 +343,42 @@ async def test_plot_slot_survives_state_switch(tmp_path):
         await h.run('<moshi:load_course name="show"/>')
         await h.run('<moshi:switch_state name="narrating"/>')
         assert "单章正文MARK_DETAIL" in await h.context_text()
+
+
+# ── 状态铭文（人面观测点）───────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_glyph_pushed_on_startup_default(tmp_path):
+    # default 启动自动切入即触发 startup 钩子；default 无人面名 → 双空整枚隐藏
+    async with moshi_harness(tmp_path) as h:
+        assert h.window.glyphs[-1] == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_glyph_follows_state_switch(tmp_path):
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        assert h.window.glyphs[-1] == ("创作", "")
+
+
+@pytest.mark.asyncio
+async def test_glyph_course_half_on_load_and_unload(tmp_path):
+    # 剧情轴变动不切态，load/unload 处刷新铭文内容半边；
+    # default 态挂内容只显内容标题（态名空），卸载后双空隐藏
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:load_course name="show"/>')
+        label, title = h.window.glyphs[-1]
+        assert label == ""
+        assert title  # 挂内容即缀标题
+        await h.run('<moshi:unload_course/>')
+        assert h.window.glyphs[-1] == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_glyph_two_axes_compose(tmp_path):
+    # 挂着课切态：新态 startup 钩子刷新时课程半边保持（两轴正交在铭文上的投影）
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:load_course name="show"/>')
+        _, title = h.window.glyphs[-1]
+        await h.run('<moshi:switch_state name="narrating"/>')
+        assert h.window.glyphs[-1] == ("AI 讲", title)

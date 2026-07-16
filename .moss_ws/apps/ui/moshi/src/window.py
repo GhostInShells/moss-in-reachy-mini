@@ -37,7 +37,10 @@ from . import theme
 from .cards import PiPCard
 from .input_bar import InputBar
 from .panel_spec import DEFAULT_SLOTS, SlotKind, StreamSlot, slots_of
-from .regions import AppRail, FlowTimeline, ShellButtons, StatusBar, SubtitleOverlay
+from .regions import (
+    AppRail, FlowTimeline, RailDivider, ShellButtons, StateGlyph, StatusBar,
+    SubtitleOverlay,
+)
 from .toolbox import ToolboxDrawer
 
 
@@ -177,6 +180,8 @@ class StageContainer(QWidget):
             self.pips[slot.id] = PiPCard(slot, self)
 
         self.rail = AppRail(self)
+        self.rail_divider = RailDivider(self)
+        self.state_glyph = StateGlyph(self)
         self.shell_buttons = ShellButtons(self)
         self.timeline = FlowTimeline(slots, self)
         self.subtitle = SubtitleOverlay(self)
@@ -185,20 +190,37 @@ class StageContainer(QWidget):
         self.shell_buttons.toolbox_requested.connect(self.toolbox.toggle)
         self.shell_buttons.input_requested.connect(self.input_bar.toggle)
         self.rail.items_changed.connect(self._position_rail)
+        self.state_glyph.changed.connect(self._position_rail)
         self.subtitle.installEventFilter(self)
 
     def _position_rail(self) -> None:
-        # 功能钮贴右下角落；状态铭文在其上方右对齐
+        # 右下列自下而上：功能钮 → app 名录 → 淡分割线（带 apps 短标）→ 状态铭文
+        right = self.width() - theme.PIP_INSET
         self.shell_buttons.move(
-            self.width() - self.shell_buttons.width() - theme.PIP_INSET,
+            right - self.shell_buttons.width(),
             self.height() - self.shell_buttons.height() - theme.PIP_INSET,
         )
         self.shell_buttons.raise_()
         self.rail.move(
-            self.width() - self.rail.width() - theme.PIP_INSET,
+            right - self.rail.width(),
             self.shell_buttons.y() - 14 - self.rail.height(),
         )
         self.rail.raise_()
+        # 分割线只在状态铭文在场时出现（否则名录上方一条孤线）
+        self.rail_divider.setVisible(self.state_glyph.isVisible())
+        if self.state_glyph.isVisible():
+            width = max(self.rail.width(), self.state_glyph.width(), 72)
+            self.rail_divider.setFixedWidth(width)
+            self.rail_divider.move(
+                right - width,
+                self.rail.y() - 8 - self.rail_divider.height(),
+            )
+            self.rail_divider.raise_()
+            self.state_glyph.move(
+                right - self.state_glyph.width(),
+                self.rail_divider.y() - 6 - self.state_glyph.height(),
+            )
+            self.state_glyph.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
         super().resizeEvent(event)
@@ -330,6 +352,12 @@ class MoshiWindow(QMainWindow):
     def feed_slot(self, slot_id: str, text: str) -> None:
         """喂入时间线对应席位。"""
         self.stage.timeline.append_text(slot_id, text)
+
+    # ---- 状态铭文 ----
+
+    def set_state_glyph(self, label: str, course_title: str = "") -> None:
+        """刷新课堂状态铭文（channel 状态钩子/剧情槽变动处调用）。"""
+        self.stage.state_glyph.set_state(label, course_title)
 
     # ---- 健康检查 ----
 

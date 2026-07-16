@@ -4,6 +4,7 @@ StatusBar：38px 顶栏，窗控点 / 字标 / session 诊断。
 FlowTimeline：TEXT 流正文的半透明合并时间线，浮在舞台内容上层，
 无背景框、老行渐隐——文字本身就是界面。
 SubtitleOverlay：tvOS 风字幕。AppRail：右缘 app 状态铭文。
+StateGlyph：右下角课堂状态铭文（五态 + 当前课程），RailDivider 淡线隔开 app 名录。
 ShellButtons：右下角壳层功能钮。
 """
 
@@ -259,6 +260,65 @@ class SubtitleOverlay(QFrame):
 
     def set_status(self, text: str) -> None:
         self._text.setPlaceholderText(text or "")
+
+
+class StateGlyph(QLabel):
+    """右下角课堂状态铭文：中文态名（挂载内容时缀标题）+ 状态点，AppRail 同款行式。
+
+    人面观测点，与 AI 侧 <states> 块 /【当前课程】行同源——人机两侧看同一事实。
+    出现即有信息量：默认态（态名与内容双空）整枚隐藏，进课堂状态才现身；
+    默认态挂着内容时只显标题不显态名。纯展示不可点（状态切换只走口令），
+    无框无盒，鼠标穿透。定位由 StageContainer 完成（AppRail 上方右对齐），
+    显隐与内容变宽经 changed 触发重定位。
+    """
+
+    changed = Signal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setTextFormat(Qt.TextFormat.RichText)
+        self.setStyleSheet(theme.mono_qss(size=11, color=theme.TEXT_MID))
+        self.hide()  # 首次 set_state 前不占位（channel 尚未就绪）
+
+    def set_state(self, label: str, content_title: str = "") -> None:
+        if not label and not content_title:
+            self.hide()
+            self.changed.emit()
+            return
+        if label and content_title:
+            body = (
+                f"{html.escape(label)}&nbsp;·&nbsp;"
+                f'<span style="color: {theme.TEXT_LO};">{html.escape(content_title)}</span>'
+            )
+        else:
+            body = html.escape(label or content_title)
+        self.setText(f'{body}&nbsp;&nbsp;<span style="color: {theme.GOOD};">●</span>')
+        self.adjustSize()
+        self.show()
+        self.changed.emit()
+
+
+class RailDivider(QLabel):
+    """状态铭文与 app 名录之间的淡分割线，右对齐短标注明下方是什么。
+
+    顶缘 1px 淡线 + 「apps」小字——线是边界，字是下段的名字。
+    宽度由 StageContainer 按上下两段取宽对齐。
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__("apps", parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        self.setStyleSheet(theme.mono_qss(size=8, color=theme.TEXT_LO, tracking=2))
+        self.setFixedHeight(16)
+        self.hide()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(QColor(255, 255, 255, 18))
+        painter.drawLine(0, 0, self.width(), 0)
 
 
 class AppRail(QWidget):

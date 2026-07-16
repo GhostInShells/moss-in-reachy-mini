@@ -18,6 +18,7 @@
 import asyncio
 import logging
 import sys
+from typing import Callable
 
 import qasync
 from PySide6.QtWidgets import QApplication
@@ -34,13 +35,8 @@ from ghoshell_moss.topics.audio import SpeechTopic
 from course import Course, CourseMeta, load_course as _load_course
 from src.browse_channel import build_browse_channel
 from src.dock_model import derive_dock_items
-from framework.resources.course import (
-    CourseResourceStorage,
-    CourseWriteError,
-    match_sections,
-    parse_search_replace_block,
-    section_titles,
-)
+from framework.resources.course import COURSE_META_FILENAME, CourseResourceStorage
+from ghoshell_moss.core.mindflow.command_nucleus import new_command_signal
 from src.window import MoshiWindow
 
 
@@ -143,27 +139,6 @@ async def _scan_from_storage(storage: CourseResourceStorage) -> dict[str, Course
     return result
 
 
-async def _source_view(storage: CourseResourceStorage, name: str) -> str:
-    """备课态全量原文视图：课程全部文件的磁盘原文（所见即所改）。
-
-    edit 的 old_text 必须与磁盘字节逐字一致，故注入原文而非渲染视图。
-    """
-    infos = await storage.list_infos()
-    mine = [i for i in infos if i.course_name == name]
-    metas = [i for i in mine if not i.chapter_id]
-    chaps = sorted((i for i in mine if i.chapter_id), key=lambda i: i.order)
-    blocks = []
-    for info in metas + chaps:
-        filename = ".meta.md" if not info.chapter_id else info.path.split("/", 1)[1]
-        item = await storage.get(info.path)
-        raw = await item.get() if item else ""
-        blocks.append(f"───── {filename} ─────\n{raw}")
-    return (
-        f"【原文视图】课程「{name}」全部文件的磁盘原文（所见即所改）：\n\n"
-        + "\n\n".join(blocks)
-    )
-
-
 async def main(matrix: Matrix, window: MoshiWindow):
     storage = await _get_course_storage(matrix)
     available = await _scan_from_storage(storage)
@@ -171,11 +146,29 @@ async def main(matrix: Matrix, window: MoshiWindow):
     # 不落 pathlib。状态集合是固定领域常量（见状态定义），不扫盘枚举。
     states = matrix.cell_workspace.root().sub_storage("states")
 
-    channel = build_moshi_channel(storage, available, states, window)
+    def _emit(logos: str) -> None:
+        # 「不过大脑」的 command signal：直接把 CTML 投进动作环，跳过 LLM。
+        # 备课态进出/切课时 pin/unpin host 通用编辑器 channel 的可编辑文件。
+        matrix.session.add_signal(
+            new_command_signal(logos, description="moshi:editor_pin")
+        )
+
+    channel = build_moshi_channel(storage, available, states, window, _emit)
     await matrix.provide_channel(channel)
 
     # 保持 channel 存活，直到 Matrix 关闭
     await matrix.wait_closed()
+
+
+# 五态人面显示名（设计固有中文名）。英文名归 switch_state 调用与状态 md，
+# AI 面描述归 <states> 块——同一状态两个受众两份文案，此处是人面那份。
+# default 无人面名：默认态铭文整枚隐藏（出现即有信息量），挂内容时只显内容标题。
+STATE_GLYPHS = {
+    "authoring": "创作",
+    "narrating": "AI 讲",
+    "following": "跟随讲",
+    "discussing": "自由对话",
+}
 
 
 def build_moshi_channel(
@@ -183,16 +176,21 @@ def build_moshi_channel(
     available: dict[str, CourseMeta],
     states: Storage,
     window: MoshiWindow,
+    emit_signal: Callable[[str], None] = lambda logos: None,
 ) -> Channel:
     """构建 moshi 导演 channel（五状态机 + 剧情槽 + browse 子 channel）。
 
-    与 matrix 生命周期解耦：storage/states/window 由 main 注入，纯构建返回
-    channel——便于 test_channel 真链路测试（storage/states 指 tmp 目录、
-    window 用 fake），无需拉起整个 GUI + Matrix。
+    与 matrix 生命周期解耦：storage/states/window/emit_signal 由 main 注入，纯构建
+    返回 channel——便于 test_channel 真链路测试（storage/states 指 tmp 目录、window
+    用 fake、emit_signal 用捕获替身），无需拉起整个 GUI + Matrix。
+
+    emit_signal 发「不过大脑」的 command signal（CTML 字符串），备课态进出/切课时用它
+    pin/unpin host 通用编辑 channel 的可编辑文件；默认 no-op（构建期无 matrix）。
     """
     # 运行时状态：剧情槽（course + current_id）由闭包共享；状态槽由框架 with_state 承载
     course: Course | None = None
     current_id: str = ""  # 当前章节 id；加载即入章，无"已加载未进入"中间态
+    authoring_active: bool = False  # authoring 态是否在场（决定 load 切课要不要重发 pin）
 
     def _read_state(name: str) -> str:
         if not states.exists(f"{name}.md"):
@@ -231,6 +229,46 @@ def build_moshi_channel(
 
     def _course_name() -> str:
         return _current_course_name(course, available) if course else ""
+
+    async def _pin_course(name: str) -> None:
+        # 发一条 pin_dir 信号：把课程目录整体声明为可编辑（含日后新建的章节文件）。
+        # COURSE.md 排除在外——它是课程元数据，不走 AI 逐字编辑。dir 用 assets 相对
+        # 路径，与 host 通用编辑 channel 的 WorkspaceFileResolver 根对齐。
+        emit_signal(
+            f'<editor:pin_dir name="moshi_courses/{name}" exclude="{COURSE_META_FILENAME}" />'
+        )
+
+    async def _unpin_course(name: str) -> None:
+        # 按目录名精确 unpin 该课程——通用 channel 的可编辑集是所有来源共享的单一
+        # 注册表，绝不发空名 unpin（那会清掉别的来源 pin 的范围）。unpin 认目录名。
+        emit_signal(f'<editor:unpin name="moshi_courses/{name}" />')
+
+    # ── 状态铭文（人面观测点，与 AI 侧 <states> 块/【当前课程】行同源）──────
+    #
+    # 状态轴：五态各挂一个 startup 钩子（框架 switch_state 入场即触发，
+    # default 启动自动切入也触发——初始铭文免特判；同名切换框架 no-op 天然幂等）。
+    # 剧情轴：课程名变化不切态，load/unload 处另行刷新。
+    active_glyph: str = ""
+
+    def _refresh_glyph() -> None:
+        # default 不在 STATE_GLYPHS 中 → 空态名：无内容时整枚隐藏，挂内容时只显标题
+        window.set_state_glyph(
+            STATE_GLYPHS.get(active_glyph, ""),
+            course.title if course else "",
+        )
+
+    def _glyph_hook(state_name: str):
+        async def _on_enter() -> None:
+            nonlocal active_glyph
+            active_glyph = state_name
+            _refresh_glyph()
+        return _on_enter
+
+    for _state in (
+        default_state, authoring_state, narrating_state,
+        following_state, discussing_state,
+    ):
+        _state.startup(_glyph_hook(_state.name()))
 
     # ── context ────────────────────────────────────────────────────────────
     #
@@ -305,14 +343,9 @@ def build_moshi_channel(
 
     @authoring_state.context_messages
     async def _authoring_ctx() -> list[Message]:
-        msgs = [_discipline("authoring")]
-        if course:
-            msgs.append(
-                Message.new("moshi_source").with_content(
-                    await _source_view(storage, _course_name())
-                )
-            )
-        return msgs
+        # 只注入行为纪律；可编辑文件的原文视图由 host 通用编辑器 channel（editor）
+        # 的 context_messages 按 pinned 集承担（进态时已发 pin 信号声明范围）。
+        return [_discipline("authoring")]
 
     @narrating_state.context_messages
     async def _narrating_ctx() -> list[Message]:
@@ -340,10 +373,18 @@ def build_moshi_channel(
             opts = ", ".join(available.keys())
             return Observe.new(f"未知课程 '{name}'。可用：{opts}")
 
+        # 备课态在场时切课要干净：先按旧课名 unpin 旧文件（course 尚未重绑），
+        # 再加载新课并 pin 新文件。非备课态不动 pin（可编辑范围只在备课态声明）。
+        if authoring_active and course:
+            await _unpin_course(_course_name())
+
         # 标准路径：通过 ResourceStorage 加载（非直接文件读取）
         course = await _load_course(storage, name)
         # 加载一步到位：直接入首章，无"已加载未进入"中间态（概述台阶已取消）
         current_id = course.ordered_ids[0] if course.ordered_ids else ""
+        if authoring_active:
+            await _pin_course(_course_name())
+        _refresh_glyph()  # 剧情轴变动不切态，铭文课程半边在此刷新
         chaps = " → ".join(course.ordered_ids)
         return Observe.new(
             f"已加载「{course.title}」（{len(course.ordered_ids)}章：{chaps}）。"
@@ -351,6 +392,28 @@ def build_moshi_channel(
 
     # authoring 态同样可 load（翻参照）——二次注册同一函数
     authoring_state.command()(load_course)
+
+    async def create_course(name: str, description: str) -> Observe:
+        """新建课程（脚手架建课：目录 + COURSE.md + 01-all.md）。
+
+        name 为课程名（磁盘目录名），description 为一句可区分的课程简介
+        （课程列表与反查靠它承重）。建课是 course 领域脚手架，与逐字编辑分离；
+        备课态在场时新课目录随即 pin，可直接编辑。
+        """
+        nonlocal available
+        storage.create_course(name, description)
+        available = await _scan_from_storage(storage)
+        if authoring_active:
+            await _pin_course(name)
+        _refresh_glyph()
+        return Observe.new(
+            f"已建课「{name}」：{description}。"
+            f"进备课态后 write/edit 章节文件充实剧本。"
+        )
+
+    # 建课在默认态与备课态皆可发起（备课态建完即 pin，可直接编辑）
+    default_state.command()(create_course)
+    authoring_state.command()(create_course)
 
     @default_state.command()
     async def unload_course() -> Observe:
@@ -361,111 +424,29 @@ def build_moshi_channel(
         title = course.title
         course = None
         current_id = ""
+        _refresh_glyph()
         return Observe.new(f"已卸载「{title}」，剧情槽空。")
 
-    # ── 写通道（authoring 态专属）──────────────────────────────────────────
+    # ── 备课态可编辑范围（authoring 态生命周期钩子）────────────────────────
     #
-    # 五步一体自校环：写前预检（storage 抛 CourseWriteError）→ 写 → refresh
-    # → 条件 reload（被写课程 == 槽内课程才同步派生视图，翻参照不隐式动剧情槽）
-    # → Observe 报告扫描结果 + 节结构（纯显示，零 ## 标题合法）。
+    # 写/改/建文件全走 host 进程的通用编辑器 channel（editor）。moshi 只负责在
+    # 进出备课态时发「不过大脑」的 command signal 声明可编辑范围：进态 pin 当前课
+    # 全部文件、退态 unpin 清空。编辑机制（read/write_file/edit_file/create_file、
+    # SEARCH/REPLACE、节结构报告）闭合在通用 channel 内部，本 app 不再持有。
 
-    async def _post_write(name: str, filename: str, head: str) -> str:
-        """写后自校环的 channel 半段：重扫列表 → 条件 reload → 节结构报告。"""
-        nonlocal available, course, current_id
-        loaded_name = _current_course_name(course, available) if course else ""
-        available = await _scan_from_storage(storage)
-        # 索引消失显式警告（预检拦不住人手改坏磁盘的兜底场景），不许静默
-        path_key = f"{name}/_meta" if filename == ".meta.md" else f"{name}/{filename}"
-        if await storage.get(path_key) is None:
-            return (
-                f"{head} 警告：{filename} 已从索引消失，"
-                "请检查 `---` 分隔与 frontmatter。"
-            )
-        if loaded_name == name:
-            course = await _load_course(storage, name)
-            if current_id not in course.chapters:
-                current_id = course.ordered_ids[0] if course.ordered_ids else ""
-        struct = ""
-        if filename != ".meta.md":
-            titles = section_titles(storage.read_file(name, filename))
-            if titles:
-                struct = "，节结构：" + " → ".join(titles)
-        return f"{head}重扫：课程有效{struct}。"
+    @authoring_state.startup
+    async def _authoring_startup() -> None:
+        nonlocal authoring_active
+        authoring_active = True
+        if course:
+            await _pin_course(_course_name())
 
-    @authoring_state.command()
-    async def create_course(name: str, description: str) -> Observe:
-        """脚手架新建课程（.meta.md + 01-all.md 格式示范占位）。建后 load_course 进原文视图再写。"""
-        nonlocal available
-        try:
-            storage.create_course(name, description)
-        except CourseWriteError as e:
-            return Observe.new(f"未建课：{e}")
-        available = await _scan_from_storage(storage)
-        return Observe.new(
-            f"已建课「{name}」（.meta.md + 01-all.md 脚手架，description 带草稿标记"
-            f"【备课中】，备完 edit 去掉）。请 load_course 进入原文视图。"
-        )
-
-    @authoring_state.command()
-    async def write_course_file(course_name: str, filename: str, *, text__: str = "") -> Observe:
-        """整写课程文件，text__ 为磁盘全文（一个字节不差）。文件不存在或大半推翻用 write；改一处用 edit。"""
-        target_exists = True
-        try:
-            storage.read_file(course_name, filename)
-        except CourseWriteError:
-            target_exists = False
-        try:
-            storage.write_file(course_name, filename, text__)
-        except CourseWriteError as e:
-            return Observe.new(f"未写入：{e}")
-        head = f"已写入 {course_name}/{filename}（{'覆盖' if target_exists else '新建'}）。"
-        return Observe.new(await _post_write(course_name, filename, head))
-
-    @authoring_state.command()
-    async def edit_course_file(course_name: str, filename: str, *, text__: str = "") -> Observe:
-        """局部修改课程文件。text__ 内为 SEARCH/REPLACE 块（一次一处，不做批量）。
-        SEARCH/REPLACE 标记含 <，必须用 CDATA 包裹：:
-
-          <![CDATA[
-          <<<<<<< SEARCH
-          原文（从原文视图逐字复制，含空行与标点）
-          =======
-          新文（逐字）
-          >>>>>>> REPLACE
-          ]]>
-
-        插入 = SEARCH 段为锚点、REPLACE 段 = 锚点 + 新内容；删除 = REPLACE 段为空。
-        标记不成对 / SEARCH 空 / 正文含标记均显式报错并附修复指引，不会静默损坏。
-        若 SEARCH 段在多节出现（如（待填）占位），多带前后各一行使其唯一。
-        """
-        if not text__:
-            return Observe.new("未修改：text__ 不能为空。")
-        try:
-            old_text, new_text = parse_search_replace_block(text__)
-        except CourseWriteError as e:
-            return Observe.new(f"SEARCH/REPLACE 格式错误：{e}")
-        try:
-            text = storage.read_file(course_name, filename)
-        except CourseWriteError as e:
-            return Observe.new(f"未修改：{e}")
-        hits = match_sections(text, old_text)
-        if not hits:
-            return Observe.new(
-                f"old_text 在 {filename} 中找到 0 处。请对照 context 中的原文视图"
-                "逐字复制（注意空行、全角/半角标点），勿凭记忆转述。"
-            )
-        if len(hits) > 1:
-            loc = "、".join(f"## {t}" if t != "文首" else t for t in hits)
-            return Observe.new(
-                f"old_text 出现 {len(hits)} 处（位于：{loc}）。"
-                "请扩大引用范围（多带前后各一行）使其唯一。"
-            )
-        try:
-            storage.write_file(course_name, filename, text.replace(old_text, new_text, 1))
-        except CourseWriteError as e:
-            return Observe.new(f"未修改：{e}")
-        where = f"（## {hits[0]}）" if hits[0] != "文首" else ""
-        return Observe.new(await _post_write(course_name, filename, f"已改 1 处{where}。"))
+    @authoring_state.close
+    async def _authoring_close() -> None:
+        nonlocal authoring_active
+        authoring_active = False
+        if course:
+            await _unpin_course(_course_name())
 
     def _chapters_available() -> bool:
         # 章节指令只伺候分章课（单章课对模型直接不可见）；narrating 归属由命令挂载保证
