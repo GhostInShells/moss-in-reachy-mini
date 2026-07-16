@@ -19,7 +19,7 @@
 
 - "继续讲" → switch_state(narrating)；从冻结处半句承接续讲，并按大纲行重建当前段画面。
 - "我来讲" → switch_state(following)。
-- "今天到这" → switch_state(default) → unload_course，回到地面态。
+- "今天到这" → switch_state(default)（课程自动卸载），回到地面态。
 
 ## 自述模板
 

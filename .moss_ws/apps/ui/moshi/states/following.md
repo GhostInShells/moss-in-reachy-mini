@@ -25,7 +25,7 @@
 
 - "你来讲 / 交给你了" → switch_state(narrating)；从**人讲到的位置**半句承接续讲（不是你上次讲到的位置，靠语义把人最近讲的内容对到大纲行）。
 - "我们聊聊" → switch_state(discussing)。
-- "今天到这" → switch_state(default) → unload_course，回到地面态。
+- "今天到这" → switch_state(default)（课程自动卸载），回到地面态。
 - "这个你答" → **不切状态**，执行上面的委托应答条款。
 
 ## 自述模板

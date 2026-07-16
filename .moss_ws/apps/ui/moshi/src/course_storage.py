@@ -211,7 +211,7 @@ def parse_search_replace_block(text: str) -> tuple[str, str]:
 # 脚手架模板（create_course 由机制渲染，AI 的创作从"填模板"开始）
 _META_TEMPLATE = """\
 ---
-description: 【备课中】{description}
+description: {description}
 ---
 
 ## 大纲
@@ -450,21 +450,19 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         path.write_text(content, encoding="utf-8")
         self.refresh()
 
-    def create_course(self, name: str, description: str) -> None:
+    def create_course(self, name: str, description: str = "") -> None:
         """脚手架建课：目录 + .meta.md + 01-all.md（格式示范级占位）→ refresh。
 
-        - name + description 双查重，撞车抛 CourseWriteError（description 是
-          反查的唯一结构化字段，必须可区分）；
-        - 草稿标记【备课中】由模板写进 description，备完最后一步 edit 去掉；
+        - 课程身份是目录名（name），name 查重，撞车抛 CourseWriteError；
+        - description 可选——建课时课还没内容，简介本就写不出来，备课中再补；
+          留空回退为课程名（.meta.md 的 description 不允许为空）；
         - 01-all.md 与 .meta.md 同生 ⇒ ordered_ids 永不为空。
         """
         if not name.strip():
             raise CourseWriteError("课程名不能为空。")
         if "/" in name or "\\" in name or ".." in name:
             raise CourseWriteError(f"课程名非法：'{name}'（不得含路径分隔符/..）")
-        desc = description.strip()
-        if not desc:
-            raise CourseWriteError("description 不能为空（课程列表与反查靠它承重）。")
+        desc = description.strip() or name.strip()
 
         self._ensure_scanned()
         names = self._course_names()
@@ -472,15 +470,6 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             raise CourseWriteError(
                 f"课程「{name}」已存在（现有：{'、'.join(names)}）。改稿请 load_course。"
             )
-        for m in self._metas:
-            if m.chapter_id:
-                continue
-            existing = m.description.replace("【备课中】", "").strip()
-            if existing == desc:
-                raise CourseWriteError(
-                    f"description 与课程「{m.course_name}」撞车。"
-                    "description 是课程反查的唯一依据，请换一句可区分的简介。"
-                )
 
         course_dir = self._assets_dir / name
         course_dir.mkdir(parents=True)
