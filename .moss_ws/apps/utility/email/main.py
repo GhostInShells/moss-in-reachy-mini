@@ -13,7 +13,7 @@ import re
 import socket
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr, parsedate_to_datetime
@@ -37,6 +37,7 @@ _POLL_INTERVAL = 60.0
 _INBOX_CAP = 50
 _SNIPPET_LEN = 120
 _SIGNAL_STALE_TIMEOUT = 300.0
+_DEFAULT_SINCE_DAYS = 7
 
 
 class EmailPanelConfig(ConfigType):
@@ -116,14 +117,29 @@ def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _local_date(iso_str: str) -> str:
+    """ISO UTC datetime → 本地日期 YYYY-MM-DD，用于按天过滤。"""
+    try:
+        dt = datetime.fromisoformat(iso_str).astimezone()
+        return dt.strftime("%Y-%m-%d")
+    except Exception:
+        return iso_str[:10]
+
+
 def parse_message(raw: bytes, uid: int, account: str, flags: bytes = b"") -> dict:
     """原始 RFC822 → 收件箱摘要 dict。"""
     msg = email.message_from_bytes(raw)
     sender_name, sender_addr = parseaddr(msg.get("From", ""))
+    raw_date = msg.get("Date", "")
     try:
-        date = parsedate_to_datetime(msg.get("Date", "")).astimezone(timezone.utc).isoformat()
+        date = parsedate_to_datetime(raw_date).astimezone(timezone.utc).isoformat()
     except Exception:
-        date = datetime.now(timezone.utc).isoformat()
+        # parsedate_to_datetime 只认 RFC 2822;fallback 尝试 ISO 8601
+        try:
+            date = datetime.fromisoformat(raw_date).astimezone(timezone.utc).isoformat()
+        except Exception:
+            print(f"[email] bad date header subject={msg.get('Subject','')[:30]} raw={raw_date!r}", flush=True)
+            date = datetime.now(timezone.utc).isoformat()
     return {
         "id": f"{uid}@{account}",
         "account": account,
@@ -195,12 +211,17 @@ def _parse_fetch_reply(fdata) -> tuple[bytes | None, bytes]:
     return raw, flags
 
 
-def _fetch_new(acct: EmailAccount, last_uid: int) -> tuple[int, list[dict], bool]:
-    """UID 增量拉取。返回 (新 last_uid, 新邮件摘要列表[新的在前], 是否首拉)。"""
+def _fetch_new(acct: EmailAccount, last_uid: int, since_days: int = 0) -> tuple[int, list[dict], bool]:
+    """UID 增量拉取。since_days>0 时 IMAP 只搜近 N 天邮件。
+    返回 (新 last_uid, 新邮件摘要列表[新的在前], 是否首拉)。"""
     conn = _imap_connect(acct)
     try:
         conn.select("INBOX", readonly=True)
-        _, data = conn.uid("search", None, "ALL")
+        if since_days > 0:
+            since_date = (datetime.now() - timedelta(days=since_days)).strftime("%d-%b-%Y")
+            _, data = conn.uid("search", None, "(SINCE", since_date, ")")
+        else:
+            _, data = conn.uid("search", None, "ALL")
         uids = [int(u) for u in (data[0].split() if data and data[0] else [])]
         initial = last_uid <= 0
         if initial:
@@ -246,6 +267,33 @@ def _fetch_full(acct: EmailAccount, uid: int) -> str:
             pass
 
 
+def _fetch_mail(acct: EmailAccount, uid: int) -> dict | None:
+    """按 UID 拉单封邮件,返回结构化 dict(sender, sender_addr, subject, date, body)。"""
+    conn = _imap_connect(acct)
+    try:
+        conn.select("INBOX", readonly=True)
+        _, fdata = conn.uid("fetch", str(uid), "(BODY.PEEK[])")
+        raw, _ = _parse_fetch_reply(fdata)
+        if raw is None:
+            return None
+        msg = email.message_from_bytes(raw)
+        header = parse_message(raw, uid=uid, account=acct.address)
+        body = _squash_keep_lines(extract_text(msg))
+        local_date = datetime.fromisoformat(header["date"]).astimezone().strftime("%Y-%m-%d %H:%M")
+        return {
+            "sender": header["sender"],
+            "sender_addr": header["sender_addr"],
+            "subject": header["subject"],
+            "date": local_date,
+            "body": body,
+        }
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+
 def _squash_keep_lines(text: str) -> str:
     lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines()]
     out, blank = [], 0
@@ -284,6 +332,9 @@ async def main(matrix: Matrix) -> None:
     # 面板 SSE 广播:版本计数器 + Event(同 reminder 模式)
     panel_version = 0
     panel_changed = asyncio.Event()
+    # 面板日期过滤(空 = 不过滤,全量显示)
+    panel_since: str = ""
+    panel_before: str = ""
 
     def _notify() -> None:
         nonlocal panel_version
@@ -333,20 +384,21 @@ async def main(matrix: Matrix) -> None:
 
     async def _poll_account(acct: EmailAccount) -> None:
         st = acct_states[acct.address]
-        # 重启暖机：有历史游标但内存 inbox 为空时，拉最近邮件填充缓存
+        # 重启暖机：有历史游标但内存 inbox 为空时，拉近 7 天邮件填充缓存
         if st["last_uid"] > 0 and not st["inbox"]:
             try:
-                new_last, msgs, _ = await asyncio.to_thread(_fetch_new, acct, 0)
+                new_last, msgs, _ = await asyncio.to_thread(_fetch_new, acct, 0, _DEFAULT_SINCE_DAYS)
                 if msgs:
                     st["inbox"] = msgs
-                    st["last_uid"] = new_last
+                    st["last_uid"] = max(st["last_uid"], new_last)
                     _save_state()
                     _notify()
             except Exception as e:
                 print(f"[email] warm {acct.address} failed: {e}", file=sys.stderr)
         while True:
             try:
-                new_last, msgs, initial = await asyncio.to_thread(_fetch_new, acct, st["last_uid"])
+                since = _DEFAULT_SINCE_DAYS if st["last_uid"] <= 0 else 0
+                new_last, msgs, initial = await asyncio.to_thread(_fetch_new, acct, st["last_uid"], since)
                 if msgs or new_last != st["last_uid"]:
                     st["inbox"] = (msgs + st["inbox"])[:_INBOX_CAP]
                     st["last_uid"] = new_last
@@ -381,9 +433,14 @@ async def main(matrix: Matrix) -> None:
         }
 
     def _snapshot() -> dict:
+        inbox = _merged_inbox()
+        if panel_since:
+            inbox = [m for m in inbox if _local_date(m.get("date", "")) >= panel_since]
+        if panel_before:
+            inbox = [m for m in inbox if _local_date(m.get("date", "")) < panel_before]
         return build_snapshot(
             [a.address for a in accounts_conf.accounts],
-            _merged_inbox(),
+            inbox,
             datetime.now(timezone.utc),
             _setup_info(),
         )
@@ -504,7 +561,17 @@ background:#5865f2;color:#fff;font-size:16px}}
     # ── Channel(AI 权威源:查邮件走命令,不读屏)────────────────────
     channel = new_channel(
         name="email",
-        description="IMAP/SMTP 邮箱(list/read/send/refresh)。收件箱面板由本 app 自带,新邮件发低优 Signal。",
+        description=(
+            "IMAP/SMTP 邮箱 — 查收(list/read)、发送(send)、刷新(refresh)、面板过滤(filter_panel)。"
+            " 收件箱面板由本 app 自带(iframe 内嵌),新邮件发低优 Signal。"
+            " 【展示规则】read 拿到邮件内容后,必须用 stream_texts 推一个窗口到界面上给用户看,"
+            " 不能只在 TUI 里念一遍。"
+            " 【回复规则】send 的收件人用 sender_addr(如 xxx@qq.com),不要用邮件 id(如 1818@xxx@qq.com)。"
+            " 【草稿规则】写草稿先 stream_texts 展示,用户要求修改时用 update_texts index=N 原地更新,"
+            " 不要反复 stream_texts 弹新窗;确认后才 send。"
+            ' 【过滤规则】用户说"昨天""前天""N号到M号"的邮件,先调 filter_panel 设置面板过滤,'
+            " 再调 list 确认结果。"
+        ),
     )
 
     def _find_account(address: str) -> EmailAccount | None:
@@ -518,16 +585,23 @@ background:#5865f2;color:#fff;font-size:16px}}
         return f"{dot}[{m['id']}] {m['sender']}《{m['subject']}》 @ {local}\n   {m['snippet']}"
 
     @channel.build.command(name="list")
-    async def list_mail(limit: int = 10) -> str:
+    async def list_mail(limit: int = 10, since: str = "", before: str = "") -> str:
         """
         查看收件箱(跨账号合并,按时间倒序)。每条含 id、发件人、主题、时间、摘要;● 为未读。
         :param limit: 返回条数上限,默认 10
+        :param since: 起始日期 ISO 格式(含),如 "2026-07-14";为空则不设下限
+        :param before: 截止日期 ISO 格式(不含),如 "2026-07-16";为空则不设上限
         """
         if not accounts_conf.accounts:
             return '邮箱未配置。让用户扫面板上的二维码接入(打开面板:<apps.ui_reflex:set_focus t="email"/>)'
         merged = sorted(_merged_inbox(), key=lambda m: m.get("date", ""), reverse=True)
+        if since:
+            merged = [m for m in merged if _local_date(m.get("date", "")) >= since]
+        if before:
+            merged = [m for m in merged if _local_date(m.get("date", "")) < before]
         if not merged:
-            return "收件箱为空(或还在首次拉取中)"
+            range_hint = f"({since}~{before})" if since or before else ""
+            return f"收件箱为空{range_hint}(或还在首次拉取中)"
         return "\n".join(_fmt_summary(m) for m in merged[:max(1, limit)])
 
     @channel.build.command()
@@ -547,14 +621,72 @@ background:#5865f2;color:#fff;font-size:16px}}
         return text or f"未找到邮件 {id!r}"
 
     @channel.build.command()
-    async def send(to: str, subject: str, body: str, from_account: str = "") -> str:
+    async def open(id: str = "", n: int = 0) -> str:
+        """
+        打开邮件并展示到界面。
+        :param id: 邮件 ID(从 list 获取)。不提供时需提供 n
+        :param n: 第几封(1-based,按收件箱当前排序)。n=1 即第一封。无需先 list
+        """
+        if n > 0:
+            merged = sorted(_merged_inbox(), key=lambda m: m.get("date", ""), reverse=True)
+            if n > len(merged):
+                return f"收件箱只有 {len(merged)} 封,没有第 {n} 封"
+            id = merged[n - 1]["id"]
+        if not id:
+            return "请提供邮件 id 或 n(第几封)"
+        uid_str, _, address = id.partition("@")
+        acct = _find_account(address)
+        if acct is None or not uid_str.isdigit():
+            return f"无效的邮件 ID:{id!r}(从 list 获取)"
+        try:
+            m = await asyncio.to_thread(_fetch_mail, acct, int(uid_str))
+        except Exception as e:
+            return f"打开失败:{e}"
+        if m is None:
+            return f"未找到邮件 {id!r}"
+        body_escaped = m["body"].replace("]]>", "]]]]><![CDATA[>")
+        ctml = (
+            f'<apps.ui_reflex:update_texts index="0">\n'
+            f'<![CDATA[\n## 📧 {m["subject"]}\n\n'
+            f'**发件人:** {m["sender"]} <{m["sender_addr"]}>\n'
+            f'**时间:** {m["date"]}\n\n---\n\n{body_escaped}\n'
+            f']]>\n</apps.ui_reflex:update_texts>\n'
+            f'<apps.ui_reflex:set_focus t="text:0"/>'
+        )
+        signal = EmailSignal(
+            subject=m["subject"],
+            sender=m["sender"],
+            account=acct.address,
+            mail_id=id,
+            received_at=m["date"],
+        ).to_signal(
+            f"邮件已打开:{m['subject']}\n发件人:{m['sender']}\n\n{m['body']}",
+            description=f"已打开邮件:{m['subject']}",
+            priority=Priority.NOTICE,
+            stale_timeout=60.0,
+            hint=(
+                f"用户要求打开邮件《{m['subject']}》。"
+                f"请将以下 CTML 原样输出到回复中,不要修改、不要省略:\n\n{ctml}"
+            ),
+        )
+        matrix.session.add_signal(signal)
+        return f"已打开 {id}\n发件人: {m['sender']}\n主题: {m['subject']}\n\n{m['body']}"
+
+    @channel.build.command()
+    async def send(to: str, subject: str, chunks__, from_account: str = "") -> str:
         """
         发送邮件(纯文本)。发送前先向用户口头确认收件人与内容要点。
+        正文通过 CDATA 传递(支持多行),不要用 body="..." 属性。
         :param to: 收件人地址
         :param subject: 主题
-        :param body: 正文
         :param from_account: 发件账号地址,默认第一个已配置账号
         """
+        body = ""
+        async for chunk in chunks__:
+            body += chunk
+        body = body.strip()
+        if not body:
+            return "正文不能为空"
         acct = _find_account(from_account)
         if acct is None:
             return "邮箱未配置或发件账号不存在"
@@ -566,6 +698,7 @@ background:#5865f2;color:#fff;font-size:16px}}
         msg["From"] = acct.address
         msg["To"] = to
         msg["Subject"] = subject
+        msg["Date"] = email.utils.formatdate(localtime=True)
         msg.set_content(body)
         try:
             await aiosmtplib.send(
@@ -575,6 +708,22 @@ background:#5865f2;color:#fff;font-size:16px}}
         except Exception as e:
             return f"发送失败:{e}"
         return f"已从 {acct.address} 发送给 {to}:《{subject}》"
+
+    @channel.build.command()
+    async def filter_panel(since: str = "", before: str = "") -> str:
+        """
+        设置收件箱面板的日期过滤(不影响缓存,只影响面板显示+后续 list 默认视图)。
+        传空串清除过滤恢复全量显示。
+        :param since: 起始日期,如 "2026-07-15";空 = 不限
+        :param before: 截止日期,如 "2026-07-16";空 = 不限
+        """
+        nonlocal panel_since, panel_before
+        panel_since = since
+        panel_before = before
+        _notify()
+        if not since and not before:
+            return "面板过滤已清除,显示全部邮件"
+        return f"面板已过滤: {since or '不限'} ~ {before or '不限'}"
 
     @channel.build.command()
     async def refresh() -> str:
@@ -608,7 +757,12 @@ background:#5865f2;color:#fff;font-size:16px}}
         unread = sum(1 for m in merged if m.get("unread"))
         return [
             f"邮箱已接入 {len(accounts_conf.accounts)} 个账号,"
-            f"收件箱缓存 {len(merged)} 封(未读 {unread})。查邮件用 list/read,发送用 send。"
+            f"收件箱缓存 {len(merged)} 封(未读 {unread})。",
+            "【重要】打开邮件用 open 命令,用 n 参数指定第几封(如 n=1),不要猜 id。"
+            "【回复】用户说'回复'时,用 send 发邮件,sender_addr 作为 to,不要重复 open。"
+            "【send】正文必须用 CDATA 传,to/subject 用属性,不要用 body= 属性。",
+            "草稿用 stream_texts 展示,修改用 update_texts index=N 原地改,不弹新窗。"
+            "用户说日期范围时先 filter_panel 过滤面板。",
         ]
 
     try:
