@@ -267,7 +267,7 @@ def build_moshi_channel(
 
     # ── 剧情投影助手（状态 context 复用）──
     def _discipline(name: str) -> Message:
-        return Message.new("moshi_state").with_content(_read_state(name))
+        return Message.new("moshi_state", name=name).with_content(_read_state(name))
 
     def _overview() -> Message:
         # 概况（渲染视图）；单章课不渲染章节索引（唯一章无索引价值）

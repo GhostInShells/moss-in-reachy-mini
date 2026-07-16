@@ -5,9 +5,8 @@ description: moshi 五状态机从手写 switch_state 命令迁移到框架 Stat
   ChannelState 装各自纪律与专属命令， 推翻 outline-five-state-course 的"手写命令"机制选型。
 milestone: null
 priority: P1
-status: in-progress
-status_note: 07-16 迁移落地：main.py 五态框架化 + test_state_machine 12 用例 + states/文档回写，82
-  测试全过，待提交与端到端验证
+status: completed
+status_note: 07-16 实机 moss apps test ui/moshi 通过：五态框架化迁移落地，82 单测 + 端到端全过
 title: Moshi 状态机迁移到框架 StatefulChannel
 updated: '2026-07-16'
 ---
