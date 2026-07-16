@@ -27,13 +27,25 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
   文件夹窗同样适用(如 `t="folder:0 down"`)。流式输出时文本窗会自动跟随
   最新内容滚动,不需要手动滚;用户说「往下翻」「回到开头」时才用。
 - images: 图片窗列表。`<apps.ui_reflex:append_images locator="pil-image://..."/>` 开新图片窗。
+- diagrams: 结构图窗列表(Mermaid 源码)。讲结构、流程、关系时首选——
+  `<apps.ui_reflex:stream_diagrams>flowchart TD\n  A[输入] --> B{判断}\n  B -->|是| C[执行]</apps.ui_reflex:stream_diagrams>`
+  开新结构图窗并流式渲染(边写边画,语法未完整时保持上一帧,写完自然成图);
+  flowchart / sequenceDiagram / mindmap / classDiagram 等 Mermaid 图类均可。
+  改图先 `<apps.ui_reflex:remove_diagrams index="0"/>` 关掉旧图再 stream 新图。
+- charts: 数据图窗列表(ECharts option JSON)。展示数据、对比、趋势时首选——
+  `<apps.ui_reflex:append_charts t='{"xAxis":{"type":"category","data":["一月","二月","三月"]},"yAxis":{"type":"value"},"series":[{"type":"line","data":[120,200,150]}]}'/>`
+  整个 option 一次投放,入场自带生长动画。推荐 series 类型:
+  line / bar / pie / radar / gauge(其余类型渲染不保证)。
+  暗色透明底主题自动套用,不要在 option 里写 backgroundColor / 全局颜色;
+  换数据用 `<apps.ui_reflex:update_charts index="0" t='{...新option...}'/>`
+  原窗原地更新,整窗不要了才 `<apps.ui_reflex:remove_charts index="0"/>`。
 - videos: 视频窗列表。`<apps.ui_reflex:append_videos locator="local-video://..."/>` 开新视频窗。
 - web_urls: 网页窗列表。`<apps.ui_reflex:append_web_urls t="https://..."/>`
   开新网页窗(内嵌 iframe)。部分站点拒绝被内嵌,此时该元素会被自动改写为
   `blocked://原URL` 并对用户显示拒嵌提示卡;状态里看到 `blocked://` 前缀
   即表示该页面无法内嵌展示,可换一个站点或改用文本窗呈现内容。
 - 注意力(体量三级制): 每类内容有内在体量等级——video/web 是舞台级(独占舞台大窗),
-  text/image/folder/agenda/email 是并列级(可 2~4 窗共享舞台自动平铺:
+  text/image/diagram/chart/folder/agenda/email 是并列级(可 2~4 窗共享舞台自动平铺:
   2 窗左右并排、3 窗上二下一、4 窗 2×2),
   timer 是悬浮级(永不进舞台,活跃即常驻小浮卡)。
   舞台构成由 focus 自动推导:并列级焦点会带上最近的其他并列级内容一起平铺,

@@ -6,7 +6,7 @@
 - 无焦点时,panes 以三维倾斜轨道环绕心核公转(icon-only,悬停浮出标签);
   轨道有两条:内环正转、外环反向公转且反向倾斜(ring 字段决定归属):
   转到后侧的图标缩小、变暗、轻微失焦,但轨道纵向半径大于球体投影半径,
-  几何上从球的上缘外侧经过,永远不被真正遮挡,随时可点。
+  几何上从球的上缘外侧经过,永远不被真正遮挡。
   canvas 里画同参数的椭圆轨道线,后段被球体遮住、前段明亮——3D 感由轨道线承担。
 - 有焦点时,焦点窗以毛玻璃大窗居于屏幕正中(与心核同心),
   其余内容实例成为辅点小窗,环绕焦点窗按「槽位 + 种子抖动」散布——
@@ -18,7 +18,7 @@
 - focus 取值:"kind:index" 指向某个内容实例;裸 id 表示该类型空窗或
   自定义 shell pane;"" 为全景。
 - 轨道图标仍是类型级(4 个 + 自定义),角标显示实例数量,
-  点击聚焦该类型最新实例。
+  聚焦切换由 AI 命令驱动。
 
 注意力模型(体量三级制:一个指针 + 一条纯函数推导):
 - 每类 pane 有内在体量等级(PaneSpec.tier):舞台级 stage 独占舞台
@@ -82,7 +82,8 @@ logger = logging.getLogger(__name__)
 # 场景推导 var 的显式依赖集(动态 getattr 让自动追踪失明)
 _SCENE_DEPS = [
     "focus", "boost", "arrival", "panes",
-    "texts", "images", "videos", "web_urls", "folders", "folder_views", "timer",
+    "texts", "images", "diagrams", "charts",
+    "videos", "web_urls", "folders", "folder_views", "timer",
 ]
 
 _ASSETS = Path(__file__).parent
@@ -175,6 +176,12 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
     # 内容实例列表:每个元素 = 一个窗口
     texts: list[str] = []
     images: list[Image.Image] = []
+    # 结构图:Mermaid 源码(流程图/思维导图/时序图…),客户端乐观重渲染
+    diagrams: list[str] = []
+    # 数据图:ECharts option(折线/饼/雷达…),整 spec 原子投放。
+    # dict 而非 str:CTML 对属性值 literal_eval,JSON 属性到达命令时天然是 dict,
+    # 声明 str 会被框架 str(dict) 强转成 Python repr(前端 JSON.parse 必挂)。
+    charts: list[dict] = []
     videos: list[VideoLocator] = []
     web_urls: list[str] = []
     folders: list[str] = []
@@ -322,7 +329,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
     # (属性访问返回 bound method 而非字段),folder 条目在 _stage_items
     # 中摊平进 StageItem,此处无独立 folder var。
 
-    @rx.var(deps=["panes", "texts", "images", "videos", "web_urls", "folders"])
+    @rx.var(deps=["panes", "texts", "images", "diagrams", "charts", "videos", "web_urls", "folders"])
     def chips_view(self) -> list[ChipView]:
         """轨道图标数据源:类型 + 实例数量角标。"""
         return [
@@ -543,15 +550,6 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
 
     # ── 用户交互:统一走事件总线,与 AI 命令同一条路径 ──
     @rx.event
-    def open_pane(self, pane_id: str):
-        """轨道图标点击:聚焦该类型最新实例;无实例则打开该类型空窗。"""
-        n = self._count_for(pane_id)
-        target = f"{pane_id}:{n - 1}" if n > 0 else pane_id
-        if target == self.focus:
-            return
-        QUEUE.put_nowait(SetEvent(field="focus", data=target))
-
-    @rx.event
     def open_instance(self, instance_id: str):
         if instance_id == self.focus:
             return
@@ -591,7 +589,12 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
             ),
             # 常驻 web iframe 层:无条件挂载(全景时 JS 隐藏),切焦点永不重载
             web_layer(cls),
-            _HelmetSync.create(rx.el.script(_ORB_JS), defer=False),
+            _HelmetSync.create(
+                rx.el.script(src="/vendor/mermaid.min.js"),
+                rx.el.script(src="/vendor/echarts.min.js"),
+                rx.el.script(_ORB_JS),
+                defer=False,
+            ),
             rx.html(f"<style>{_HOME_CSS}</style>"),
             class_name="home-root",
             **props,

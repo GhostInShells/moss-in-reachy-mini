@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 18;
+  var VER = 21;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -393,6 +393,8 @@
     tickTimer();
     tickScroll();
     tickPing();
+    tickDiagram();
+    tickChart();
   }
 
   // ── 顶栏常驻时钟：HH:MM 变化才写 DOM ──
@@ -573,6 +575,155 @@
         s.scrollTop = s.scrollHeight;
       }
       st.hs.set(s, s.scrollHeight);
+    }
+  }
+
+  // ── 结构图:Mermaid 乐观重渲染 ──
+  // 流式期源码随时残缺:src 变化只记时间戳,稳定 160ms 后才重 parse;
+  // parse 失败保留上一帧合法 SVG(不闪错误块),等下次 src 变化再试。
+  function tickDiagram() {
+    if (!window.mermaid) return;
+    var st = window.__mossHomeDiagram;
+    if (!st) {
+      st = window.__mossHomeDiagram = { seq: 0 };
+      // 测量容器:mermaid.render 不传容器时按 viewport 全宽画图(gantt/timeline
+      // intrinsic 特宽扁,再被 CSS 缩到窗宽 → 字号等比缩没成细带)。传一个与窗
+      // 同宽、挂在 home-root 内(字体一致)的隐藏容器,画出即所见。
+      var meas = st.measure = document.createElement('div');
+      meas.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;';
+      (document.querySelector('.home-root') || document.body).appendChild(meas);
+      try {
+        // fontFamily 钉具体字体栈(不用 'inherit'):mermaid 测量文本宽度的临时
+        // 容器与最终显示节点若字体不一致(CJK 度量差异在 QtWebEngine 尤甚),
+        // 节点框按错宽度画 → 末字被裁。测量=显示,截字消失。
+        var FONT = '-apple-system, "PingFang SC", "Noto Sans SC", sans-serif';
+        window.mermaid.initialize({
+          startOnLoad: false,
+          theme: 'dark',
+          fontFamily: FONT,
+          // gantt 少行时天然扁,调大条高/字号让 intrinsic 比例不至于razor-thin
+          gantt: { barHeight: 26, barGap: 8, topPadding: 44, leftPadding: 96, fontSize: 14, sectionFontSize: 14 },
+          themeVariables: {
+            darkMode: true,
+            background: 'transparent',
+            fontFamily: FONT,
+            primaryColor: '#4a57b8',
+            primaryTextColor: '#f2f4ff',
+            primaryBorderColor: '#8c9aff',
+            secondaryColor: '#5a4a99',
+            tertiaryColor: '#31396e',
+            lineColor: '#93a0f0',
+            titleColor: '#f2f4ff',
+            nodeTextColor: '#f2f4ff',
+            mainBkg: '#4a57b8',
+            nodeBorder: '#8c9aff',
+            clusterBkg: 'rgba(60,70,140,0.35)',
+            clusterBorder: '#5f6cc0',
+            edgeLabelBackground: 'rgba(20,24,48,0.7)',
+            // 冷色同族调色板(靛/紫/蓝/青/teal),贴星河毛玻璃气质;
+            // 旧 rainbow(含橙红绿)在 mindmap/pie 上扎眼、破坏统一感。
+            cScale0: '#5865d6', cScale1: '#7b5fd0', cScale2: '#9d5cc4',
+            cScale3: '#5f7fd6', cScale4: '#4f9bc4', cScale5: '#4dab9a',
+            cScale6: '#6b74cc', cScale7: '#8a6cce', cScale8: '#5a8ad0',
+            cScale9: '#7a5fc8', cScale10: '#4f93b8', cScale11: '#9a6fd0',
+          },
+        });
+      } catch (e) {}
+    }
+    var hosts = document.querySelectorAll('[data-diagram-src]');
+    for (var i = 0; i < hosts.length; i++) {
+      (function (host) {
+        var src = host.dataset.diagramSrc || '';
+        var d = host.__diag || (host.__diag = { src: null, at: 0, done: null, busy: false });
+        if (src !== d.src) { d.src = src; d.at = performance.now(); return; }
+        if (d.busy || d.done === src) return;
+        if (performance.now() - d.at < 160) return;
+        if (!src.trim()) { d.done = src; return; }
+        var box = host.querySelector('.diagram-svg');
+        if (!box) return;
+        d.busy = true;
+        var id = 'moss-diag-' + (++st.seq);
+        // 测量容器设为窗宽,mermaid 按此宽度布局(gantt 不再被 viewport 撑宽)
+        st.measure.style.width = (host.clientWidth || 800) + 'px';
+        st.measure.innerHTML = '';
+        window.mermaid.render(id, src, st.measure).then(function (out) {
+          d.busy = false;
+          d.done = src;
+          if (d.src === src) box.innerHTML = out.svg;
+        }).catch(function () {
+          d.busy = false;
+          d.done = src;
+          // mermaid 失败会往 body 残留错误节点,清掉
+          var junk = document.getElementById(id) || document.getElementById('d' + id);
+          if (junk) junk.remove();
+        });
+      })(hosts[i]);
+    }
+  }
+
+  // ── 数据图:ECharts 幂等挂载 ──
+  // spec 整体原子投放(append_charts),无 debounce;JSON.parse 失败 warn 后
+  // 保留旧图,等下次 spec 变化。尺寸>0 才 init,尺寸变化 resize,断连 dispose。
+  function tickChart() {
+    if (!window.echarts) return;
+    var st = window.__mossHomeChart;
+    if (!st) {
+      st = window.__mossHomeChart = { live: [] };
+      try {
+        var axis = {
+          axisLine: { lineStyle: { color: 'rgba(148,163,184,0.35)' } },
+          axisTick: { lineStyle: { color: 'rgba(148,163,184,0.25)' } },
+          axisLabel: { color: 'rgba(203,213,225,0.75)' },
+          splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } },
+        };
+        window.echarts.registerTheme('moss-dark', {
+          darkMode: true,
+          backgroundColor: 'transparent',
+          color: ['#7dd3fc', '#c4b5fd', '#86efac', '#fcd34d', '#f9a8d4', '#94a3b8'],
+          textStyle: { color: 'rgba(226,232,240,0.85)' },
+          title: { textStyle: { color: 'rgba(226,232,240,0.92)' } },
+          legend: { textStyle: { color: 'rgba(203,213,225,0.8)' } },
+          categoryAxis: axis,
+          valueAxis: axis,
+          timeAxis: axis,
+          logAxis: axis,
+        });
+      } catch (e) {}
+    }
+    var hosts = document.querySelectorAll('[data-chart-spec]');
+    for (var i = 0; i < hosts.length; i++) {
+      var host = hosts[i];
+      var w = host.clientWidth, h = host.clientHeight;
+      if (!(w > 0 && h > 0)) continue;
+      var c = host.__ecChart;
+      if (!c) {
+        // QtWebEngine 6.11 GPU 加速 canvas 2D 光栅化损坏(SkSurface 初始化失败,
+        // canvas 建出来但画不上屏);SVG renderer 走 DOM 路径,实机已验证可靠。
+        c = host.__ecChart = window.echarts.init(host, 'moss-dark', { renderer: 'svg' });
+        host.__ecSpec = null;
+        st.live.push(host);
+      }
+      var spec = host.dataset.chartSpec || '';
+      if (spec !== host.__ecSpec) {
+        host.__ecSpec = spec;
+        try {
+          c.setOption(JSON.parse(spec), { notMerge: true });
+        } catch (e) {
+          // 落 MOSHI stderr,实机排查用
+          console.warn('[moss-chart] bad spec:', String(e));
+        }
+      }
+      if (host.__ecW !== w || host.__ecH !== h) {
+        host.__ecW = w; host.__ecH = h;
+        c.resize();
+      }
+    }
+    for (var j = st.live.length - 1; j >= 0; j--) {
+      var el = st.live[j];
+      if (!el.isConnected) {
+        try { if (el.__ecChart) el.__ecChart.dispose(); } catch (e) {}
+        st.live.splice(j, 1);
+      }
     }
   }
 

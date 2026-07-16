@@ -90,6 +90,8 @@ class StageItem(BaseModel):
 DEFAULT_PANES = [
     PaneSpec(id="text", label="文本", kind="text", tier="tile"),
     PaneSpec(id="image", label="图片", kind="image", tier="tile"),
+    PaneSpec(id="diagram", label="结构图", kind="diagram", tier="tile"),
+    PaneSpec(id="chart", label="数据图", kind="chart", tier="tile"),
     PaneSpec(id="video", label="视频", kind="video", tier="stage"),
     PaneSpec(id="web", label="网页", kind="web", ring=1, tier="stage"),
     PaneSpec(id="folder", label="文件夹", kind="folder", ring=1, tier="tile"),
@@ -103,6 +105,8 @@ DEFAULT_PANES = [
 PANE_CONTENT_FIELDS = {
     "text": "texts",
     "image": "images",
+    "diagram": "diagrams",
+    "chart": "charts",
     "video": "videos",
     "web": "web_urls",
     "folder": "folders",
@@ -160,4 +164,16 @@ GLYPH_TIMER = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
     ' stroke-linecap="round" stroke-linejoin="round">'
     '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 10v3.5l2.6 2.6M9.5 2.5h5"/></svg>'
+)
+GLYPH_DIAGRAM = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<rect x="3" y="3.5" width="7" height="5.5" rx="1.5"/>'
+    '<rect x="14" y="15" width="7" height="5.5" rx="1.5"/>'
+    '<path d="M6.5 9v5a2 2 0 0 0 2 2H14"/></svg>'
+)
+GLYPH_CHART = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M4 4v15.5h16"/><path d="m7 14 4-4.5 3 2.5 5-6"/></svg>'
 )

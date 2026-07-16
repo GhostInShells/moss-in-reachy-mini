@@ -7,6 +7,8 @@ import reflex as rx
 
 from viewkit.layouts.home.panes import (
     GLYPH_AGENDA,
+    GLYPH_CHART,
+    GLYPH_DIAGRAM,
     GLYPH_EMAIL,
     GLYPH_FILE,
     GLYPH_FOLDER,
@@ -33,6 +35,8 @@ def pane_glyph(pane) -> rx.Component:
         pane.kind,
         ("text", rx.html(GLYPH_TEXT)),
         ("image", rx.html(GLYPH_IMAGE)),
+        ("diagram", rx.html(GLYPH_DIAGRAM)),
+        ("chart", rx.html(GLYPH_CHART)),
         ("video", rx.html(GLYPH_VIDEO)),
         ("web", rx.html(GLYPH_WEB)),
         ("folder", rx.html(GLYPH_FOLDER)),
@@ -64,7 +68,7 @@ def orbit(cls) -> rx.Component:
 
 
 def _orbit_chip(cls, chip) -> rx.Component:
-    """icon-only 轨道图标:悬停浮出标签,角标显示实例数量,点击聚焦最新实例。"""
+    """icon-only 轨道图标:悬停浮出标签,角标显示实例数量;聚焦走 AI 命令。"""
     return rx.box(
         rx.box(
             rx.box(pane_glyph(chip), class_name="chip-glyph"),
@@ -77,7 +81,6 @@ def _orbit_chip(cls, chip) -> rx.Component:
         rx.text(chip.label, class_name="chip-hover-label"),
         class_name="orbit-chip",
         custom_attrs={"data-ring": chip.ring.to_string(), "data-pane": chip.id},
-        on_click=cls.open_pane(chip.id),
     )
 
 
@@ -102,6 +105,25 @@ def _text_body(cls, item) -> rx.Component:
 
 def _image_body(cls, item) -> rx.Component:
     return rx.image(src=cls.images[item.index], class_name="focus-image")
+
+
+def _diagram_body(cls, item) -> rx.Component:
+    """结构图窗:源码藏在 data-diagram-src,orb.js tickDiagram 乐观重渲染
+    (debounce 重 parse,parse 失败保留上一帧合法 SVG)。"""
+    return rx.box(
+        rx.box(class_name="diagram-svg"),
+        class_name="diagram-scroll",
+        custom_attrs={"data-diagram-src": cls.diagrams[item.index]},
+    )
+
+
+def _chart_body(cls, item) -> rx.Component:
+    """数据图窗:ECharts option(dict,绑定时 to_string() 序列化为 JSON)藏在
+    data-chart-spec,orb.js tickChart 幂等 init/setOption,入场动画即流感。"""
+    return rx.box(
+        class_name="chart-body",
+        custom_attrs={"data-chart-spec": cls.charts[item.index].to_string()},
+    )
 
 
 def _video_body(cls, item) -> rx.Component:
@@ -249,6 +271,8 @@ def _stage_cell(cls, item) -> rx.Component:
                 item.kind,
                 ("text", _text_body(cls, item)),
                 ("image", _image_body(cls, item)),
+                ("diagram", _diagram_body(cls, item)),
+                ("chart", _chart_body(cls, item)),
                 ("video", _video_body(cls, item)),
                 ("web", _web_body(cls, item)),
                 ("folder", _folder_body(cls, item)),
@@ -281,6 +305,22 @@ def _aux_card(cls, item) -> rx.Component:
                     (
                         "image",
                         rx.image(src=cls.images[item.index], class_name="aux-thumb"),
+                    ),
+                    (
+                        "diagram",
+                        # 辅点也走同一套 tickDiagram 渲染,尺寸由 CSS clamp
+                        rx.box(
+                            rx.box(class_name="diagram-svg"),
+                            class_name="aux-diagram",
+                            custom_attrs={"data-diagram-src": cls.diagrams[item.index]},
+                        ),
+                    ),
+                    (
+                        "chart",
+                        rx.box(
+                            class_name="aux-chart chart-body",
+                            custom_attrs={"data-chart-spec": cls.charts[item.index].to_string()},
+                        ),
                     ),
                     (
                         "video",

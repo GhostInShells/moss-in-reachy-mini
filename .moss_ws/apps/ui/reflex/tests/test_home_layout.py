@@ -43,6 +43,11 @@ def test_build_registers_handlers():
         "set_boost", "clear_boost",
         # texts: list[str] — 每个元素一个文本窗
         "append_texts", "stream_texts", "pop_texts", "clear_texts", "remove_texts",
+        # diagrams: list[str] — 每个元素一个 Mermaid 结构图窗
+        "append_diagrams", "stream_diagrams", "pop_diagrams", "clear_diagrams", "remove_diagrams",
+        # charts: list[dict] — 每个元素一个 ECharts 数据图窗(dict 顺 CTML
+        # literal_eval 协议原生流动;update 换数据不换窗)
+        "append_charts", "update_charts", "pop_charts", "clear_charts", "remove_charts",
         # web_urls: list[str]
         "append_web_urls", "stream_web_urls", "pop_web_urls", "clear_web_urls", "remove_web_urls",
         # panes: list[PaneSpec] — 动态图标集的增删改
@@ -61,6 +66,29 @@ def test_build_registers_handlers():
         "set_ping", "stream_ping", "clear_ping",
     ]:
         assert hasattr(state_cls, handler), f"missing handler: {handler}"
+
+
+def test_append_charts_passes_dict_through():
+    """CTML 对属性值 literal_eval:JSON 属性到达命令时已是 dict。
+    append_charts 必须原样透传 dict(声明 str 会被框架 str(dict) 强转成
+    Python repr,前端 JSON.parse 必挂——实机柱状/雷达图空白根因)。"""
+    from viewkit.runtime.event_generator import generate_list_command
+
+    comp = HomeLayout.create()
+    queue = asyncio.Queue()
+    commands = generate_list_command("charts", comp.State, dict, queue)
+    append = next(c for c in commands if c.name() == "append_charts")
+    spec = {"series": [{"type": "bar", "data": [1, 2]}]}
+
+    async def run():
+        task = asyncio.ensure_future(append._func(spec))
+        ev = await queue.get()
+        assert isinstance(ev, AppendEvent)
+        assert ev.data == spec
+        ev.future.set_result(None)
+        await task
+
+    asyncio.run(run())
 
 
 def test_orb_mood_hidden_from_ai():
@@ -151,10 +179,12 @@ class FakeState:
 
     def __init__(self, focus="", texts=(), images=(), videos=(), web_urls=(),
                  folders=(), timer="", panes=DEFAULT_PANES, boost="", arrival=None,
-                 scroll="", ping=""):
+                 scroll="", ping="", diagrams=(), charts=()):
         self.focus = focus
         self.texts = list(texts)
         self.images = list(images)
+        self.diagrams = list(diagrams)
+        self.charts = list(charts)
         self.videos = list(videos)
         self.web_urls = list(web_urls)
         self.folders = list(folders)
@@ -803,14 +833,15 @@ def test_content_map_consistency():
 def test_default_panes_have_builtin_renderers():
     # 默认 pane 的 kind 均有内置渲染分支（_stage_cell 的 rx.match 各臂）
     assert [p.kind for p in DEFAULT_PANES] == [
-        "text", "image", "video", "web", "folder", "panel", "panel", "timer",
+        "text", "image", "diagram", "chart", "video", "web", "folder", "panel", "panel", "timer",
     ]
 
 
 def test_default_pane_tiers():
     # 体量三级制注册:video/web 舞台级,timer 悬浮级,其余并列级
     assert {p.id: p.tier for p in DEFAULT_PANES} == {
-        "text": "tile", "image": "tile", "video": "stage", "web": "stage",
+        "text": "tile", "image": "tile", "diagram": "tile", "chart": "tile",
+        "video": "stage", "web": "stage",
         "folder": "tile", "agenda": "tile", "email": "tile", "timer": "float",
     }
 
@@ -825,7 +856,7 @@ def test_panel_panes_have_urls():
 def test_default_pane_rings():
     # 内环(0) = 流式内容，外环(1) = 窗口/工具
     assert {p.id: p.ring for p in DEFAULT_PANES} == {
-        "text": 0, "image": 0, "video": 0,
+        "text": 0, "image": 0, "diagram": 0, "chart": 0, "video": 0,
         "web": 1, "folder": 1, "agenda": 1, "email": 1, "timer": 1,
     }
 

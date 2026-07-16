@@ -15,4 +15,5 @@ assets/external/
 debug.log
 .codegraph/
 ign*
-assets
+assets/*
+!assets/vendor/

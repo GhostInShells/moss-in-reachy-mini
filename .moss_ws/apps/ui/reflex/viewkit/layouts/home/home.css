@@ -139,7 +139,6 @@
 .orbit-chip {
   position: absolute;
   top: 0; left: 0;
-  cursor: pointer;
   will-change: transform, opacity, filter;
 }
 .chip-disc {
@@ -307,6 +306,12 @@
   height: fit-content;
   min-height: 140px;
 }
+/* 自适应分型 · 结构图:定宽贴排版、高随图伸缩(同 text);chart 充满格(默认 100%) */
+.stage-cell[data-stage-kind="diagram"] .focus-win {
+  width: min(100%, 860px);
+  height: fit-content;
+  min-height: 140px;
+}
 /* 自适应分型 · 视频窗贴内容:与图片同款窄边——video 元素按自身内在宽高比
    在格内自适应,窗 fit-content 包住;不预设 16:9(实测素材比例各异,预设必现黑边)。
    react-player 会给容器/video 打 100% 内联尺寸,需 !important 覆写放行内在尺寸 */
@@ -344,6 +349,36 @@
 .home-prose h1, .home-prose h2, .home-prose h3 { color: #f0f2ff; letter-spacing: 0.02em; }
 .home-prose code { background: rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 1px 6px; }
 .home-prose pre { background: rgba(6, 8, 20, 0.7); border-radius: 12px; padding: 14px; }
+
+/* 结构图:mermaid SVG 容器,居中 + contain-fit(竖长图等比缩到格高,一屏包住不裁) */
+.diagram-scroll {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* 定宽断循环:flex item 若 shrink-to-fit,会与 svg 的 max-width:100% 互指塌缩为 0 */
+.diagram-svg { width: 100%; }
+/* SVG 有 viewBox,同时限宽(窗宽)与限高(格高减留边)→ 等比 contain;
+   !important 覆写 mermaid 打在 svg 上的内联 width/height,放行等比缩放 */
+.diagram-svg svg {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: calc(var(--ch, 9999px) - 56px);
+  width: auto !important;
+  height: auto !important;
+}
+
+/* 数据图:ECharts 挂载点充满窗(init 需要非零尺寸) */
+.chart-body {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
 
 .focus-image {
   /* 无 object-fit:img 盒即画面。上限 = 所在格减玻璃留边(--cw/--ch 继承自
@@ -560,6 +595,22 @@
 .aux-video-glyph { width: 26px; height: 26px; color: rgba(200, 207, 248, 0.8); }
 .aux-video-glyph svg { width: 100%; height: 100%; }
 .aux-hint { font-size: 12px; color: rgba(170, 178, 225, 0.6); }
+
+/* 辅点结构图:截取上部渐隐示意「还有更多」,同 aux-clamp 模式 */
+.aux-diagram {
+  max-height: 220px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 70%, transparent);
+  mask-image: linear-gradient(#000 70%, transparent);
+  pointer-events: none;
+}
+.aux-diagram svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+/* 辅点数据图:固定高度小图(覆盖 .chart-body 的 100%) */
+.aux-chart {
+  width: 100%;
+  height: 170px;
+  pointer-events: none;
+}
 
 /* 辅点文件夹卡:紧凑条目网格,溢出用渐隐示意「还有更多」 */
 .aux-folder-grid {
