@@ -333,6 +333,17 @@ async def main(matrix: Matrix) -> None:
 
     async def _poll_account(acct: EmailAccount) -> None:
         st = acct_states[acct.address]
+        # 重启暖机：有历史游标但内存 inbox 为空时，拉最近邮件填充缓存
+        if st["last_uid"] > 0 and not st["inbox"]:
+            try:
+                new_last, msgs, _ = await asyncio.to_thread(_fetch_new, acct, 0)
+                if msgs:
+                    st["inbox"] = msgs
+                    st["last_uid"] = new_last
+                    _save_state()
+                    _notify()
+            except Exception as e:
+                print(f"[email] warm {acct.address} failed: {e}", file=sys.stderr)
         while True:
             try:
                 new_last, msgs, initial = await asyncio.to_thread(_fetch_new, acct, st["last_uid"])
