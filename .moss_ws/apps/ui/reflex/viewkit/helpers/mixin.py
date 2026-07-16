@@ -48,9 +48,17 @@ class LayoutMixin(abc.ABC):
         注意:background task 里 self 是 StateProxy(wrapt.ObjectProxy),
         type(self) 会拿到 proxy 类而非 layout 类,注解表查空 → 全部 no-op。
         必须用 self.__class__ —— wrapt 转发它返回被包裹对象的真实类。
+
+        注解沿 MRO 合并查找:mixin 字段(如 home 的 orb_mood)不进子类
+        __annotations__,但运行时事件(Topic 接线)需要经由本 reducer 写入。
+        命令面/快照仍只扫子类注解,mixin 字段对模型依旧不可见。
         """
         field = event.field
-        type_hint = self.__class__.__annotations__.get(field)
+        type_hint = None
+        for klass in self.__class__.__mro__:
+            type_hint = getattr(klass, "__annotations__", {}).get(field)
+            if type_hint is not None:
+                break
         if type_hint is None:
             return
         origin = typing.get_origin(type_hint)

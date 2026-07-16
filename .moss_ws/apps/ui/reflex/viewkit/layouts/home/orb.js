@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 21;
+  var VER = 22;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -66,7 +66,7 @@
     idle:      { a: [138, 152, 255], b: [70, 76, 168],  c: [120, 240, 220], breath: 6.0, ring: 0.05, wobble: 0.14, dust: 26, energy: 0.22, fil: 3 },
     listening: { a: [94, 234, 212],  b: [26, 138, 152], c: [200, 255, 240], breath: 4.0, ring: 0.10, wobble: 0.30, dust: 44, energy: 0.50, fil: 5 },
     thinking:  { a: [176, 150, 255], b: [92, 88, 220],  c: [255, 170, 240], breath: 3.2, ring: 0.22, wobble: 0.44, dust: 60, energy: 0.62, fil: 8 },
-    speaking:  { a: [255, 168, 104], b: [238, 80, 140], c: [255, 230, 170], breath: 2.4, ring: 0.13, wobble: 0.55, dust: 50, energy: 0.92, fil: 6 },
+    speaking:  { a: [255, 196, 130], b: [186, 92, 118], c: [255, 238, 200], breath: 3.0, ring: 0.13, wobble: 0.38, dust: 50, energy: 0.68, fil: 6 },
     executing: { a: [84, 226, 175],  b: [22, 142, 132], c: [190, 255, 220], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7 }
   };
   var MAX_DUST = 72;
@@ -79,6 +79,9 @@
     dust: MOODS.idle.dust, energy: MOODS.idle.energy, fil: MOODS.idle.fil
   };
   var scale = 1, alpha = 1, pulse = 0;
+  // 相位累加器:呼吸/彗星的角速度随 mood 插值变化,若用「绝对时间 × 当前速度」
+  // 算相位,速度微变会被大 t 放大成相位乱跳(状态切换期球径抽搐的根因)。
+  var lastNow = 0, bphase = 0, cometPh = 0;
 
   var dust = [];
   for (var i = 0; i < MAX_DUST; i++) {
@@ -211,14 +214,19 @@
     ctx.clearRect(0, 0, W, H);
 
     var t = now / 1000;
+    var dt = lastNow ? Math.min((now - lastNow) / 1000, 0.1) : 0;
+    lastNow = now;
     var cx = W / 2, cy = H / 2;
     // 能量脉动：平滑整流（无 max(0,·) 折点）+ 低通，消除缩放的顿挫感
     var rawP = Math.sin(t * 4.2) * 0.6 + Math.sin(t * 2.3) * 0.4;
     rawP = (rawP + Math.sqrt(rawP * rawP + 0.16)) / 2;
     pulse = lerp(pulse, rawP * cur.energy, 0.12);
-    // 呼吸：主频叠加半频副波（错相），打破单一正弦的节拍器感
-    var bph = t * 6.283 / cur.breath;
-    var breath = (Math.sin(bph) * 0.7 + Math.sin(bph * 0.5 + 1.2) * 0.3) * 0.05;
+    // 呼吸：相位累加（角速度可变），主频叠加半频副波（错相）打破节拍器感
+    bphase += dt * 6.283 / cur.breath;
+    if (bphase > 12.566) bphase -= 12.566;   // 4π：半频副波同步回绕
+    var breath = (Math.sin(bphase) * 0.7 + Math.sin(bphase * 0.5 + 1.2) * 0.3) * 0.05;
+    cometPh += dt * cur.ring * 4;
+    if (cometPh > 6.283) cometPh -= 6.283;
     var R = Math.min(W, H) * BALL * scale * (1 + breath + pulse * 0.06);
     var pr = precess(t), cosP = Math.cos(pr), sinP = Math.sin(pr);
     var orbitEl = document.getElementById('home-orbit');
@@ -245,7 +253,7 @@
     }
     ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.30 + pulse * 0.2, false);
     ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.20, false);
-    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, t, false, 2, cur.ring * 4);
+    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, false, 2, 1);
     ctx.globalCompositeOperation = 'source-over';
     drawDust(ctx, cx, cy, R, t, false);
 
@@ -343,7 +351,7 @@
     ctx.globalCompositeOperation = 'lighter';
     ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.42 + pulse * 0.25, true);
     ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.28, true);
-    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, t, true, 2, cur.ring * 4);
+    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, true, 2, 1);
     if (orbitEl) {
       ringPass(ctx, cx, cy, Rt, cosP, sinP, cur.a, 1.0, 0.26, true);
       ringComets(ctx, cx, cy, Rt, cosP, sinP, cur.c, t, true, 3, 0.14);

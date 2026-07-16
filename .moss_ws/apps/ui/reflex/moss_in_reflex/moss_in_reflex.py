@@ -395,6 +395,40 @@ async def moss():
         except Exception:
             logger.exception("Failed to subscribe feishu/message topic")
 
+        # ── 心核接线:audio/runtime → orb_mood(feature: orb-mood-wiring)──
+        # AudioRuntimeTopic 是状态快照、多设备共用;speaker 的 running 即
+        # 「TTS 正在出声」的硬信号(发布端 miniaudio_player 已防抖)。
+        # 逆序扫最新一条 speaker 状态,同 listener 的 _speaker_running。
+        try:
+            from ghoshell_moss.topics.audio import AudioRuntimeTopic
+
+            _rt_loop = asyncio.get_running_loop()
+            _runtime_window = matrix.session.topics.create_window_for(
+                AudioRuntimeTopic, max_size=10,
+            )
+            await _runtime_window.wait_started()
+
+            _last_mood = [""]
+
+            def _on_audio_runtime(window):
+                mood = ""
+                for topic in reversed(window.values()):
+                    if topic.device_name == "speaker":
+                        mood = "speaking" if topic.running else "idle"
+                        break
+                if not mood or mood == _last_mood[0]:
+                    return
+                _last_mood[0] = mood
+                logger.info("ORB_MOOD -> %s", mood)
+                _rt_loop.call_soon_threadsafe(
+                    QUEUE.put_nowait, SetEvent(field="orb_mood", data=mood),
+                )
+
+            _runtime_window.on_change(_on_audio_runtime)
+            logger.info("audio/runtime window ready — orb_mood(speaking) wiring active")
+        except Exception:
+            logger.exception("Failed to subscribe audio/runtime topic")
+
         await matrix.provide_channel(chan)
 
 # =========================== MOSS ===========================

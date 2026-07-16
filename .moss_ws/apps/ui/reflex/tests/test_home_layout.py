@@ -113,6 +113,22 @@ def test_orb_mood_hidden_from_ai():
     assert not hasattr(state_cls, "stream_orb_mood")
 
 
+def test_orb_mood_writable_via_bus_event():
+    """orb-mood-wiring 接线回归:audio/runtime 订阅侧向总线发
+    SetEvent(field="orb_mood"),必须写进真实 HomeLayout state。
+
+    历史陷阱:apply_event 只查子类 __annotations__,mixin 字段静默 no-op
+    (reflex-home-layout FEATURE.md:86-88 的警告)。现沿 MRO 合并查找;
+    AI 隐身不变,由 test_orb_mood_hidden_from_ai 守住。"""
+    comp = HomeLayout.create()
+    st = comp.State(_reflex_internal_init=True)
+    assert st.orb_mood == "idle"
+    st.apply_event(SetEvent(field="orb_mood", data="speaking"))
+    assert st.orb_mood == "speaking"
+    st.apply_event(SetEvent(field="orb_mood", data="idle"))
+    assert st.orb_mood == "idle"
+
+
 def test_folder_views_hidden_from_ai():
     """folder_views 在 FolderViewMixin 里 —— 与 orb_mood 同款 AI 隐身：
     AI 面只有路径列表 folders，条目视图不生成命令、不进快照。"""
