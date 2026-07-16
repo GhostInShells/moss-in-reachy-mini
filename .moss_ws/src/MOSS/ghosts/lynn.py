@@ -113,19 +113,20 @@ class LynnGhost(Atom):
         self._conversation = self._store.get_current()
         return self._conversation
 
-    # ── 覆写：从 Conversation 加载历史 ──────────────
-
     # ── 打断执行报告 ──────────────────────────────────
     #
-    # 方案 A (task 级记账): stash shell.interpreting().interpretation()
-    # 在 save_model_request, 下一轮读时注入 <shell_report>。
-    # 数据源 = Interpretation.task 粒度记账(success/cancelled/failed),
-    # 见 FEATURE.md "2026-07-15 Interpretation 接入通道调查"。
+    # 两层注记, 都在读时注入(存储零改动):
     #
-    # 注意: _gen_report 用 pop 消费 stash(一次性,读完即删),保证:
-    #   - 正常轮(stash 读完/无对应 entry)→ None,零注入
-    #   - 模型流被取消(save_model_request 没跑)→ 无 stash,零注入
-    #   - 流已完成但 shell 执行被打断 → stash 有 interp.interrupted=True → 注入
+    # 1. 精确层 <shell_report>(_gen_report): stash 本进程内
+    #    shell.interpreting().interpretation() 的引用(task 粒度记账,
+    #    能点名哪些命令没执行), 打断轮的下一轮注入一次后 pop。
+    #    见 FEATURE.md "2026-07-15 Interpretation 接入通道调查"。
+    # 2. 持久层(model_history 里的 previous_reaction_messages): 框架每轮把
+    #    interpretation.as_messages()(状态计数 + 命令结果消息;打断轮含
+    #    "Stop Reason: interrupted")经 Reaction.messages 随下一轮 moment_json
+    #    落盘(ghost_runtime L399 action.outcome)。每次重建历史都重新渲染 →
+    #    注记跨 turn、跨进程存活。live 轮 to_model_request 本就渲染同一数据,
+    #    历史至此与模型当时看到的请求一致;previous 为空的记录逐字节不变。
 
     def _stash_interpretation(self, moment_id: str) -> None:
         """LLM 流结束时 stash 当前 turn 的 Interpretation 引用。
@@ -156,34 +157,37 @@ class LynnGhost(Atom):
         """
         if moment_id is None:
             return None
-        interp = self._interp_stash.pop(moment_id, None)
+        interp = self._interp_stash.get(moment_id)
         if interp is None:
             return None
         if not interp.done:
-            # 未终态化(罕见竞态):保守不注,下一轮若无打断仍可回退。
+            # 未终态化(罕见竞态):保留 stash 不消费,下一次读仍有机会。
             return None
+        self._interp_stash.pop(moment_id, None)
         if not interp.interrupted:
             return None  # 正常轮
 
-        unexecuted: list[str] = []
-        unexecuted.extend(interp.cancelled_tasks.values())
-        unexecuted.extend(interp.failed_tasks.values())
-        unexecuted.extend(interp.pending_tasks.values())
-
-        done_count = len(interp.success_tasks)
-        cancelled_count = len(interp.cancelled_tasks)
-        failed_count = len(interp.failed_tasks)
+        # 打断类错误码(INTERRUPTED/CLEARED 等 200-299)全部归入 cancelled_tasks
+        # (CommandErrorCode.is_cancelled);failed_tasks 是真正运行过并报错的
+        # 命令,不能说"未被执行"——否则模型可能重跑有副作用的命令。
+        unexecuted = sorted(
+            set(interp.cancelled_tasks.values()) | set(interp.pending_tasks.values())
+        )
+        failed = sorted(set(interp.failed_tasks.values()))
 
         notes = (
-            f"（已执行 {done_count} 个，已取消 {cancelled_count} 个，"
-            f"失败 {failed_count} 个）"
+            f"（已执行 {len(interp.success_tasks)} 个，已取消 {len(interp.cancelled_tasks)} 个，"
+            f"失败 {len(interp.failed_tasks)} 个）"
         )
         if unexecuted:
             lines = ["上轮输出被打断，以下命令未被执行："]
-            lines.append("  " + ", ".join(sorted(set(unexecuted))))
-            lines.append(notes)
+            lines.append("  " + ", ".join(unexecuted))
         else:
-            lines = ["上轮输出被打断，全部命令已执行完毕。", notes]
+            lines = ["上轮输出被打断，全部命令已执行完毕。"]
+        if failed:
+            lines.append("以下命令已实际运行但执行失败（勿盲目重跑）：")
+            lines.append("  " + ", ".join(failed))
+        lines.append(notes)
         return (
             "<shell_report>\n" + "\n".join(lines) + "\n</shell_report>"
         )
@@ -205,10 +209,18 @@ class LynnGhost(Atom):
                 current_moment_id = moment.id
 
             if record.user_input:
-                parts: list[TextPart] = [TextPart(content=record.user_input)]
+                parts: list[TextPart] = []
                 report = self._gen_report(prev_moment_id)
                 if report:
-                    parts.insert(0, TextPart(content=report))
+                    parts.append(TextPart(content=report))
+                # 持久注记: 上轮 Reaction 落盘的 messages + stop_reason
+                # (打断/失败反馈)。此前 user_input 短路把它们全丢了。
+                if record.moment_json:
+                    for msg in moment.previous_reaction_messages():
+                        text = msg.to_content_string().strip()
+                        if text:
+                            parts.append(TextPart(content=text))
+                parts.append(TextPart(content=record.user_input))
                 history.append(ModelRequest(parts=parts))
             elif record.moment_json:
                 request = self.to_model_request(moment)
@@ -289,8 +301,9 @@ class LynnGhost(Atom):
         request = self.to_model_request(moment)
         history = self.model_history()
 
-        # 活轮注入: 上轮打断报告(与 model_history 共用 _gen_report)。
-        # pop 一性次消费: model_history 已消耗时这里不会重复注入。
+        # 活轮注入: 上轮打断的精确报告(与 model_history 共用 _gen_report,
+        # pop 一次性消费, model_history 已消耗时不会重复注入)。持久层注记
+        # 由 to_model_request(moment) 的 previous_reaction_messages 渲染。
         convo = self._get_conversation()
         if convo.turns:
             last = convo.turns[-1]

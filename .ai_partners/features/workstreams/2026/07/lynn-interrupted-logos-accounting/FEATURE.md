@@ -6,7 +6,7 @@ description: 修复打断场景下的执行记账缺失：模型输出 N 个 CTM
 milestone: null
 priority: P1
 status: in-progress
-status_note: 代码+单测+真链路集成测试完成;剩实机验证(范围收窄)与 stop_reason/回退路径两个设计遗漏项
+status_note: 代码+真链路单测(17例)完成;持久层注记(回退路径+stop_reason 透出)已实装,打断注记跨 turn/跨进程存活;剩实机 smoke(范围收窄)
 title: Lynn Interrupted Logos Accounting
 updated: '2026-07-16'
 ---
@@ -159,7 +159,11 @@ user_input 路径丢了它）。
       normal 轮零注入 / live 轮注入）—— 20 例，全部通过
 - [x] 真链路集成测试：真 CTMLShell + PyChannel + shell.clear() 打断,验证
       Interpretation 记账 + lynn stash→report 全链
-      （`tests/ghosts/test_interrupted_logos_integration.py`,5 例,全量 33 passed）
+      （2026-07-16 已并入 `tests/ghosts/test_interrupted_logos.py`,全部场景
+      真链路构造,17 例）
+- [x] 持久层注记（回退路径 + stop_reason 透出,2026-07-16）：model_history
+      的 user_input 分支渲染 `previous_reaction_messages()`,打断注记跨
+      turn/跨进程存活,详见同日 Implementation Note
 - [ ] 实机打断验证（范围已收窄,见 2026-07-16 note）：mindflow abort 真实触发路径 +
       `_articulate_loop`/`_action_loop` 并发下 save_model_request 实际时序
 
@@ -283,3 +287,28 @@ c 执行中 `await shell.clear()`(与 ghost_runtime `_check_abort_and_clear` →
   哪条用户操作路径能触发(Ctrl+G 已回滚,见 auto-memory);
 - `_articulate_loop` / `_action_loop` 真并发下 `save_model_request` 的实际时序
   (LLM 流结束时 interpreter 是否必然已创建 —— 静态推演"几乎必然",实机确认)。
+### 2026-07-16 持久层注记实装(回退路径 + stop_reason 透出,解除 "turn N+2 复发")
+
+问题:stash 的精确 report 是 pop 一次性消费,只在 turn N+1 注入;N+2 起
+`model_history()` 重建又是干净的完整 logos,幻觉复发;跨进程重启 stash 全空。
+
+机制核实(源码):`ghost_runtime._action_loop` L399 **每轮**(不只打断轮)
+`action.outcome(*interpretation.as_messages(), ...)` → `stop_at_outcome()` →
+`Reaction.messages` → 随下一轮 moment_json 落盘。as_messages = 状态计数
+(打断轮含 "Stop Reason: interrupted")+ 命令结果消息(interpreter.py L171
+"运行结果中需要观察的消息体")。live 轮 `to_model_request` 经
+`as_request_messages()` 本就渲染它;唯独 lynn `model_history()` 的
+user_input 短路分支把它连同 stop_reason 一起丢弃。
+
+实装:user_input 分支渲染 `moment.previous_reaction_messages()`
+(messages + stop_reason,`to_content_string()` 与 adapter 同款 tag 包裹),
+顺序 = 精确 report → 持久注记 → user_input。效果:
+
+- 打断注记("Stop Reason: interrupted" + cancelled 计数)每次重建都在,
+  跨 turn、跨进程存活;stash 精确层(点名命令)仍是 N+1 的增强。
+- 顺带修复:正常轮的命令结果消息此前也被短路丢弃 —— 现在历史与模型当轮
+  live 请求看到的内容一致(历史保真是修复而非回归;previous 为空的记录
+  逐字节不变)。
+- 测试:test_persisted_annotation_survives_rebuilds(两次重建,stash 耗尽后
+  注记仍在)/ test_restart_without_stash_still_annotated(新 ghost 实例)/
+  test_stop_reason_rendered / test_normal_turn_status_also_persisted。

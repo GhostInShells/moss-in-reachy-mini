@@ -1,468 +1,450 @@
-"""Lynn Interrupted Logos Accounting 单测 —— _gen_report + model_history 注入。
+"""Lynn Interrupted Logos Accounting 真链路测试。
 
-覆盖：
-1. _gen_report: 不命中/正常轮/终态化守卫/打断命令列表/一次性消费
-2. 场景测试: 真实 CTML 风格的 command 名 + 预定的执行结果 → 验证 report 内容
-3. model_history: 注入 user_input record、注入 moment_json record、正常轮零注入
-4. _stash_interpretation: stash 上限裁剪
-5. articulate 活轮注入
+所有打断场景用真 CTMLShell + PyChannel + 真 CTML + shell.clear() 构造
+(与 ghost_runtime._check_abort_and_clear → stop_interpretation 同路径),
+不手工构造 Interpretation 状态。mock 只出现在 lynn 自身的边界
+(IoC 容器 / conversation store)。
+
+复现 FEATURE.md 的 motivating scenario:N 个命令,执行一部分后被打断,
+ghost 下一轮应能说出哪些命令没执行。
 """
 
-from unittest.mock import MagicMock
+import asyncio
 
 import pytest
+from unittest.mock import MagicMock
+
 from ghoshell_container import IoCContainer
-from ghoshell_moss.core.blueprint.mindflow import Moment
-from ghoshell_moss.core.concepts.interpreter import Interpretation
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
+from ghoshell_moss.core.blueprint.mindflow import Moment, Reaction
+from ghoshell_moss.core.ctml.shell.ctml_shell import new_ctml_shell
+from ghoshell_moss.core.py_channel import PyChannel
+from pydantic_ai.messages import ModelRequest
 
 from framework.apps.conversation.local_store import _TurnRecord
 from MOSS.ghosts.lynn import LynnGhost, LynnMeta
 
+pytestmark = pytest.mark.asyncio
 
-# ── fixtures ──────────────────────────────────────────
+
+# ── 测试 channel ──────────────────────────────────────
 
 
-@pytest.fixture
-def ghost():
-    """Minimal LynnGhost — agent/container mocked, _get_conversation 需 caller 覆写."""
+class ChannelHarness:
+    """真命令集:t 通道(blocking)a/b/d/e 即时、c 慢(started 置位后阻塞在
+    gate);u 通道单独放会抛异常的 f —— blocking 通道里命令报错会自动 cancel
+    队列后续命令(实测),f 必须并行跑才能与打断并存。"""
+
+    def __init__(self) -> None:
+        self.executed: list[str] = []
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+        self.chan = PyChannel(name="t", description="test channel", blocking=True)
+        self.chan_u = PyChannel(name="u", description="failing channel", blocking=True)
+        self._register()
+
+    def reset(self) -> None:
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+
+    def _register(self) -> None:
+        harness = self
+
+        async def a() -> None:
+            harness.executed.append("a")
+
+        async def b() -> None:
+            harness.executed.append("b")
+
+        async def c() -> None:
+            harness.started.set()
+            await harness.gate.wait()
+            harness.executed.append("c")
+
+        async def d() -> None:
+            harness.executed.append("d")
+
+        async def e() -> None:
+            harness.executed.append("e")
+
+        async def f() -> None:
+            raise RuntimeError("boom")
+
+        for fn in (a, b, c, d, e):
+            self.chan.build.command()(fn)
+        self.chan_u.build.command()(f)
+
+
+def mk_shell(harness: ChannelHarness):
+    shell = new_ctml_shell()
+    shell.main_channel.import_channels(harness.chan, harness.chan_u)
+    return shell
+
+
+def mk_ghost(shell) -> LynnGhost:
     meta = LynnMeta(name="test", description="test", soul_path="test.md")
-    agent = MagicMock()
     container = MagicMock(spec=IoCContainer)
-    return LynnGhost(meta=meta, agent=agent, container=container)
+    container.get.return_value = shell
+    return LynnGhost(meta=meta, agent=MagicMock(), container=container)
 
 
-def mk_interp(
-    *,
-    done: bool = True,
-    interrupted: bool = True,
-    cancelled: list[str] | None = None,
-    failed: list[str] | None = None,
-    pending: list[str] | None = None,
-    success: list[str] | None = None,
-) -> Interpretation:
-    """构造 Interpretation 并填充 task 记账字段。"""
-    interp = Interpretation(id="test")
-    interp.done = done
-    interp.interrupted = interrupted
-    if cancelled:
-        interp.cancelled_tasks = {f"c{i}": name for i, name in enumerate(cancelled)}
-    if failed:
-        interp.failed_tasks = {f"f{i}": name for i, name in enumerate(failed)}
-    if pending:
-        interp.pending_tasks = {f"p{i}": name for i, name in enumerate(pending)}
-    if success:
-        interp.success_tasks = {f"s{i}": name for i, name in enumerate(success)}
-    return interp
+async def run_turn(
+    shell, harness: ChannelHarness, ctml: str, *,
+    interrupt: bool, ghost=None, moment_id=None,
+):
+    """模拟 ghost_runtime._stream_execute 一个 turn。
+
+    interrupt=True:等 c 开始执行后 shell.clear()(= 上游 abort 路径)。
+    ghost 非 None 时在 LLM 流结束点(commit 后)stash —— 与
+    save_model_request 的时序一致。
+    """
+    harness.reset()
+    interpreter = await shell.interpreter(kind="append", clear_after_exit=False)
+    interpretation = interpreter.interpretation()
+    async with interpreter:
+        interpreter.feed(ctml)
+        interpreter.commit()
+        await interpreter.wait_compiled()
+
+        # LLM 流结束点:lynn.save_model_request 在此 stash
+        if ghost is not None:
+            ghost._stash_interpretation(moment_id)
+
+        if interrupt:
+            await asyncio.wait_for(harness.started.wait(), timeout=5)
+            await asyncio.wait_for(shell.clear(), timeout=5)
+        else:
+            harness.gate.set()  # c 不阻塞,全部跑完
+            await asyncio.wait_for(interpreter.wait_stopped(), timeout=5)
+    harness.gate.set()  # 清理:释放可能残留的 c
+    return interpretation
 
 
-# ── _gen_report 纯逻辑 ──────────────────────────────
+CTML_5 = "<t:a/><t:b/><t:c/><t:d/><t:e/>"
 
 
-class TestGenReport:
-    """_gen_report 不依赖框架状态，只读 self._interp_stash + interp 字段。"""
+def unexec_section(report: str) -> str:
+    """report 中"未被执行"之后、"失败"段之前的文本。"""
+    tail = report.split("未被执行")[1]
+    return tail.split("执行失败")[0]
 
-    def test_no_moment_id(self, ghost: LynnGhost):
-        """moment_id=None → None"""
-        assert ghost._gen_report(None) is None
 
-    def test_no_stash_entry(self, ghost: LynnGhost):
-        """stash 中无对应 moment_id → None"""
-        ghost._interp_stash["other"] = mk_interp()
-        assert ghost._gen_report("missing") is None
+# ── 框架侧:Interpretation 记账 ────────────────────────
 
-    def test_not_done(self, ghost: LynnGhost):
-        """interpretation 未终态化 → None (保守)"""
-        ghost._interp_stash["m1"] = mk_interp(done=False)
-        assert ghost._gen_report("m1") is None
 
-    def test_not_interrupted(self, ghost: LynnGhost):
-        """正常轮 (interrupted=False) → None"""
-        ghost._interp_stash["m1"] = mk_interp(interrupted=False)
-        assert ghost._gen_report("m1") is None
+class TestInterpretationAccounting:
+    async def test_interrupt_mid_execution(self):
+        """执行 a/b 后 c 执行中打断 → success=2,c/d/e 记为未执行。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            interp = await run_turn(shell, harness, CTML_5, interrupt=True)
 
-    def test_cancelled_only(self, ghost: LynnGhost):
-        """打断轮, cancelled 任务 → shell_report"""
-        ghost._interp_stash["m1"] = mk_interp(
-            cancelled=["shell:cmd1", "shell:cmd2"],
+        assert interp.done is True
+        assert interp.interrupted is True
+        assert harness.executed == ["a", "b"]
+        assert sorted(interp.success_tasks.values()) == ["t:a", "t:b"]
+        # 打断类错误码(INTERRUPTED)归 cancelled 桶,不污染 failed 桶
+        assert not interp.failed_tasks
+        unexecuted = (
+            set(interp.cancelled_tasks.values())
+            | set(interp.pending_tasks.values())
         )
-        report = ghost._gen_report("m1")
+        assert unexecuted == {"t:c", "t:d", "t:e"}
+
+    async def test_failure_cancels_rest_and_is_not_interrupt(self):
+        """CTML 顺序语义:命令真失败 → 后续命令(跨通道也)自动 cancel,
+        整轮落定且 interrupted=False —— 失败轮不属于打断记账的范围。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            interp = await run_turn(
+                shell, harness, "<t:a/><u:f/><t:d/><t:e/>", interrupt=False
+            )
+
+        assert interp.done is True
+        assert interp.interrupted is False
+        assert sorted(interp.success_tasks.values()) == ["t:a"]
+        assert sorted(interp.failed_tasks.values()) == ["u:f"]
+        assert sorted(interp.cancelled_tasks.values()) == ["t:d", "t:e"]
+
+    async def test_normal_completion_not_interrupted(self):
+        """不打断全部执行完 → interrupted=False,success=5。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            interp = await run_turn(shell, harness, CTML_5, interrupt=False)
+
+        assert interp.done is True
+        assert interp.interrupted is False
+        assert sorted(interp.success_tasks.values()) == sorted(
+            ["t:a", "t:b", "t:c", "t:d", "t:e"]
+        )
+        assert not interp.cancelled_tasks
+        assert not interp.failed_tasks
+        assert not interp.pending_tasks
+
+
+# ── lynn 侧:stash → 打断 → report ────────────────────
+
+
+class TestLynnReport:
+    async def test_interrupted_turn_report(self):
+        """打断后 report 列出 c/d/e 未执行、已执行 2 个;a/b 不在未执行列表。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            await run_turn(
+                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
+            )
+            report = ghost._gen_report("m1")
+
         assert report is not None
         assert "<shell_report>" in report
-        assert "shell:cmd1" in report
-        assert "shell:cmd2" in report
-        assert "已取消 2 个" in report
-
-    def test_failed_only(self, ghost: LynnGhost):
-        """打断轮, failed 任务 → shell_report"""
-        ghost._interp_stash["m1"] = mk_interp(failed=["shell:cmd3"])
-        report = ghost._gen_report("m1")
-        assert report is not None
-        assert "shell:cmd3" in report
-
-    def test_pending_only(self, ghost: LynnGhost):
-        """打断轮, pending 任务 → shell_report"""
-        ghost._interp_stash["m1"] = mk_interp(pending=["shell:cmd4"])
-        report = ghost._gen_report("m1")
-        assert report is not None
-        assert "shell:cmd4" in report
-
-    def test_mixed_unexecuted(self, ghost: LynnGhost):
-        """打断轮, 三类未执行合并 → shell_report"""
-        ghost._interp_stash["m1"] = mk_interp(
-            cancelled=["chan_a:cmd1"],
-            failed=["chan_b:cmd2"],
-            pending=["chan_c:cmd3"],
-        )
-        report = ghost._gen_report("m1")
-        assert report is not None
-        for name in ("chan_a:cmd1", "chan_b:cmd2", "chan_c:cmd3"):
-            assert name in report
-
-    def test_consumed_once(self, ghost: LynnGhost):
-        """一次性消费: 第一次返回 report, 第二次 None"""
-        ghost._interp_stash["m1"] = mk_interp(cancelled=["shell:cmd1"])
-        r1 = ghost._gen_report("m1")
-        assert r1 is not None
-        # stash entry 已被 pop
-        assert "m1" not in ghost._interp_stash
-        r2 = ghost._gen_report("m1")
-        assert r2 is None
-
-    def test_success_only_no_unexecuted(self, ghost: LynnGhost):
-        """有 success 但无未执行 → report 说"全部执行完毕"+ counts"""
-        ghost._interp_stash["m1"] = mk_interp(
-            success=["shell:ok1"],
-            interrupted=True,
-        )
-        report = ghost._gen_report("m1")
-        assert report is not None
-        assert "全部命令已执行完毕" in report
-        assert "已执行 1 个" in report
-        assert "未被执行" not in report
-
-    def test_with_success_and_cancelled(self, ghost: LynnGhost):
-        """同时有成功和取消 → report 列未执行 + 统计数据"""
-        ghost._interp_stash["m1"] = mk_interp(
-            success=["shell:done1", "shell:done2"],
-            cancelled=["shell:kill1"],
-            failed=["shell:err1"],
-        )
-        report = ghost._gen_report("m1")
-        assert report is not None
+        for name in ("t:c", "t:d", "t:e"):
+            assert name in unexec_section(report)
         assert "已执行 2 个" in report
-        assert "已取消 1 个" in report
-        assert "失败 1 个" in report
-        assert "shell:kill1" in report
-        assert "shell:err1" in report
-        assert "shell:done1" not in report or report.index("shell:done1") > report.index("未被执行")
+        assert "t:a" not in unexec_section(report)
+        assert "t:b" not in unexec_section(report)
+
+    async def test_failed_turn_no_report(self):
+        """失败轮(非打断):interrupted=False → 零注入。
+        失败反馈走框架 Reaction.messages 通道,不归 shell_report 管。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            await run_turn(
+                shell, harness, "<t:a/><u:f/><t:d/>",
+                interrupt=False, ghost=ghost, moment_id="m1",
+            )
+            assert ghost._gen_report("m1") is None
+
+    async def test_interrupt_before_any_success(self):
+        """首个命令执行中即打断 → 已执行 0 个,全部在未执行名单。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            await run_turn(
+                shell, harness, "<t:c/><t:a/><t:b/>",
+                interrupt=True, ghost=ghost, moment_id="m1",
+            )
+            report = ghost._gen_report("m1")
+
+        assert report is not None
+        assert "已执行 0 个" in report
+        for name in ("t:c", "t:a", "t:b"):
+            assert name in unexec_section(report)
+
+    async def test_normal_turn_no_report(self):
+        """正常轮:stash 命中但 interrupted=False → 零注入。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            await run_turn(
+                shell, harness, CTML_5, interrupt=False, ghost=ghost, moment_id="m1"
+            )
+            assert ghost._gen_report("m1") is None
+
+    async def test_report_consumed_once(self):
+        """终态化后 report 一次性消费:第二次读返回 None。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            await run_turn(
+                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
+            )
+            assert ghost._gen_report("m1") is not None
+            assert ghost._gen_report("m1") is None
+
+    async def test_premature_read_keeps_stash(self):
+        """turn 未终态化时读 → None 且 stash 保留;打断终态化后仍能产出 report。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            harness.reset()
+            interpreter = await shell.interpreter(kind="append", clear_after_exit=False)
+            async with interpreter:
+                interpreter.feed(CTML_5)
+                interpreter.commit()
+                await interpreter.wait_compiled()
+                ghost._stash_interpretation("m1")
+                await asyncio.wait_for(harness.started.wait(), timeout=5)
+
+                # c 执行中,interp 未终态化:读不产报告,也不销毁 stash
+                assert ghost._gen_report("m1") is None
+                assert "m1" in ghost._interp_stash
+
+                await asyncio.wait_for(shell.clear(), timeout=5)
+            harness.gate.set()
+
+            report = ghost._gen_report("m1")
+            assert report is not None
+            assert "t:d" in report
+
+    async def test_no_stash_no_report(self):
+        """LLM 流被取消(没 stash)/ 跨进程重启 → 零注入。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            assert ghost._gen_report(None) is None
+            assert ghost._gen_report("never_stashed") is None
+
+    async def test_stash_uses_live_interpreting(self):
+        """stash 的引用即 shell.interpreting() 的 Interpretation,打断后原位终态化。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            interp = await run_turn(
+                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
+            )
+            assert ghost._interp_stash["m1"] is interp
 
 
-# ── 实机验证场景（给定 CTML + 预定执行结果 → 验 report）───
-#
-# 这些场景模拟真实打断场景：模型输出 N 个 CTML 命令，shell 执行部分后
-# 被打断。不依赖大模型，只验证 Interpretation 记账 → _gen_report 转换
-# 的正确性。
+# ── model_history 注入(真 Interpretation + 真 record)──
 
 
-class TestScenarioShell5Exec3Cancel2:
-    """场景：5 个 shell 命令，执行 3 个后打断，2 个 cancelled。"""
-
-    def test_report_lists_2_cancelled(self, ghost: LynnGhost):
-        ghost._interp_stash["m"] = mk_interp(
-            success=["shell:execute" for _ in range(3)],
-            cancelled=["shell:execute" for _ in range(2)],
-        )
-        r = ghost._gen_report("m")
-        assert "shell:execute" in r
-        assert "已执行 3 个" in r
-        assert "已取消 2 个" in r
-
-    def test_cancelled_names_deduped(self, ghost: LynnGhost):
-        """同名 caller 只列一次。"""
-        ghost._interp_stash["m"] = mk_interp(
-            success=["shell:execute"],
-            cancelled=["shell:execute", "shell:execute"],
-        )
-        r = ghost._gen_report("m")
-        # sorted(set(...)) 去重 → 只有一个
-        assert r.count("shell:execute") == 1
-
-
-class TestScenario3ChannelsMixed:
-    """场景：跨 channel 命令（shell + gesture + speech），部分打断。"""
-
-    def test_shell_only_cancelled(self, ghost: LynnGhost):
-        """只有 shell 命令被取消，gesture/speech 成功。"""
-        ghost._interp_stash["m"] = mk_interp(
-            success=["gesture:smile", "speech:say"],
-            cancelled=["shell:fetch"],
-        )
-        r = ghost._gen_report("m")
-        assert "shell:fetch" in r
-        assert "gesture:smile" not in r or r.index("smile") > r.index("未被执行")
-        assert "speech:say" not in r or r.index("say") > r.index("未被执行")
-        assert "已执行 2 个" in r
-        assert "已取消 1 个" in r
-
-    def test_all_channels_cancelled(self, ghost: LynnGhost):
-        """所有 channel 命令全被取消。"""
-        ghost._interp_stash["m"] = mk_interp(
-            cancelled=["shell:fetch", "gesture:smile", "speech:say"],
-        )
-        r = ghost._gen_report("m")
-        for name in ("shell:fetch", "gesture:smile", "speech:say"):
-            assert name in r
-        assert "已执行 0 个" in r
-        assert "已取消 3 个" in r
-
-
-class TestScenarioInterruptedAtStream:
-    """场景：LLM 流进行中被打断（save_model_request 未跑，无 stash）。"""
-
-    def test_no_record_no_stash(self, ghost: LynnGhost):
-        """无 stash → _gen_report 返回 None。"""
-        assert ghost._gen_report("missing") is None
-
-
-class TestScenarioCrossProcessRestart:
-    """场景：跨进程重启，stash 全丢 → 无 report，零注入。"""
-
-    def test_empty_stash_returns_none(self, ghost: LynnGhost):
-        """stash 为空 → _gen_report 返回 None。"""
-        assert ghost._gen_report("any_moment") is None
-
-    def test_normal_turn_empty_stash(self, ghost: LynnGhost):
-        """正常轮且 stash 空 → model_history 无注入。"""
-        turns = [
-            _TurnRecord(moment_json=Moment(id="m1").model_dump_json(), logos="<ok/>"),
-            _TurnRecord(user_input="继续"),
-        ]
+class TestModelHistoryInjection:
+    def hook_convo(self, ghost: LynnGhost, turns: list[_TurnRecord]) -> None:
         convo = MagicMock()
         convo.config.max_turns = 100
         convo.turns = turns
         ghost._get_conversation = lambda: convo
-        history = ghost.model_history()
-        req = history[2]
-        assert isinstance(req, ModelRequest)
-        assert len(req.parts) == 1
-        assert req.parts[0].content == "继续"
 
+    async def test_report_injected_before_next_user_input(self):
+        """打断轮之后的 user_input 请求最前面注入 shell_report。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            await run_turn(
+                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
+            )
+            self.hook_convo(ghost, [
+                _TurnRecord(
+                    moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
+                ),
+                _TurnRecord(user_input="继续"),
+            ])
+            history = ghost.model_history()
 
-class TestScenarioPurePending:
-    """场景：中断时所有任务仍在 pending（从未开始执行）。"""
-
-    def test_report_says_no_executions(self, ghost: LynnGhost):
-        ghost._interp_stash["m"] = mk_interp(
-            pending=["shell:cmd1", "shell:cmd2"],
-        )
-        r = ghost._gen_report("m")
-        assert "shell:cmd1" in r
-        assert "shell:cmd2" in r
-        assert "已执行 0 个" in r
-
-
-# ── _stash_interpretation ────────────────────────────
-
-
-class TestStashInterpretation:
-    """_stash_interpretation 边界: 容器缺 shell → 不抛; stash 上限裁剪。"""
-
-    def test_skip_when_no_shell(self, ghost: LynnGhost):
-        """container.get(MOSShell) 返回 None → 不抛, stash 不变"""
-        ghost._container.get.return_value = None
-        ghost._stash_interpretation("mom_x")
-        assert len(ghost._interp_stash) == 0
-
-    def test_stash_caps_at_two(self, ghost: LynnGhost):
-        """stash 超过 2 条时淘汰最旧(按 moment_id 字符串序)。"""
-        # 直接注入 3 条
-        for mid in ("mom_a", "mom_b", "mom_c"):
-            ghost._interp_stash[mid] = mk_interp()
-        # 手动触发裁剪
-        if len(ghost._interp_stash) > 2:
-            keys = sorted(ghost._interp_stash.keys())
-            for k in keys[:-2]:
-                ghost._interp_stash.pop(k, None)
-        assert len(ghost._interp_stash) == 2
-        assert "mom_a" not in ghost._interp_stash
-        assert "mom_b" in ghost._interp_stash
-        assert "mom_c" in ghost._interp_stash
-
-
-# ── model_history 注入 ──────────────────────────────
-
-
-class TestModelHistory:
-    """model_history 读取 conversation 记录, 注入 <shell_report>。
-
-    注: 这些 tests 覆盖的是模型见到历史中的打断注入(非 live 轮),
-    live 轮注入在 TestArticulateLive 中覆盖。
-    """
-
-    def build_mock_convo(self, turns: list[_TurnRecord]):
-        convo = MagicMock()
-        convo.config.max_turns = 100
-        convo.turns = turns
-        return convo
-
-    def mk_moment_json(self, mid: str) -> str:
-        return Moment(id=mid).model_dump_json()
-
-    def test_inject_into_user_input(self, ghost: LynnGhost):
-        """打断 AI → user_input: report 注入 user_input 记录前。"""
-        ghost._interp_stash["mom_1"] = mk_interp(cancelled=["shell:c1"])
-        turns = [
-            _TurnRecord(moment_json=self.mk_moment_json("mom_1"), logos="<c1/><c2/>"),
-            _TurnRecord(user_input="继续"),
-        ]
-        ghost._get_conversation = lambda: self.build_mock_convo(turns)
-
-        history = ghost.model_history()
-        # [0] ModelRequest(from mom_1), [1] ModelResponse(logos), [2] ModelRequest(继续)
+        # [0] ModelRequest(m1), [1] ModelResponse(logos), [2] ModelRequest(继续)
         req = history[2]
         assert isinstance(req, ModelRequest)
         assert len(req.parts) == 2
         assert "<shell_report>" in req.parts[0].content
+        assert "t:d" in req.parts[0].content
         assert req.parts[1].content == "继续"
 
-    def test_inject_into_moment_json(self, ghost: LynnGhost):
-        """打断 AI → moment_json: report 注入 moment_json 记录前。"""
-        ghost._interp_stash["mom_1"] = mk_interp(cancelled=["shell:c1"])
-        turns = [
-            _TurnRecord(moment_json=self.mk_moment_json("mom_1"), logos="<c1/>"),
-            _TurnRecord(moment_json=self.mk_moment_json("mom_2")),
-        ]
-        ghost._get_conversation = lambda: self.build_mock_convo(turns)
+    async def test_normal_turn_history_unchanged(self):
+        """正常轮:历史与不注入时逐字节一致(回归面为零)。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            await run_turn(
+                shell, harness, CTML_5, interrupt=False, ghost=ghost, moment_id="m1"
+            )
+            self.hook_convo(ghost, [
+                _TurnRecord(
+                    moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
+                ),
+                _TurnRecord(user_input="继续"),
+            ])
+            history = ghost.model_history()
 
-        history = ghost.model_history()
-        # [0] ModelRequest(mom_1), [1] ModelResponse, [2] ModelRequest(mom_2 with report)
         req = history[2]
         assert isinstance(req, ModelRequest)
-        assert len(req.parts) >= 1
-        assert "<shell_report>" in req.parts[0].content
-
-    def test_normal_turn_no_injection(self, ghost: LynnGhost):
-        """正常轮(stash 无对应) → 零注入, 行为不变。"""
-        # stash 有 mom_1 但记录是 mom_2 (不对齐)
-        ghost._interp_stash["mom_1"] = mk_interp(cancelled=["shell:c1"])
-        turns = [
-            _TurnRecord(moment_json=self.mk_moment_json("mom_2"), logos="<ok/>"),
-            _TurnRecord(user_input="继续"),
-        ]
-        ghost._get_conversation = lambda: self.build_mock_convo(turns)
-
-        history = ghost.model_history()
-        req = history[2]  # user_input
-        assert isinstance(req, ModelRequest)
-        # 未注入: 只有 1 个 part (只有 user_input)
         assert len(req.parts) == 1
         assert req.parts[0].content == "继续"
 
-    def test_multi_turn_middle_knows_prior_interrupt(self, ghost: LynnGhost):
-        """多轮历史: 第三轮知道第二轮打断了。"""
-        ghost._interp_stash["mom_2"] = mk_interp(cancelled=["shell:fail"])
-        turns = [
-            _TurnRecord(moment_json=self.mk_moment_json("mom_1"), logos="<first/>"),
-            _TurnRecord(moment_json=self.mk_moment_json("mom_2"), logos="<second/>"),
-            _TurnRecord(user_input="继续"),
+    # ── 持久层:previous.messages 注记跨重建/跨进程存活 ──
+
+    def turns_with_persisted_reaction(self, interp) -> list[_TurnRecord]:
+        """真实存储形态:turn N+1 的 moment_json.previous 携带框架落盘的
+        interpretation.as_messages()(计数 + Stop Reason: interrupted)。"""
+        reaction = Reaction(moment_id="m1", messages=interp.as_messages())
+        return [
+            _TurnRecord(
+                moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
+            ),
+            _TurnRecord(
+                user_input="继续",
+                moment_json=Moment(id="m2", previous=reaction).model_dump_json(),
+            ),
         ]
-        ghost._get_conversation = lambda: self.build_mock_convo(turns)
 
-        history = ghost.model_history()
-        # history:
-        # [0] ModelRequest(mom_1), [1] ModelResponse(<first/>)
-        # [2] ModelRequest(mom_2 — 此时 prev_moment_id=mom_1, 无 stash → 无 report)
-        # [3] ModelResponse(<second/>)
-        # [4] ModelRequest(继续 — prev_moment_id=mom_2, stash 命中 → 注入)
-        req = history[4]
-        assert isinstance(req, ModelRequest)
-        assert len(req.parts) == 2
-        assert "<shell_report>" in req.parts[0].content
+    async def test_persisted_annotation_survives_rebuilds(self):
+        """首次重建:精确 report + 持久注记;stash 消费后再重建:持久注记仍在
+        (turn N+2 起不复发幻觉)。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            interp = await run_turn(
+                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
+            )
+            self.hook_convo(ghost, self.turns_with_persisted_reaction(interp))
 
+            first = ghost.model_history()[2]
+            assert "<shell_report>" in first.parts[0].content
+            assert "<shell" in first.parts[1].content
+            assert "Stop Reason: interrupted" in first.parts[1].content
+            assert first.parts[-1].content == "继续"
 
-# ── articulate 活轮注入 ──────────────────────────
+            # stash 已被上一次重建 pop —— 持久注记独立存活
+            second = ghost.model_history()[2]
+            texts = [p.content for p in second.parts]
+            assert not any("<shell_report>" in t for t in texts)
+            assert any("Stop Reason: interrupted" in t for t in texts)
+            assert texts[-1] == "继续"
 
+    async def test_restart_without_stash_still_annotated(self):
+        """跨进程重启(stash 全空):持久注记照常注入。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            interp = await run_turn(
+                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
+            )
+            fresh_ghost = mk_ghost(shell)  # 无 stash = 重启后的进程
+            self.hook_convo(fresh_ghost, self.turns_with_persisted_reaction(interp))
+            req = fresh_ghost.model_history()[2]
 
-class TestArticulateLive:
-    """articulate() 中 live 轮注入: 用 conversation 末条 record 查 stash。
+        texts = [p.content for p in req.parts]
+        assert not any("<shell_report>" in t for t in texts)
+        assert any("Stop Reason: interrupted" in t for t in texts)
+        assert any("cancelled: 3" in t for t in texts)
+        assert texts[-1] == "继续"
 
-    注: 真正的 articulate 协程涉及 run_stream, 本测试只验证
-    stash → _gen_report → request.parts.insert(0, report) 这段前置逻辑。
-    """
+    async def test_stop_reason_rendered(self):
+        """previous.stop_reason 非空时透出(此前 user_input 短路丢弃它)。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            reaction = Reaction(moment_id="m1", stop_reason="user aborted")
+            self.hook_convo(ghost, [
+                _TurnRecord(
+                    moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
+                ),
+                _TurnRecord(
+                    user_input="继续",
+                    moment_json=Moment(id="m2", previous=reaction).model_dump_json(),
+                ),
+            ])
+            req = ghost.model_history()[2]
 
-    def build_mock_convo(self, turns: list[_TurnRecord]):
-        convo = MagicMock()
-        convo.config.max_turns = 100
-        convo.turns = turns
-        return convo
+        texts = [p.content for p in req.parts]
+        assert any("<stop_reason" in t and "user aborted" in t for t in texts)
+        assert texts[-1] == "继续"
 
-    def mk_moment_json(self, mid: str) -> str:
-        return Moment(id=mid).model_dump_json()
+    async def test_normal_turn_status_also_persisted(self):
+        """框架每轮(含正常轮)都把 as_messages 送进 Reaction.messages
+        (ghost_runtime L399)——正常轮历史照渲染 done 计数,与 live 轮
+        模型实际看到的请求一致(此前 user_input 短路丢弃)。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+            interp = await run_turn(
+                shell, harness, CTML_5, interrupt=False, ghost=ghost, moment_id="m1"
+            )
+            self.hook_convo(ghost, self.turns_with_persisted_reaction(interp))
+            req = ghost.model_history()[2]
 
-    def test_live_injection_when_stash_matches_last_record(self, ghost: LynnGhost):
-        """末条 record 的 moment_id 命中 stash → report 注入 request 最前。"""
-        ghost._interp_stash["mom_1"] = mk_interp(cancelled=["shell:c1"])
-        turns = [
-            _TurnRecord(moment_json=self.mk_moment_json("mom_1"), logos="<c1/>"),
-        ]
-        ghost._get_conversation = lambda: self.build_mock_convo(turns)
-
-        # 模拟 articulate 的前置逻辑
-        moment = Moment(id="mom_current")
-        request = ghost.to_model_request(moment)
-        convo = ghost._get_conversation()
-        last = convo.turns[-1]
-        last_moment = Moment.model_validate_json(last.moment_json)
-        report = ghost._gen_report(last_moment.id)
-        if report:
-            request.parts.insert(0, TextPart(content=report))
-
-        assert len(request.parts) == 1
-        assert "<shell_report>" in request.parts[0].content
-
-    def test_live_no_injection_when_no_last_record(self, ghost: LynnGhost):
-        """conversation 空 → 不注入, 不抛。"""
-        ghost._interp_stash["mom_1"] = mk_interp(cancelled=["shell:c1"])
-        turns: list[_TurnRecord] = []
-        ghost._get_conversation = lambda: self.build_mock_convo(turns)
-
-        moment = Moment(id="mom_current")
-        request = ghost.to_model_request(moment)
-        convo = ghost._get_conversation()
-        if convo.turns:
-            last = convo.turns[-1]
-            if last.moment_json:
-                last_moment = Moment.model_validate_json(last.moment_json)
-                report = ghost._gen_report(last_moment.id)
-                if report:
-                    request.parts.insert(0, TextPart(content=report))
-
-        assert len(request.parts) == 0  # no injection
-
-    def test_live_stash_consumed_by_model_history_first(self, ghost: LynnGhost):
-        """model_history 已消费 stash → live 轮不重复注入。"""
-        ghost._interp_stash["mom_1"] = mk_interp(cancelled=["shell:c1"])
-        turns = [
-            _TurnRecord(moment_json=self.mk_moment_json("mom_1"), logos="<c1/>"),
-            _TurnRecord(user_input="继续"),
-        ]
-        ghost._get_conversation = lambda: self.build_mock_convo(turns)
-
-        # model_history 先消费 stash
-        ghost.model_history()
-        # 现在 stash 已空
-        assert "mom_1" not in ghost._interp_stash
-
-        # live 轮注入
-        moment = Moment(id="mom_current")
-        request = ghost.to_model_request(moment)
-        convo = ghost._get_conversation()
-        last = convo.turns[-1]
-        assert last.moment_json == ""  # 末条是 user_input, 无 moment_json
-        # user_input 记录无 moment_json → 不走注入分支
-        last_moment = None
-        if last.moment_json:
-            last_moment = Moment.model_validate_json(last.moment_json)
-        report = ghost._gen_report(last_moment.id if last_moment else None)
-        assert report is None  # 不会重复注入
+        texts = [p.content for p in req.parts]
+        assert not any("<shell_report>" in t for t in texts)
+        assert any("done: 5" in t for t in texts)
+        assert not any("Stop Reason" in t for t in texts)
+        assert texts[-1] == "继续"
