@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 22;
+  var VER = 24;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -101,11 +101,16 @@
   function rgba(c, a) { return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + a + ')'; }
   function precess(t) { return 0.10 * Math.sin(t * 0.10) - 0.06; }
 
-  // 倾斜椭圆轨道的半边（front=true 画前段），亮度随深度渐变
+  // 倾斜椭圆轨道的半边（front=true 画前段），亮度随深度渐变。
+  // stroke 批量化：按透明度分 16 档（每半边实际落 ~8 档），同档段合并进
+  // 一条 path 一次 stroke——96 次 stroke/环 → ≤8 次，深度渐变肉眼无差。
+  var RING_BUCKETS = 16;
+  var ringSegs = [];
+  for (var _rb = 0; _rb < RING_BUCKETS; _rb++) ringSegs.push([]);
+
   function ringPass(ctx, cx, cy, R, cosP, sinP, color, width, alphaMax, front) {
-    var steps = 96, prev = null;
-    ctx.lineWidth = width;
-    ctx.lineCap = 'round';
+    var steps = 96, prev = null, prevD = 0;
+    for (var b = 0; b < RING_BUCKETS; b++) ringSegs[b].length = 0;
     for (var i = 0; i <= steps; i++) {
       var a = (i / steps) * 6.283;
       var d = Math.sin(a);
@@ -114,38 +119,62 @@
       var x = cx + px * cosP - py * sinP;
       var y = cy + px * sinP + py * cosP;
       if (prev) {
-        ctx.beginPath();
-        ctx.moveTo(prev[0], prev[1]);
-        ctx.lineTo(x, y);
-        ctx.strokeStyle = rgba(color, alphaMax * (0.30 + 0.70 * (d + 1) / 2));
-        ctx.stroke();
+        // 亮度因子 f ∈ [0.30, 1.00]，映射到档位（用段中点深度）
+        var f = 0.30 + 0.70 * ((d + prevD) / 2 + 1) / 2;
+        var bi = ((f - 0.30) / 0.70 * RING_BUCKETS) | 0;
+        if (bi >= RING_BUCKETS) bi = RING_BUCKETS - 1;
+        ringSegs[bi].push(prev[0], prev[1], x, y);
       }
       prev = [x, y];
+      prevD = d;
+    }
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    for (var b2 = 0; b2 < RING_BUCKETS; b2++) {
+      var segs = ringSegs[b2];
+      if (!segs.length) continue;
+      ctx.beginPath();
+      var lx = NaN, ly = NaN;
+      for (var k = 0; k < segs.length; k += 4) {
+        // 同档连续段共享端点时省掉 moveTo，接成连续折线
+        if (segs[k] !== lx || segs[k + 1] !== ly) ctx.moveTo(segs[k], segs[k + 1]);
+        ctx.lineTo(segs[k + 2], segs[k + 3]);
+        lx = segs[k + 2]; ly = segs[k + 3];
+      }
+      ctx.strokeStyle = rgba(color, alphaMax * (0.30 + 0.70 * (b2 + 0.5) / RING_BUCKETS));
+      ctx.stroke();
     }
   }
 
-  // 轨道上巡游的彗星流光（带渐亮尾迹）
+  // 轨道上巡游的彗星流光（带渐亮尾迹）。
+  // 尾迹 10 段合并成 3 组 stroke——尾迹全长仅 0.35 弧度，3 级宽度/亮度渐变
+  // 与逐段渐变肉眼无差。组边界共享端点，round cap 自然衔接。
+  var COMET_BOUNDS = [0, 4, 7, 10];
+
   function ringComets(ctx, cx, cy, R, cosP, sinP, color, t, front, count, speed) {
+    ctx.lineCap = 'round';
+    var xs = [], ys = [], ds = [];
     for (var j = 0; j < count; j++) {
       var a0 = t * speed + j * 6.283 / count;
       if ((Math.sin(a0 + 0.18) > 0) !== front) continue;
-      var prev = null;
-      ctx.lineCap = 'round';
       for (var s = 0; s <= 10; s++) {
         var a = a0 + s * 0.035;
         var d = Math.sin(a);
         var px = Math.cos(a) * R, py = d * R * YF;
-        var x = cx + px * cosP - py * sinP;
-        var y = cy + px * sinP + py * cosP;
-        if (prev) {
-          ctx.beginPath();
-          ctx.moveTo(prev[0], prev[1]);
-          ctx.lineTo(x, y);
-          ctx.lineWidth = 0.5 + s * 0.18;
-          ctx.strokeStyle = rgba(color, (s / 10) * 0.6 * (0.3 + 0.7 * (d + 1) / 2));
-          ctx.stroke();
-        }
-        prev = [x, y];
+        xs[s] = cx + px * cosP - py * sinP;
+        ys[s] = cy + px * sinP + py * cosP;
+        ds[s] = d;
+      }
+      for (var g = 0; g < 3; g++) {
+        var s0 = COMET_BOUNDS[g], s1 = COMET_BOUNDS[g + 1];
+        ctx.beginPath();
+        ctx.moveTo(xs[s0], ys[s0]);
+        for (var s2 = s0 + 1; s2 <= s1; s2++) ctx.lineTo(xs[s2], ys[s2]);
+        var sm = (s0 + s1) / 2;
+        var dm = ds[sm | 0];
+        ctx.lineWidth = 0.5 + sm * 0.18;
+        ctx.strokeStyle = rgba(color, (sm / 10) * 0.6 * (0.3 + 0.7 * (dm + 1) / 2));
+        ctx.stroke();
       }
     }
   }
@@ -414,35 +443,43 @@
     if (el.textContent !== s) el.textContent = s;
   }
 
-  // ── 面板探活：owner app 死活由客户端周期 fetch /health 感知（agenda/email 共用）──
+  // ── 面板探活：owner app 死活由客户端周期 fetch /health 感知（agenda/email/genimg 共用）──
   // 窗口开着时 app 死掉/复活都要能切换离线卡,一次性 server probe 做不到。
+  // 面板可多实例同场(舞台 panel + 浮卡 panel),按 url 分别节流探活;
   // 5s 自节流 + in-flight 防重入;pane 未挂载时零探测流量。
   function tickPanel() {
-    var el = document.querySelector('.focus-panel');
-    if (!el) return;
-    var st = window.__mossHomePanel || (window.__mossHomePanel = { last: 0, busy: false });
+    var els = document.querySelectorAll('.focus-panel');
+    if (!els.length) return;
+    var reg = window.__mossHomePanel;
+    if (!reg || !reg.byUrl) reg = window.__mossHomePanel = { byUrl: {} };
     var now = Date.now();
-    if (st.busy || now - st.last < 5000) return;
-    var url = el.dataset.panelUrl;
-    if (!url) return;
-    st.busy = true;
-    st.last = now;
-    fetch(url + 'health', { mode: 'no-cors', cache: 'no-store' })
-      .then(function () {
-        st.busy = false;
-        var cur = document.querySelector('.focus-panel');
-        if (cur && cur.classList.contains('panel-offline')) {
-          cur.classList.remove('panel-offline');
-          // 离线期 SSE 已死,重设 src 让 iframe 重连复活
-          var frame = cur.querySelector('.panel-iframe');
-          if (frame) frame.src = cur.dataset.panelUrl;
-        }
-      })
-      .catch(function () {
-        st.busy = false;
-        var cur = document.querySelector('.focus-panel');
-        if (cur) cur.classList.add('panel-offline');
-      });
+    var seen = {};
+    els.forEach(function (el) {
+      var url = el.dataset.panelUrl;
+      if (!url || seen[url]) return;
+      seen[url] = true;
+      var st = reg.byUrl[url] || (reg.byUrl[url] = { last: 0, busy: false });
+      if (st.busy || now - st.last < 5000) return;
+      st.busy = true;
+      st.last = now;
+      fetch(url + 'health', { mode: 'no-cors', cache: 'no-store' })
+        .then(function () {
+          st.busy = false;
+          document.querySelectorAll('.focus-panel').forEach(function (cur) {
+            if (cur.dataset.panelUrl !== url || !cur.classList.contains('panel-offline')) return;
+            cur.classList.remove('panel-offline');
+            // 离线期 SSE 已死,重设 src 让 iframe 重连复活
+            var frame = cur.querySelector('.panel-iframe');
+            if (frame) frame.src = url;
+          });
+        })
+        .catch(function () {
+          st.busy = false;
+          document.querySelectorAll('.focus-panel').forEach(function (cur) {
+            if (cur.dataset.panelUrl === url) cur.classList.add('panel-offline');
+          });
+        });
+    });
   }
 
   // ── 倒计时：deadline 制（免疫隐藏页 setInterval 节流），状态存全局续显 ──
