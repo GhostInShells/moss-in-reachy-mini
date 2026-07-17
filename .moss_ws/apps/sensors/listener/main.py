@@ -802,295 +802,309 @@ async def run_pipeline(
             )
             _last_asr_text = None
             transcript_seq = 0
-            async for result in _iter_with_silence_timeout(asr.recognize(audio_gen), logger):
-                if result.text and (result.text != _last_asr_text or result.is_final):
-                    logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
-                    _last_asr_text = result.text
-                    # 契约①: partial 上屏(全量替换语义, GUI 直接覆盖上一条)
-                    if publish_transcripts and not result.is_final:
-                        transcript_seq += 1
-                        transport.pub_topic(TranscriptTopic(
-                            kind="partial",
-                            text=result.text,
-                            utterance_id=utterance_id,
-                            turn_id=_current_turn_id(mic_window),
-                            channel=role or "primary",
-                            seq=transcript_seq,
-                            ts_start=utterance_started_ts or time.time(),
-                        ))
+            # 逐句 try（volcengine-asr-resilience，纯防御）：任何后端一句识别抛
+            # 异常只丢这一句，不让外层 try 终结整条 pipeline（曾发生：volcengine
+            # _ServerError 穿出 → listener 永久失聪）。合规后端失败不抛异常
+            # （funasr/volcengine 内部有 backoff），这里是未知异常的兜底网，
+            # catch 后同样 backoff 防热转。
+            utterance_failed = False
+            try:
+                async for result in _iter_with_silence_timeout(asr.recognize(audio_gen), logger):
+                    if result.text and (result.text != _last_asr_text or result.is_final):
+                        logger.info("ASR partial: %s (final=%s)", result.text, result.is_final)
+                        _last_asr_text = result.text
+                        # 契约①: partial 上屏(全量替换语义, GUI 直接覆盖上一条)
+                        if publish_transcripts and not result.is_final:
+                            transcript_seq += 1
+                            transport.pub_topic(TranscriptTopic(
+                                kind="partial",
+                                text=result.text,
+                                utterance_id=utterance_id,
+                                turn_id=_current_turn_id(mic_window),
+                                channel=role or "primary",
+                                seq=transcript_seq,
+                                ts_start=utterance_started_ts or time.time(),
+                            ))
 
-                # 基3: 热词硬停 —— partial 命中即发 fast_command 信号(final 也查:
-                # qwen 后端 partial 无文本, final 兜底)。同 utterance 只触发一次:
-                # FunASR partial 是整段重解码, 命中词会在后续 partial 反复出现。
-                # id 用新值(不复用 utterance_id): 同 id 会被 SPEECH_STARTED 的
-                # attention absorb, absorbed impulse 不触发 shell.clear()。
-                if fast_command_enabled and not fast_command_fired and result.text:
-                    matched = _match_fast_command(result.text)
-                    if matched:
-                        fast_command_fired = True
-                        fast_meta = AudioSignal(action=AudioAction.WAKE_WORD)
-                        fast_md = fast_meta.model_dump(
-                            exclude_defaults=True, exclude_none=True
-                        )
-                        fast_md["fast_command"] = "stop"
-                        fast_md["matched"] = matched
-                        if role:
-                            fast_md["channel"] = role
-                        matrix.session.add_signal(Signal(
-                            id=f"{utterance_id}-fast",
-                            name=fast_meta.signal_name(),
-                            priority=Priority.CRITICAL,
-                            messages=[
-                                Message.new().with_content(f"用户喊停：{result.text}")
-                            ],
-                            description=f"Fast command: {matched}",
-                            metadata=fast_md,
-                            complete=True,
-                            stale_timeout=_FAST_COMMAND_STALE_SECONDS,
-                        ))
-                        logger.info(
-                            "基3 fast_command hit: matched=%s text=%r (utterance=%s mono=%.3f)",
-                            matched,
-                            result.text,
-                            utterance_id,
-                            time.monotonic(),
-                        )
-
-                        # 命中瞬间进 interrupted —— backchannel 状态门在插话
-                        # 瞬间关闭, 不等 TTS 边沿(确认音播完要 ~1-2s)。
-                        if interaction_sm is not None:
-                            _apply_interaction(interaction_sm, logger, "interrupt")
-
-                # Emit SPEECH_STARTED on the first intermediate result for
-                # attention preemption (incomplete impulse with interrupt=True).
-                # Streaming backends (volcengine) carry partial text here; batch
-                # backends (qwen) fire an empty onset marker — the action alone
-                # drives barge-in, text arrives with the final.
-                if not result.is_final and not started_emitted:
-                    started_meta = AudioSignal(action=AudioAction.SPEECH_STARTED)
-                    # 契约①: channel=primary|ambient 放 Signal.metadata 顶层
-                    # (裸 dict, 不受 AudioSignal 模型约束), nucleus 按它分流。
-                    started_md = started_meta.model_dump(exclude_defaults=True, exclude_none=True)
-                    if role:
-                        started_md["channel"] = role
-                    sig = Signal(
-                        id=utterance_id,
-                        name=started_meta.signal_name(),
-                        priority=Priority.WARNING,
-                        messages=[Message.new().with_content(result.text)],
-                        description=f"Speech: {result.text}",
-                        metadata=started_md,
-                        complete=False,
-                        stale_timeout=stale_seconds,
-                    )
-                    matrix.session.add_signal(sig)
-                    started_emitted = True
-                    utterance_started_ts = time.time()
-                    logger.info("Emitted SPEECH_STARTED signal (utterance=%s)", utterance_id)
-
-                    if backchannel_enabled:
-                        backchannel_pacer.start(utterance_started_ts)
-
-                    # 无按键部署时兜底进 listening(有按键时已 listening, no-op);
-                    # speaking 中开口 = F1 让位 → interrupted, backchannel 门关。
-                    if interaction_sm is not None:
-                        _apply_interaction(interaction_sm, logger, "speech_started")
-
-                    # T2-5: 广播说话区间起点。对话态首句锚在 mic_open 按键
-                    # 时刻(~0ms 零裸奔), 后续句回溯 lead 补偿 partial 延迟。
-                    if role == "primary":
-                        onset = utterance_started_ts - _SUPPRESS_LEAD
-                        mic_values = mic_window.values() if mic_window is not None else []
-                        if (
-                            mic_values
-                            and mic_values[-1].event == "mic_open"
-                            and mic_values[-1].ts > last_speaking_ended_ts
-                        ):
-                            onset = mic_values[-1].ts
-                        transport.pub_topic(
-                            SpeakingStateTopic(
-                                state="started", utterance_id=utterance_id, ts=onset
+                    # 基3: 热词硬停 —— partial 命中即发 fast_command 信号(final 也查:
+                    # qwen 后端 partial 无文本, final 兜底)。同 utterance 只触发一次:
+                    # FunASR partial 是整段重解码, 命中词会在后续 partial 反复出现。
+                    # id 用新值(不复用 utterance_id): 同 id 会被 SPEECH_STARTED 的
+                    # attention absorb, absorbed impulse 不触发 shell.clear()。
+                    if fast_command_enabled and not fast_command_fired and result.text:
+                        matched = _match_fast_command(result.text)
+                        if matched:
+                            fast_command_fired = True
+                            fast_meta = AudioSignal(action=AudioAction.WAKE_WORD)
+                            fast_md = fast_meta.model_dump(
+                                exclude_defaults=True, exclude_none=True
                             )
-                        )
-                        logger.debug(
-                            "T2-5: published speaking started (utterance=%s onset=%.3f)",
-                            utterance_id,
-                            onset,
-                        )
-
-                # 句中应和: 说话到点且状态机允许则发 backchannel 信号,
-                # ghost 侧 BackchannelNucleus 直发 shell 说短应和。fast_command
-                # 命中的 utterance 已进 interrupted, 状态门自然拦住。
-                if (
-                    backchannel_enabled
-                    and not result.is_final
-                    and started_emitted
-                    and backchannel_pacer.should_fire(
-                        time.time(),
-                        interaction_sm.state if interaction_sm is not None else None,
-                    )
-                ):
-                    bc_meta = AudioSignal(action=AudioAction.WAKE_WORD)
-                    bc_md = bc_meta.model_dump(exclude_defaults=True, exclude_none=True)
-                    bc_md["backchannel"] = "1"
-                    if role:
-                        bc_md["channel"] = role
-                    # id 不复用 utterance_id(同 fast_command: 同 id 会被
-                    # SPEECH_STARTED 的 attention absorb, nucleus 收不到)。
-                    matrix.session.add_signal(Signal(
-                        id=f"{utterance_id}-bc{backchannel_pacer.count}",
-                        name=bc_meta.signal_name(),
-                        priority=Priority.WARNING,
-                        messages=[Message.new().with_content("用户仍在说话, 句中应和")],
-                        description="Backchannel cue",
-                        metadata=bc_md,
-                        complete=True,
-                        stale_timeout=_BACKCHANNEL_STALE_SECONDS,
-                    ))
-                    logger.info(
-                        "Backchannel cue #%d fired (utterance=%s)",
-                        backchannel_pacer.count,
-                        utterance_id,
-                    )
-
-                if result.is_final and result.text:
-                    # If TTS started mid-feed, the generator aborted early.
-                    # The ASR may still return a partial result — drop it.
-                    if abort_event.is_set():
-                        logger.info(
-                            "Gated ASR result — TTS interfered during feed, dropping: %s",
-                            result.text,
-                        )
-                        break
-
-                    # Post-call gate: TTS may have started *after* generator finished
-                    # but before result arrived (narrow race).
-                    if _is_tts_playing(runtime_window, logger):
-                        logger.info(
-                            "Gated ASR result — TTS started during recognition, dropping: %s",
-                            result.text,
-                        )
-                        break
-
-                    # T2-5: ambient 的这句若与 primary 说话区间重叠, 即为主讲
-                    # 声音漏进开放麦 —— 整句丢弃, 不发 SpeechTopic / SPEECH_FINAL。
-                    if speaking_window is not None:
-                        overlap_id = _overlaps_primary_speech(
-                            speaking_window,
-                            utterance_started_ts or (time.time() - _SUPPRESS_LEAD),
-                            time.time(),
-                        )
-                        if overlap_id:
+                            fast_md["fast_command"] = "stop"
+                            fast_md["matched"] = matched
+                            if role:
+                                fast_md["channel"] = role
+                            matrix.session.add_signal(Signal(
+                                id=f"{utterance_id}-fast",
+                                name=fast_meta.signal_name(),
+                                priority=Priority.CRITICAL,
+                                messages=[
+                                    Message.new().with_content(f"用户喊停：{result.text}")
+                                ],
+                                description=f"Fast command: {matched}",
+                                metadata=fast_md,
+                                complete=True,
+                                stale_timeout=_FAST_COMMAND_STALE_SECONDS,
+                            ))
                             logger.info(
-                                "T2-5 suppress: overlaps primary utterance %s, dropping: %s",
-                                overlap_id,
+                                "基3 fast_command hit: matched=%s text=%r (utterance=%s mono=%.3f)",
+                                matched,
+                                result.text,
+                                utterance_id,
+                                time.monotonic(),
+                            )
+
+                            # 命中瞬间进 interrupted —— backchannel 状态门在插话
+                            # 瞬间关闭, 不等 TTS 边沿(确认音播完要 ~1-2s)。
+                            if interaction_sm is not None:
+                                _apply_interaction(interaction_sm, logger, "interrupt")
+
+                    # Emit SPEECH_STARTED on the first intermediate result for
+                    # attention preemption (incomplete impulse with interrupt=True).
+                    # Streaming backends (volcengine) carry partial text here; batch
+                    # backends (qwen) fire an empty onset marker — the action alone
+                    # drives barge-in, text arrives with the final.
+                    if not result.is_final and not started_emitted:
+                        started_meta = AudioSignal(action=AudioAction.SPEECH_STARTED)
+                        # 契约①: channel=primary|ambient 放 Signal.metadata 顶层
+                        # (裸 dict, 不受 AudioSignal 模型约束), nucleus 按它分流。
+                        started_md = started_meta.model_dump(exclude_defaults=True, exclude_none=True)
+                        if role:
+                            started_md["channel"] = role
+                        sig = Signal(
+                            id=utterance_id,
+                            name=started_meta.signal_name(),
+                            priority=Priority.WARNING,
+                            messages=[Message.new().with_content(result.text)],
+                            description=f"Speech: {result.text}",
+                            metadata=started_md,
+                            complete=False,
+                            stale_timeout=stale_seconds,
+                        )
+                        matrix.session.add_signal(sig)
+                        started_emitted = True
+                        utterance_started_ts = time.time()
+                        logger.info("Emitted SPEECH_STARTED signal (utterance=%s)", utterance_id)
+
+                        if backchannel_enabled:
+                            backchannel_pacer.start(utterance_started_ts)
+
+                        # 无按键部署时兜底进 listening(有按键时已 listening, no-op);
+                        # speaking 中开口 = F1 让位 → interrupted, backchannel 门关。
+                        if interaction_sm is not None:
+                            _apply_interaction(interaction_sm, logger, "speech_started")
+
+                        # T2-5: 广播说话区间起点。对话态首句锚在 mic_open 按键
+                        # 时刻(~0ms 零裸奔), 后续句回溯 lead 补偿 partial 延迟。
+                        if role == "primary":
+                            onset = utterance_started_ts - _SUPPRESS_LEAD
+                            mic_values = mic_window.values() if mic_window is not None else []
+                            if (
+                                mic_values
+                                and mic_values[-1].event == "mic_open"
+                                and mic_values[-1].ts > last_speaking_ended_ts
+                            ):
+                                onset = mic_values[-1].ts
+                            transport.pub_topic(
+                                SpeakingStateTopic(
+                                    state="started", utterance_id=utterance_id, ts=onset
+                                )
+                            )
+                            logger.debug(
+                                "T2-5: published speaking started (utterance=%s onset=%.3f)",
+                                utterance_id,
+                                onset,
+                            )
+
+                    # 句中应和: 说话到点且状态机允许则发 backchannel 信号,
+                    # ghost 侧 BackchannelNucleus 直发 shell 说短应和。fast_command
+                    # 命中的 utterance 已进 interrupted, 状态门自然拦住。
+                    if (
+                        backchannel_enabled
+                        and not result.is_final
+                        and started_emitted
+                        and backchannel_pacer.should_fire(
+                            time.time(),
+                            interaction_sm.state if interaction_sm is not None else None,
+                        )
+                    ):
+                        bc_meta = AudioSignal(action=AudioAction.WAKE_WORD)
+                        bc_md = bc_meta.model_dump(exclude_defaults=True, exclude_none=True)
+                        bc_md["backchannel"] = "1"
+                        if role:
+                            bc_md["channel"] = role
+                        # id 不复用 utterance_id(同 fast_command: 同 id 会被
+                        # SPEECH_STARTED 的 attention absorb, nucleus 收不到)。
+                        matrix.session.add_signal(Signal(
+                            id=f"{utterance_id}-bc{backchannel_pacer.count}",
+                            name=bc_meta.signal_name(),
+                            priority=Priority.WARNING,
+                            messages=[Message.new().with_content("用户仍在说话, 句中应和")],
+                            description="Backchannel cue",
+                            metadata=bc_md,
+                            complete=True,
+                            stale_timeout=_BACKCHANNEL_STALE_SECONDS,
+                        ))
+                        logger.info(
+                            "Backchannel cue #%d fired (utterance=%s)",
+                            backchannel_pacer.count,
+                            utterance_id,
+                        )
+
+                    if result.is_final and result.text:
+                        # If TTS started mid-feed, the generator aborted early.
+                        # The ASR may still return a partial result — drop it.
+                        if abort_event.is_set():
+                            logger.info(
+                                "Gated ASR result — TTS interfered during feed, dropping: %s",
                                 result.text,
                             )
                             break
 
-                    # 1. Speaker attribution from the accumulated utterance audio.
-                    #    chunks are already 16kHz int16 — ECAPA's target rate.
-                    pcm16 = (
-                        np.concatenate(utterance_chunks)
-                        if utterance_chunks
-                        else np.zeros(0, dtype=np.int16)
-                    )
-                    pcm_f32 = pcm16.astype(np.float32) / 32768.0
-                    # 声纹归属最多等 _SPEAKER_ATTRIBUTION_TIMEOUT 秒;超时则略过,
-                    # 退为 unknown。wait_for 超时只是不再等待,后台线程仍会跑完
-                    # (无法真正取消 to_thread),但其结果被丢弃,不影响后续。
-                    try:
-                        attribution = await asyncio.wait_for(
-                            asyncio.to_thread(
-                                speaker_service.attribute,
-                                UtteranceAudio(pcm_f32, _ASR_SAMPLE_RATE),
-                            ),
-                            timeout=_SPEAKER_ATTRIBUTION_TIMEOUT,
-                        )
-                        speaker_id = "unknown" if attribution.is_unknown else attribution.speaker_id
-                        speaker_name = "" if attribution.is_unknown else attribution.speaker_name
-                        logger.info(
-                            "Speaker attribution: id=%s name=%s score=%.3f",
-                            speaker_id,
-                            speaker_name,
-                            attribution.score,
-                        )
-                    except asyncio.TimeoutError:
-                        speaker_id = "unknown"
-                        speaker_name = ""
-                        logger.warning(
-                            "Speaker attribution timed out after %.0fms, skipping",
-                            _SPEAKER_ATTRIBUTION_TIMEOUT * 1000,
-                        )
-
-                    # T2-4: ambient 匿名观众可读命名。匿名 cluster 只有 id,
-                    # 消息合并进脑后慢脑分不清"现场旁人"与主讲人 —— 给 ambient
-                    # 通道的匿名说话人一个可读名。cluster 序号→现场观众N(同会话
-                    # 两个陌生观众自动分开), 无法归属→现场旁人。已登记者保留真名。
-                    if role == "ambient" and not speaker_name:
-                        if speaker_id.startswith("cluster:"):
-                            idx = speaker_id.rsplit(":", 1)[-1]
-                            speaker_name = (
-                                f"现场观众{int(idx) + 1}" if idx.isdigit() else "现场观众"
+                        # Post-call gate: TTS may have started *after* generator finished
+                        # but before result arrived (narrow race).
+                        if _is_tts_playing(runtime_window, logger):
+                            logger.info(
+                                "Gated ASR result — TTS started during recognition, dropping: %s",
+                                result.text,
                             )
-                        else:
-                            speaker_name = "现场旁人"
+                            break
 
-                    # 2. Publish SpeechTopic
-                    speech_topic = SpeechTopic(
-                        text=result.text,
-                        speaker_id=speaker_id,
-                        speaker_name=speaker_name,
-                        role="human",
-                        timestamp=time.monotonic(),
-                    )
-                    # 契约①: SpeechTopic 是 pydantic extra=ignore, 加不了 channel
-                    # 字段(接收端 validate 会丢), 借 meta.creator(自由字符串,
-                    # 语义就是 topic 创建者)携带通道标签。
-                    if role:
-                        speech_topic.meta.creator = f"listener/{role}"
-                    transport.pub_topic(speech_topic)
-                    logger.info("Published SpeechTopic: %s", result.text)
+                        # T2-5: ambient 的这句若与 primary 说话区间重叠, 即为主讲
+                        # 声音漏进开放麦 —— 整句丢弃, 不发 SpeechTopic / SPEECH_FINAL。
+                        if speaking_window is not None:
+                            overlap_id = _overlaps_primary_speech(
+                                speaking_window,
+                                utterance_started_ts or (time.time() - _SUPPRESS_LEAD),
+                                time.time(),
+                            )
+                            if overlap_id:
+                                logger.info(
+                                    "T2-5 suppress: overlaps primary utterance %s, dropping: %s",
+                                    overlap_id,
+                                    result.text,
+                                )
+                                break
 
-                    # 契约①: final 定稿, 与 SpeechTopic 同时发出
-                    if publish_transcripts:
-                        transcript_seq += 1
-                        transport.pub_topic(TranscriptTopic(
-                            kind="final",
+                        # 1. Speaker attribution from the accumulated utterance audio.
+                        #    chunks are already 16kHz int16 — ECAPA's target rate.
+                        pcm16 = (
+                            np.concatenate(utterance_chunks)
+                            if utterance_chunks
+                            else np.zeros(0, dtype=np.int16)
+                        )
+                        pcm_f32 = pcm16.astype(np.float32) / 32768.0
+                        # 声纹归属最多等 _SPEAKER_ATTRIBUTION_TIMEOUT 秒;超时则略过,
+                        # 退为 unknown。wait_for 超时只是不再等待,后台线程仍会跑完
+                        # (无法真正取消 to_thread),但其结果被丢弃,不影响后续。
+                        try:
+                            attribution = await asyncio.wait_for(
+                                asyncio.to_thread(
+                                    speaker_service.attribute,
+                                    UtteranceAudio(pcm_f32, _ASR_SAMPLE_RATE),
+                                ),
+                                timeout=_SPEAKER_ATTRIBUTION_TIMEOUT,
+                            )
+                            speaker_id = "unknown" if attribution.is_unknown else attribution.speaker_id
+                            speaker_name = "" if attribution.is_unknown else attribution.speaker_name
+                            logger.info(
+                                "Speaker attribution: id=%s name=%s score=%.3f",
+                                speaker_id,
+                                speaker_name,
+                                attribution.score,
+                            )
+                        except asyncio.TimeoutError:
+                            speaker_id = "unknown"
+                            speaker_name = ""
+                            logger.warning(
+                                "Speaker attribution timed out after %.0fms, skipping",
+                                _SPEAKER_ATTRIBUTION_TIMEOUT * 1000,
+                            )
+
+                        # T2-4: ambient 匿名观众可读命名。匿名 cluster 只有 id,
+                        # 消息合并进脑后慢脑分不清"现场旁人"与主讲人 —— 给 ambient
+                        # 通道的匿名说话人一个可读名。cluster 序号→现场观众N(同会话
+                        # 两个陌生观众自动分开), 无法归属→现场旁人。已登记者保留真名。
+                        if role == "ambient" and not speaker_name:
+                            if speaker_id.startswith("cluster:"):
+                                idx = speaker_id.rsplit(":", 1)[-1]
+                                speaker_name = (
+                                    f"现场观众{int(idx) + 1}" if idx.isdigit() else "现场观众"
+                                )
+                            else:
+                                speaker_name = "现场旁人"
+
+                        # 2. Publish SpeechTopic
+                        speech_topic = SpeechTopic(
                             text=result.text,
-                            utterance_id=utterance_id,
-                            turn_id=_current_turn_id(mic_window),
-                            channel=role or "primary",
-                            seq=transcript_seq,
-                            ts_start=utterance_started_ts,
-                        ))
+                            speaker_id=speaker_id,
+                            speaker_name=speaker_name,
+                            role="human",
+                            timestamp=time.monotonic(),
+                        )
+                        # 契约①: SpeechTopic 是 pydantic extra=ignore, 加不了 channel
+                        # 字段(接收端 validate 会丢), 借 meta.creator(自由字符串,
+                        # 语义就是 topic 创建者)携带通道标签。
+                        if role:
+                            speech_topic.meta.creator = f"listener/{role}"
+                        transport.pub_topic(speech_topic)
+                        logger.info("Published SpeechTopic: %s", result.text)
 
-                    # 3. Emit AudioSignal (SPEECH_FINAL) to mindflow
-                    audio_meta = AudioSignal(
-                        action=AudioAction.SPEECH_FINAL,
-                        speech_topic=speech_topic,
-                    )
-                    final_md = audio_meta.model_dump(exclude_defaults=True, exclude_none=True)
-                    if role:
-                        final_md["channel"] = role
-                    sig = Signal(
-                        id=utterance_id,
-                        name=audio_meta.signal_name(),
-                        priority=Priority.WARNING,
-                        messages=[Message.new("speech", name=speaker_name or None).with_content(result.text)],
-                        description=f"Speech: {result.text}",
-                        metadata=final_md,
-                        complete=True,
-                        stale_timeout=stale_seconds,
-                    )
-                    matrix.session.add_signal(sig)
-                    logger.info("Emitted SPEECH_FINAL signal (utterance=%s)", utterance_id)
-                    utterance_published = True
+                        # 契约①: final 定稿, 与 SpeechTopic 同时发出
+                        if publish_transcripts:
+                            transcript_seq += 1
+                            transport.pub_topic(TranscriptTopic(
+                                kind="final",
+                                text=result.text,
+                                utterance_id=utterance_id,
+                                turn_id=_current_turn_id(mic_window),
+                                channel=role or "primary",
+                                seq=transcript_seq,
+                                ts_start=utterance_started_ts,
+                            ))
 
-                    # final 落定 → thinking(backchannel 门关, 等 TTS 边沿续走)
-                    if interaction_sm is not None:
-                        _apply_interaction(interaction_sm, logger, "final")
-                    break
+                        # 3. Emit AudioSignal (SPEECH_FINAL) to mindflow
+                        audio_meta = AudioSignal(
+                            action=AudioAction.SPEECH_FINAL,
+                            speech_topic=speech_topic,
+                        )
+                        final_md = audio_meta.model_dump(exclude_defaults=True, exclude_none=True)
+                        if role:
+                            final_md["channel"] = role
+                        sig = Signal(
+                            id=utterance_id,
+                            name=audio_meta.signal_name(),
+                            priority=Priority.WARNING,
+                            messages=[Message.new("speech", name=speaker_name or None).with_content(result.text)],
+                            description=f"Speech: {result.text}",
+                            metadata=final_md,
+                            complete=True,
+                            stale_timeout=stale_seconds,
+                        )
+                        matrix.session.add_signal(sig)
+                        logger.info("Emitted SPEECH_FINAL signal (utterance=%s)", utterance_id)
+                        utterance_published = True
+
+                        # final 落定 → thinking(backchannel 门关, 等 TTS 边沿续走)
+                        if interaction_sm is not None:
+                            _apply_interaction(interaction_sm, logger, "final")
+                        break
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Recognition failed for this utterance, dropping (pipeline stays up)"
+                )
+                utterance_failed = True
 
             # T2-5: 关窗 —— final 落定 / TTS abort / mic_mute flush / 静音超时
             # 一律关, 不关会让 ambient 把后续旁人话语全误压。
@@ -1104,6 +1118,11 @@ async def run_pipeline(
                     )
                 )
                 logger.debug("T2-5: published speaking ended (utterance=%s)", utterance_id)
+
+            # 逐句 try 的 backoff: 后端异常穿出契约(不合规路径)时防热转,
+            # 对齐 funasr _CONNECT_FAIL_BACKOFF 口径。
+            if utterance_failed:
+                await asyncio.sleep(1.0)
 
             # Cooldown: after publishing a speech result, wait briefly for the
             # ghost to start TTS so the pre-call gate can block the next ASR

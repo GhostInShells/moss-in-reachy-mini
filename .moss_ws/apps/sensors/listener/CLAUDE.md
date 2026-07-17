@@ -171,9 +171,11 @@ free.
   随机重触发; 内部状态机 != listening 时不触发也不推进 due) 发
   name="audio" 信号 (metadata.backchannel="1"、Priority.WARNING、
   complete、stale 1.5s、id=`{utterance_id}-bc{n}` 防 absorb)。消费者是
-  ghost 侧 BackchannelNucleus (src/framework/mindflow/backchannel_nucleus.py)
-  —— 不产 impulse 直发 shell 说短应和 (嗯/对/是的, 词池禁含停止热词
-  子串); FillerAudioNucleus 同样有挡板。`LISTENER_BACKCHANNEL_ENABLE=0`
+  ghost 侧 FillerAudioNucleus (src/framework/mindflow/filler_audio_nucleus.py,
+  backchannel-impulse-native): 信号折算成 bc impulse —— 借 SPEECH_STARTED
+  attention 的同 id absorb 通道 (complete + effort='none' + strength=1 +
+  非空 logos) t0 说短应和 (嗯/对/是的, 词池禁含停止热词子串), 全程走
+  mindflow 仲裁。`LISTENER_BACKCHANNEL_ENABLE=0`
   关闭。Pacer 单测: `tests/test_backchannel_pacer.py`。
 - `LANGUAGE=Chinese|English` forces the qwen/funasr backend's language (else auto).
 - qwen VAD knobs live at the top of `qwen_asr_engine.py`.
