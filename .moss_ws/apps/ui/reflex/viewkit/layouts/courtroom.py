@@ -78,7 +78,6 @@ class CourtroomState(rx.ComponentState, LayoutMixin):
     - timer_state: str       → set (格式 "stopped:0" / "running:60")
     - title / sub_title: str → set
 
-    仅飞书 Topic 写入（Ghost 不应操作）：
     - danmaku_text / danmaku_emphasis / danmaku_system: list[str]
     """
 
