@@ -433,14 +433,14 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             self._file_paths[path] = ch_file
 
         # 课程级 meta
-        description = fm.get("description", course_name)
+        description = fm.get("description", "")
         meta_path = f"{course_name}/_meta"
         course_info = CourseResourceInfo(
             host=self._host,
             path=meta_path,
             description=description,
             course_name=course_name,
-            title=description,
+            title=course_name,
             total_duration=fm.get("total_duration", ""),
             chapter_count=len(chapters),
             knowledge=knowledge,

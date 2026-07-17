@@ -87,9 +87,9 @@ async def _build_available(storage: CourseResourceStorage) -> dict[str, CourseMe
         if info.chapter_id:
             continue
         result[info.course_name] = CourseMeta(
-            title=info.title,
             chapter_count=info.chapter_count,
             duration=info.total_duration,
+            description=info.description,
         )
     return result
 

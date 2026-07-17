@@ -26,16 +26,15 @@ class Chapter:
 @dataclass
 class CourseMeta:
     """启动时扫描的轻量元信息，不加载章节内容。"""
-    title: str
     chapter_count: int
     duration: str
+    description: str = ""
 
 
 @dataclass
 class Course:
-    """完整课程数据。name 是课程目录名——唯一身份标识；title 只作展示。"""
+    """完整课程数据。name 是课程目录名——唯一身份，也是展示名。"""
     name: str
-    title: str
     knowledge: str         # COURSE.md body（AIOS 知识背景）
     chapters: dict[str, Chapter]
     ordered_ids: list[str]
@@ -109,7 +108,6 @@ async def load_course(storage, name: str) -> Course:
 
     return Course(
         name=name,
-        title=course_meta.title,
         knowledge=course_meta.knowledge,
         chapters=chapters,
         ordered_ids=[c.id for c in ordered],

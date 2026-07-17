@@ -133,9 +133,9 @@ async def _scan_from_storage(storage: CourseResourceStorage) -> dict[str, Course
         if info.chapter_id:
             continue  # 跳过章节级 meta，只看课程级
         result[info.course_name] = CourseMeta(
-            title=info.title,
             chapter_count=info.chapter_count,
             duration=info.total_duration,
+            description=info.description,
         )
     return result
 
@@ -260,7 +260,7 @@ def build_moshi_channel(
         # default 不在 STATE_GLYPHS 中 → 空态名：无内容时整枚隐藏，挂内容时只显标题
         window.set_state_glyph(
             STATE_GLYPHS.get(active_glyph, ""),
-            course.title if course else "",
+            course.name if course else "",
         )
 
     def _glyph_hook(state_name: str):
@@ -297,8 +297,9 @@ def build_moshi_channel(
             lines = []
             for name, meta in available.items():
                 marker = " ◀ 当前" if (course and name == _course_name()) else ""
+                desc = f" — {meta.description}" if meta.description else ""
                 lines.append(
-                    f"  {name}: {meta.title}（{meta.chapter_count}章, {meta.duration}）{marker}"
+                    f"  {name}（{meta.chapter_count}章, {meta.duration}）{marker}{desc}"
                 )
             courses_str = "\n".join(lines)
         else:
@@ -314,32 +315,18 @@ def build_moshi_channel(
         return Message.new("moshi_state", name=name).with_content(_read_state(name))
 
     async def _overview() -> Message:
-        # 概况（渲染视图）：从 storage 读磁盘，保证与 editor 写入后的状态一致。
+        # 概况（渲染视图）：name 即展示名，knowledge 从 _load_course 加载。
         # 单章课不渲染章节索引（唯一章无索引价值）。
         if not course:
             return Message.new("moshi_overview").with_content("（未加载课程）")
-        try:
-            item = await storage.get(f"{course.name}/_meta")
-            if item is not None:
-                raw = await item.get()
-                fm, knowledge = _split_frontmatter(raw)
-                title = fm.get("description") or course.title
-            else:
-                title = course.title
-                knowledge = course.knowledge
-        except Exception:
-            _log.exception("_overview 读盘失败")
-            return Message.new("moshi_overview").with_content(
-                f"【当前剧本】{course.title}（磁盘读取失败，请检查 storage 状态）"
-            )
-        overview = f"【当前剧本】{title}\n"
+        overview = f"【当前剧本】{course.name}\n"
         if len(course.ordered_ids) > 1:
             chapters_summary = "\n".join(
                 f"  {course.chapters[i].order}. {course.chapters[i].title}"
                 for i in course.ordered_ids
             )
             overview += f"【章节索引】\n{chapters_summary}\n"
-        overview += f"\n{knowledge}"
+        overview += f"\n{course.knowledge}"
         return Message.new("moshi_overview").with_content(overview)
 
     async def _detail() -> Message | None:

@@ -8,8 +8,9 @@ milestone: null
 priority: P1
 status: in-progress
 status_note: 第二轮落地：详文双轨契约（钉资产不钉API）+ 模板拆 templates/ 懒加载 + narrating/following 消费端接线，68
-  测试全过；Decision 1/2/3 全部落地（app + framework），description 可选、撞车查重删除、建课自动加载、
-  unload 自动卸载，69 测试全过；待真机验收草演落盘与重讲复现
+  测试全过；Decision 1/2/3 全部落地（app + framework + 统一命名），name 唯一身份、description 可选、
+  撞车查重删除、建课自动加载、unload 自动卸载、Course.title/CourseMeta.title 删除，69 测试全过；待真机
+  验收草演落盘与重讲复现
 title: moshi 流程优化
 updated: '2026-07-17'
 ---
@@ -188,7 +189,11 @@ create_course 懒加载——改模板即生效，不必重启 app，与 states/
 	    空值回退课程名、撞车查重删除、docstring/注释去反查语汇）、
 	    `tests/test_course_write.py`（`test_create_course_duplicate_description`
 	    → `test_create_course_same_description_no_longer_conflicts`）；
-	  app + 框架测试合计 69 全过。
+	- 改动（统一命名 name-only，07-17）：`course.py`（`Course.title`/`CourseMeta.title` 删除，
+	  `CourseMeta.description` 新增）、`main.py`（`_overview` 不再读盘取 description 做标题、
+	  `_refresh_glyph`/`context_messages` 用 `course.name`、`_scan_from_storage` 存 description）、
+	  `src/framework/resources/course.py`（课程级 `title=course_name`、`description` 回退值清空）、
+	  `tests/test_state_machine.py`（`CourseMeta` 构造去 title）；69 测试全过。
 - **待验证**：真机跑一遍"备新课→大纲上屏协商→草演→按新格式落盘→切
   narrating 重讲→following 对位跟随"，逐条验收；重点看：①模型会不会把
   【指示】念出声；②草演落盘是否真的三件套齐全；③following 对位是否成立。
