@@ -8,6 +8,7 @@ apps:
 - web/*
 - im/*
 - utility/*
+- genkits/*
 bringup_apps: [
     # "tools/screen_capture",
     "ui/reflex",
@@ -15,12 +16,11 @@ bringup_apps: [
     # "im/feishu",
     # "sensors/audio_capture", 
     # "sensors/listener",
-#    "games/ai_eye", 
-    # "sensors/vision",
     "web/resource_server",
     "tools/audio_player",
     "utility/reminder",
-    "utility/email"
+    "utility/email",
+    "genkits/image"
 ]
 ctml_version: ''
 description: show模式
