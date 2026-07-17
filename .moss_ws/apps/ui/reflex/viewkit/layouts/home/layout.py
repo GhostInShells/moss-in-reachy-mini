@@ -46,12 +46,12 @@ import logging
 from pathlib import Path
 
 import reflex as rx
-from PIL import Image
 
 from viewkit.events import (
     AppendEvent,
     ClearEvent,
     EventModel,
+    ImageLocator,
     PopEvent,
     RemoveEvent,
     ReplaceEvent,
@@ -83,7 +83,7 @@ logger = logging.getLogger(__name__)
 _SCENE_DEPS = [
     "focus", "boost", "arrival", "panes",
     "texts", "images", "diagrams", "charts",
-    "videos", "web_urls", "folders", "folder_views", "timer",
+    "videos", "web_urls", "folders", "folder_views", "timer", "float_panels",
 ]
 
 _ASSETS = Path(__file__).parent
@@ -175,7 +175,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
 
     # 内容实例列表:每个元素 = 一个窗口
     texts: list[str] = []
-    images: list[Image.Image] = []
+    # 存资源 URL 而非 PIL 对象:大图 base64 进 websocket 增量会拖垮传输
+    images: list[ImageLocator] = []
     # 结构图:Mermaid 源码(流程图/思维导图/时序图…),客户端乐观重渲染
     diagrams: list[str] = []
     # 数据图:ECharts option(折线/饼/雷达…),整 spec 原子投放。
@@ -188,6 +189,10 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
 
     # 倒计时:"秒" 或 "秒:标签"(如 "300:泡面");前端 deadline 制走字,归零脉冲
     timer: str = ""
+
+    # 激活中的悬浮面板 id(如 "genimg"):值 = float tier 的 panel pane id,
+    # 挂/收进度卡即 append/remove。字段按机制命名,不绑生图语义。
+    float_panels: list[str] = []
 
     # 滚动命令:"实例id 方向",方向 down|up|top|bottom(如 "text:0 down");
     # 前端执行后停在目标位置,值本身只记录最后一次滚动操作
@@ -372,11 +377,27 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
         return self._aux_panes()
 
     def _float_panes(self) -> list[AuxItem]:
-        """悬浮级常驻卡:timer 活跃即在场(全景态也浮着),被 boost 上台时让位。"""
-        if not self.timer or "timer" in self._stage_ids():
-            return []
-        label = next((p.label for p in self.panes if p.id == "timer"), "计时器")
-        return [AuxItem(id="timer", kind="timer", index=-1, field="timer", label=label)]
+        """悬浮级常驻卡:活跃即在场(全景态也浮着),被 boost 上台时让位。
+
+        两个触发源:timer 值驱动(内容即字段值,保持特判);float_panels
+        引用驱动(内容在 app 面板页里,字段只存 pane id)。
+        """
+        on_stage = set(self._stage_ids())
+        items: list[AuxItem] = []
+        if self.timer and "timer" not in on_stage:
+            label = next((p.label for p in self.panes if p.id == "timer"), "计时器")
+            items.append(AuxItem(id="timer", kind="timer", index=-1, field="timer", label=label))
+        for pid in self.float_panels:
+            if pid in on_stage:
+                continue
+            spec = next((p for p in self.panes if p.id == pid and p.kind == "panel"), None)
+            if spec is None:
+                continue  # 未注册 id:不渲染,快照里字段值原样可见,AI 自纠
+            items.append(AuxItem(
+                id=spec.id, kind="panel", index=-1, field="float_panels",
+                label=spec.label, url=spec.url,
+            ))
+        return items
 
     @rx.var(deps=_SCENE_DEPS)
     def float_panes(self) -> list[AuxItem]:

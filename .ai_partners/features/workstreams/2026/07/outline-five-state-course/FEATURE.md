@@ -70,6 +70,17 @@ updated: '2026-07-16'
   代价：v0 让出零代码，switch_state 约 30 行 channel 增量；换来状态文件不随课程复制、
   章节号回归剧情坐标（channel state 与 chapter id 两个观测点各自变纯）、
   换手位置免费保持、Observe 返回纪律全文钉状态解漂移。
+- **机制选型推翻：改用框架 StatefulChannel**（2026-07-16，推翻本 feature 原
+  "手写命令，不用框架 StatefulChannel"选型；落地见跟进 feature `moshi-stateful-channel`）：
+  原反对理由"拆五个 ChannelState 得让剧情数据穿过状态对象边界"不成立——五态用
+  `new_channel_state()` 在 `build_moshi_channel()` 里以闭包定义，剧情槽
+  （course/current_id nonlocal）照旧共享不穿边界；框架 main_state（公共命令+context）
+  + 五 ChannelState（各自纪律 md + 专属命令）恰是两轴正交的结构落地，
+  "复活条件（指令集分化）"提前兑现。接受的内建取舍：switch_state 返回固定文案
+  （非纪律全文）、同名切换 no-op、内建不可覆盖——上一条"Observe 返回纪律全文钉状态"
+  红利**改由激活态 context_messages 每轮常驻注入兼代**（钉状态效果保留，幂等重钉
+  探针丢失）；状态清单+当前状态名归框架 `<states>` 块；`stop_current_state` 藏不掉
+  靠 md 纪律封印。
 - **显式口令驱动转移**：口令有限集合（开始讲 X / 我先讲 / 备一下 X /
   从头走一遍 / 我来讲 / 你来讲 / 这个你答 / 聊聊 X / 我们聊聊 / 继续讲 /
   退出课程 / 今天到这），写进出口表。
@@ -260,6 +271,12 @@ updated: '2026-07-16'
      具体剧本（人拍板），list-assets 机制不上。
 
 进行中（2026-07-16 试运行反馈轮，方案已议、落地待终确认）：
+
+7.5. **状态机迁移到框架 StatefulChannel（2026-07-16，独立 feature 跟进）**：
+   本 feature 的"机制选型：手写命令"决策推翻（见 Key Decisions），迁移实施、
+   取舍记录与真链路状态机测试（tests/test_state_machine.py，12 用例）全部由
+   `moshi-stateful-channel` feature 承载；SWITCH_STATE_AND_WRITE.md 第四节
+   选型结论已重写，原手写实现小节标注考古。
 
 8. **试运行三问题与写通道传输层修正**（试点课起跑前的拦路修缮；
    问题 ①③ 方案已拍板待实施，问题 ② 推荐方案待终确认）：

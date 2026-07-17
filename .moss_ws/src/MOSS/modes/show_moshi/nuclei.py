@@ -7,6 +7,7 @@ from framework.mindflow.backchannel_nucleus import BackchannelNucleusMeta
 from framework.mindflow.fast_command_nucleus import FastCommandNucleusMeta
 from framework.mindflow.filler_audio_nucleus import FillerAudioNucleusMeta
 from framework.mindflow.greeting_nucleus import GreetingNucleusMeta
+from ghoshell_moss.core.mindflow.command_nucleus import CommandNucleusMeta
 
 # 音频感知核 — 消费 listener 发出的 SPEECH_STARTED/SPEECH_FINAL 信号。
 # 没有它语音信号在 Mindflow 层无核消费会被静默丢弃。filler 变体在大模型思考前
@@ -28,3 +29,8 @@ backchannel_nucleus_factory = BackchannelNucleusMeta()
 # 冷启动(会话第一句 ~9s)烧在没人等的启动阶段。不消费信号、不进仲裁、
 # 不触发云端 LLM; 置空 STARTUP_GREETING 关闭。
 greeting_nucleus_factory = GreetingNucleusMeta()
+
+# 命令感知核 — 把「不过大脑」的 command signal（如 <editor:pin .../>）转成
+# command_only 冲动直接进动作环，跳过 LLM。moshi 备课态进出时靠它 pin/unpin
+# 可编辑课程文件。未登记则 command 信号在 Mindflow 层无核消费被静默丢弃。
+command_nucleus_factory = CommandNucleusMeta()

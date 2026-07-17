@@ -12,22 +12,37 @@
 #    from MOSS.manifests.channels import main
 #    # 在 main 上追加改造...
 
-from ghoshell_moss import new_default_shell_main_channel
 from ghoshell_moss.channels.app_store_channel import AppStoreChannel
 from ghoshell_moss.channels.mac_channel import new_mac_control_channel
 from ghoshell_moss.channels.terminal_channel import new_terminal_channel
 from ghoshell_moss.channels.mermaid_draw import new_mermaid_channel
 from ghoshell_moss.channels.web_bookmark import new_web_bookmark_channel
-from framework.identity import identity_chan
+from ghoshell_moss.contracts.workspace import Workspace
 
-main = new_default_shell_main_channel()
+from framework.channels.editor import (
+    WorkspaceFileResolver,
+    build_editor_channel,
+)
+
+from MOSS.manifests.channels import main
+
+# 通用编辑器 channel（pin 模型）。根锚在 workspace assets：AI 通过 pin 声明可编辑文件，
+# 之后 write_file/edit_file/create_file 才放行。moshi 备课态进出时靠「不过大脑」的
+# command signal（<editor:pin .../>）声明当前课程可编辑范围——约束闭合在此 channel 内部。
+# root 在 bootstrap 期回填（import 期还没有 IoC 容器）。
+_file_resolver = WorkspaceFileResolver(root=None)
+editor_chan = build_editor_channel(_file_resolver)
+
+
+def _wire_editor(channel, container) -> None:
+    workspace = container.force_fetch(Workspace)
+    _file_resolver.set_root(workspace.assets().abspath())
+
+
+editor_chan.on_bootstrap(_wire_editor)
 
 main.import_channels(
-    AppStoreChannel(name='apps'),
-    # identity: body-agnostic 说话人认知通道。listener 声纹归因把说话人名字写进
-    # SpeechTopic,filler 的 <identity:pin/> 靠它把此人钉进关注池、给下一轮 LLM
-    # 带上认知。无机体 mode 也能用(不依赖躯体)。
-    identity_chan,
+    editor_chan,
     # new_mac_control_channel(name='mac'),
     # new_mermaid_channel(name='mermaid'),
     # new_terminal_channel(name='bash'),

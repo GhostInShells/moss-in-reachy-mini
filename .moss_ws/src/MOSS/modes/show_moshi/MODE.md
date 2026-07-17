@@ -8,6 +8,7 @@ apps:
 - web/*
 - im/*
 - utility/*
+- genkits/*
 bringup_apps: [
     # "tools/screen_capture",
     "ui/reflex",
@@ -21,7 +22,8 @@ bringup_apps: [
     "web/resource_server",
     "tools/audio_player",
     "utility/reminder",
-    "utility/email"
+    "utility/email",
+    "genkits/image"
 ]
 ctml_version: ''
 description: show模式

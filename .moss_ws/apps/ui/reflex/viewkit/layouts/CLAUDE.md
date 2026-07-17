@@ -63,7 +63,7 @@ status: stable       # stable / experimental
 - **不枚举命令清单**——命令 doc 由 event_generator 自动生成、自动同步，MD 抄一遍必然过期。MD 只写语义：注意力模型、使用时机、禁忌；
 - 写作纪律等给人看的内容放 HTML 注释，注入前会被剥除（参考 `home/LAYOUT.md` 头部）。
 
-披露三级：正文只在模型切进该 layout 时注入（层级 1）；`summary`/`status` 进常驻目录（层级 0）；源码永不注入（层级 2）。
+披露两级：`summary`/`status` 进常驻目录（层级 0）；正文只在模型切进该 layout 时注入（层级 1）。
 
 一致性由 `tests/test_layout_manifest.py` 兜底：MD 里出现的 CTML 命令名必须 ⊆ `build()` 实际命令面。新 layout 照此加测试。
 

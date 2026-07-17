@@ -1,0 +1,181 @@
+"""CourseResourceStorage 真链路测试：真组件 + 真磁盘（LocalStorage over tmp_path）。
+
+不 mock 内部状态——storage 构造在真目录上，建课→扫→读全走真实文件系统，
+覆盖写前预检、脚手架建课、资源级 put/delete、locator 回读。逐字编辑机制
+（SEARCH/REPLACE 解析、命中报错、read/write/edit）已下放通用 editor channel，
+在 host 侧 tests/framework_channels/test_editor.py 覆盖。
+"""
+
+import pytest
+from ghoshell_moss.contracts.workspace import LocalStorage
+
+from framework.resources.course import (
+    CourseResourceInfo,
+    CourseResourceItem,
+    CourseResourceStorage,
+    FileEditError,
+    precheck_content,
+)
+
+
+@pytest.fixture
+def storage(tmp_path):
+    """真 storage：LocalStorage 指向 tmp_path/moshi_courses，与生产构造路径一致。"""
+    course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
+    template_storage = LocalStorage(tmp_path).sub_storage("templates")
+    template_storage.put("course_meta.md", """---
+description: {description}
+---
+
+## 大纲
+
+（与人商定后 edit 本节）
+
+## 素材索引
+
+| 语义名 | locator | 说明 |
+|--------|---------|------|
+
+## 表演提示
+
+（课程特有）
+""".encode("utf-8"))
+    template_storage.put("course_chapter.md", """# {name}
+
+（剧本详文）
+
+## 示例节标题
+
+（待填）
+""".encode("utf-8"))
+    st = CourseResourceStorage(course_storage, template_storage=template_storage)
+    st.scan()
+    return st
+
+
+# ── precheck_content ─────────────────────────────────────────────────────────
+
+
+def test_precheck_free_content_ok():
+    # 不以 --- 开头 → 内容完全自由
+    precheck_content("01-all.md", "# title\n\nbody")
+
+
+def test_precheck_unclosed_frontmatter():
+    with pytest.raises(FileEditError, match="未闭合"):
+        precheck_content("01-all.md", "---\ntitle: x\nbody without close")
+
+
+def test_precheck_bad_yaml():
+    with pytest.raises(FileEditError, match="YAML"):
+        precheck_content("01-all.md", "---\ntitle: : :\n---\nbody")
+
+
+def test_precheck_meta_requires_description():
+    with pytest.raises(FileEditError, match="description"):
+        precheck_content("COURSE.md", "---\ntitle: x\n---\nbody")
+
+
+def test_precheck_meta_with_description_ok():
+    precheck_content("COURSE.md", "---\ndescription: hi\n---\nbody")
+
+
+# ── storage 脚手架建课：create → scan ────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_create_course_scaffolds(storage):
+    storage.create_course("demo", "一个演示课程")
+    infos = await storage.list_infos()
+    metas = [i for i in infos if not i.chapter_id]
+    assert any(m.course_name == "demo" for m in metas)
+    demo_meta = next(m for m in metas if m.course_name == "demo")
+    assert demo_meta.description == "一个演示课程"
+    # 01-all.md 同生 → 有章节
+    chaps = [i for i in infos if i.course_name == "demo" and i.chapter_id]
+    assert len(chaps) == 1
+
+
+@pytest.mark.asyncio
+async def test_create_course_duplicate_name(storage):
+    storage.create_course("dup", "描述甲")
+    with pytest.raises(FileEditError, match="已存在"):
+        storage.create_course("dup", "描述乙")
+
+
+@pytest.mark.asyncio
+async def test_create_course_duplicate_description(storage):
+    storage.create_course("c1", "同一句描述")
+    with pytest.raises(FileEditError, match="撞车"):
+        storage.create_course("c2", "同一句描述")
+
+
+# ── 资源级 put / delete / locator 回读 ───────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_put_creates_course(storage):
+    info = CourseResourceInfo(path="putc/_meta", description="put 建课")
+    item = CourseResourceItem(info, "---\ndescription: put 建课\n---\n知识背景")
+    locator = await storage.put(item)
+    assert "putc/_meta" in locator
+    got = await storage.get("putc/_meta")
+    assert got is not None
+    assert "知识背景" in await got.get()
+
+
+@pytest.mark.asyncio
+async def test_put_rejects_bad_path(storage):
+    info = CourseResourceInfo(path="badpath", description="x")
+    item = CourseResourceItem(info, "---\ndescription: x\n---\nbody")
+    with pytest.raises(FileEditError, match="非法 path"):
+        await storage.put(item)
+
+
+@pytest.mark.asyncio
+async def test_delete_chapter(storage):
+    storage.create_course("del", "删章课程")
+    # 经资源级 put 追加章节文件（逐字编辑门面已下放 editor channel）
+    ch = CourseResourceItem(
+        CourseResourceInfo(path="del/02-more.md"), "# 二章\n\nbody"
+    )
+    await storage.put(ch)
+    assert await storage.delete("del/02-more.md") is True
+    assert await storage.get("del/02-more.md") is None
+    # 课程主体还在
+    assert await storage.get("del/_meta") is not None
+
+
+@pytest.mark.asyncio
+async def test_delete_meta_removes_course(storage):
+    storage.create_course("gone", "整删课程")
+    assert await storage.delete("gone/_meta") is True
+    assert await storage.get("gone/_meta") is None
+    assert await storage.get("gone/01-all.md") is None
+
+
+@pytest.mark.asyncio
+async def test_delete_missing_returns_false(storage):
+    assert await storage.delete("ghost/_meta") is False
+
+
+@pytest.mark.asyncio
+async def test_get_meta_returns_disk_source(storage):
+    storage.create_course("src", "原文课程")
+    item = await storage.get("src/_meta")
+    assert item is not None
+    raw = await item.get()
+    # 原文视图消费 COURSE.md 磁盘原文（含 frontmatter）
+    assert raw.startswith("---")
+    assert "description" in raw
+
+
+# ── 寻址：sub_storage 构造后 scan 正常 ───────────────────────────────────────
+
+
+def test_construct_over_local_storage(tmp_path):
+    course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
+    st = CourseResourceStorage(course_storage)
+    st.scan()  # 空目录扫描不崩
+    assert st.host == "workspace-courses"
+    assert st.scheme() == "moshi-course"

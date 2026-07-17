@@ -1,18 +1,27 @@
-"""CourseResourceStorage — moshi-course 资源存储后端.
+"""CourseResourceStorage — moshi-course 资源存储后端（host + app 共享）.
 
 基于 ghoshell_moss.contracts.resource 抽象实现。
 scheme = "moshi-course", host = "workspace-courses".
 path 编码: "{course_name}/_meta" (课程级) 或 "{course_name}/{chapter_file}" (章节级).
 
-扫描 assets/moshi_courses/ 下的课程目录，每个 .meta.md 定义课程，
-0*.md 章节文件各自携带 YAML frontmatter。
+底层数据落在 workspace assets 的 moshi_courses/ 下：每个课程一个目录，
+COURSE.md 定义课程，0*.md 章节文件各自携带 YAML frontmatter。
+
+寻址走 MOSS Storage 契约（构造时注入 course_storage: Storage）；Storage 无目录
+遍历 API，故 scan() 在构造处一次性 .abspath() 转 pathlib 作遍历根。
+
+本模块住在共享的 framework.resources，host 侧 mode 与 app 进程都能 import：
+host 侧经 CourseResourceStorageMeta 注册进 ResourceRegistry（locator 可消费），
+app 侧（moshi 备课）直接构造 storage 走 bespoke 写通道。
 """
 
 import logging
+import shutil
 import yaml
 from pathlib import Path
 from typing import Sequence
 
+from ghoshell_moss.contracts import Storage
 from pydantic import Field
 
 from ghoshell_moss.contracts.resource import (
@@ -23,45 +32,46 @@ from ghoshell_moss.contracts.resource import (
 )
 from ghoshell_container import IoCContainer, INSTANCE
 
+# frontmatter 切分复用通用实现（依赖方向：领域 → 通用）。
+from framework.channels.text_edit import FileEditError, _split_frontmatter
+
+# 课程级元信息的物理文件名（path token `_meta` 映射到它）。
+COURSE_META_FILENAME = "COURSE.md"
+
 __all__ = [
     "CourseResourceInfo",
     "CourseResourceItem",
     "CourseResourceStorage",
     "CourseResourceStorageMeta",
-    "CourseWriteError",
-    "parse_search_replace_block",
     "precheck_content",
-    "section_titles",
-    "match_sections",
 ]
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
 
-def _split_frontmatter(text: str) -> tuple[dict, str]:
-    """分离 YAML frontmatter 和 markdown body。"""
-    text = text.strip()
-    if not text.startswith("---"):
-        return {}, text
-    parts = text.split("---", 2)
-    if len(parts) < 3:
-        return {}, text
-    return yaml.safe_load(parts[1]) or {}, parts[2].strip()
+def _decode_path(path: str) -> tuple[str, str]:
+    """把资源 path 解码为 (course_name, filename)。
+
+    path 编码 `{course}/_meta` → 物理文件 `COURSE.md`；
+    `{course}/{chapter_file}` → 物理文件 `{chapter_file}`。
+    非法（空段/多段）返回 ("", "")。
+    """
+    course_name, _, tail = path.partition("/")
+    if not course_name or not tail or "/" in tail:
+        return "", ""
+    filename = COURSE_META_FILENAME if tail == "_meta" else tail
+    return course_name, filename
 
 
-# ── 写通道：预检、异常与显示助手 ──────────────────────────────────────────
-
-class CourseWriteError(Exception):
-    """课程写通道校验失败。message 面向 AI，channel 层直接转 Observe 报错。"""
-
+# ── 写通道：预检（course 领域规则，非通用；通用机制见 channels.text_edit）──────
 
 def precheck_content(filename: str, content: str) -> None:
-    """写前预检：落盘前在内存里校验，不过则抛 CourseWriteError（拒写）。
+    """写前预检：落盘前在内存里校验，不过则抛 FileEditError（拒写）。
 
     规则（作者面硬约定）：
     - 内容以 ``---`` 行开头 ⇒ 必须是合法 frontmatter（成对 ``---``、YAML 可解析）；
       否则内容完全自由。
-    - ``.meta.md`` 附加：description 非空（课程列表/标题/反查的唯一承重字段）。
+    - ``COURSE.md`` 附加：description 非空（课程列表/标题/反查的唯一承重字段）。
 
     坏 YAML 若落盘会让 refresh() 扫描降级跳过该文件（课程"消失"），
     故必须在门口拦，磁盘永远不出现扫不动的文件。
@@ -71,7 +81,7 @@ def precheck_content(filename: str, content: str) -> None:
     if stripped.startswith("---"):
         parts = stripped.split("---", 2)
         if len(parts) < 3:
-            raise CourseWriteError(
+            raise FileEditError(
                 "内容以 --- 行开头但 frontmatter 未闭合（缺第二个 --- 行）。"
                 "补全 frontmatter，或不要以 --- 行开头。"
             )
@@ -80,163 +90,15 @@ def precheck_content(filename: str, content: str) -> None:
         except yaml.YAMLError as e:
             mark = getattr(e, "problem_mark", None)
             loc = f"frontmatter 第 {mark.line + 1} 行" if mark else "frontmatter"
-            raise CourseWriteError(f"{loc} YAML 解析失败：{e}") from e
+            raise FileEditError(f"{loc} YAML 解析失败：{e}") from e
         if not isinstance(fm, dict):
-            raise CourseWriteError("frontmatter 必须是 YAML 映射（key: value 形式）。")
-    if filename == ".meta.md" and not str(fm.get("description") or "").strip():
-        raise CourseWriteError(
-            ".meta.md 的 frontmatter 必须含非空 description"
+            raise FileEditError("frontmatter 必须是 YAML 映射（key: value 形式）。")
+    if filename == COURSE_META_FILENAME and not str(fm.get("description") or "").strip():
+        raise FileEditError(
+            "COURSE.md 的 frontmatter 必须含非空 description"
             "（课程列表、标题与反查全靠它承重）。"
         )
 
-
-def section_titles(text: str) -> list[str]:
-    """提取 ``## `` 节标题。
-
-    纯显示助手：只服务自校环报告与 edit 报错坐标，不进索引、不产生 id，
-    零标题的文件完全合法（此时返回空列表，报告退化为只报课程有效）。
-    """
-    _, body = _split_frontmatter(text)
-    return [ln[3:].strip() for ln in body.splitlines() if ln.startswith("## ")]
-
-
-def match_sections(text: str, needle: str) -> list[str]:
-    """返回 needle 在 text 中每处出现所在的节标题（非重叠计数，与 str.replace 对齐）。
-
-    纯显示助手：edit 多匹配报错的坐标系。匹配位置在首个 ``## `` 标题之前
-    （或全文无标题）时记为「文首」。needle 为空返回空列表。
-    """
-    if not needle:
-        return []
-    heads: list[tuple[int, str]] = []
-    pos = 0
-    for ln in text.splitlines(keepends=True):
-        if ln.startswith("## "):
-            heads.append((pos, ln[3:].strip()))
-        pos += len(ln)
-    out: list[str] = []
-    start = 0
-    while (idx := text.find(needle, start)) >= 0:
-        title = "文首"
-        for hpos, htitle in heads:
-            if hpos <= idx:
-                title = htitle
-            else:
-                break
-        out.append(title)
-        start = idx + len(needle)
-    return out
-
-
-_SEARCH_MARKER = "<<<<<<< SEARCH"
-_DIVIDER = "======="
-_REPLACE_MARKER = ">>>>>>> REPLACE"
-
-
-def parse_search_replace_block(text: str) -> tuple[str, str]:
-    """从 SEARCH/REPLACE 块中切出 (old_text, new_text)。
-
-    格式（aider 标准，LLM 训练语料强先验）：:
-
-        <<<<<<< SEARCH
-        原文（逐字，含空行与标点）
-        =======
-        新文（逐字）
-        >>>>>>> REPLACE
-
-    三标记必须各占独立行。old_text 不能为空（无锚点编辑 = 不可校验意图）。
-    标记不成对 / SEARCH 空 / 正文含标记均抛 CourseWriteError 并附可操作指引。
-    """
-    if not text:
-        raise CourseWriteError("SEARCH/REPLACE 块为空。")
-    text = text.replace("\r\n", "\n")
-    lines = text.split("\n")
-
-    # 定位三个标记（必须各占独立行，行内无其他内容）
-    search_at: int | None = None
-    divider_at: int | None = None
-    replace_at: int | None = None
-    for i, ln in enumerate(lines):
-        s = ln.strip()
-        if s == _SEARCH_MARKER:
-            if search_at is not None:
-                raise CourseWriteError(
-                    "SEARCH/REPLACE 块含多个 <<<<<<< SEARCH 标记，请只保留一个。"
-                )
-            search_at = i
-        elif s == _DIVIDER:
-            if divider_at is not None:
-                raise CourseWriteError(
-                    "SEARCH/REPLACE 块含多个 ======= 分隔线，请只保留一个。"
-                )
-            divider_at = i
-        elif s == _REPLACE_MARKER:
-            if replace_at is not None:
-                raise CourseWriteError(
-                    "SEARCH/REPLACE 块含多个 >>>>>>> REPLACE 标记，请只保留一个。"
-                )
-            replace_at = i
-
-    if search_at is None:
-        raise CourseWriteError(
-            "SEARCH/REPLACE 块缺少开标记 <<<<<<< SEARCH。"
-            "格式：<<<<<<< SEARCH\\n原文\\n=======\\n新文\\n>>>>>>> REPLACE"
-        )
-    if divider_at is None:
-        raise CourseWriteError(
-            "SEARCH/REPLACE 块缺少分隔线 =======。"
-            "格式：<<<<<<< SEARCH\\n原文\\n=======\\n新文\\n>>>>>>> REPLACE"
-        )
-    if replace_at is None:
-        raise CourseWriteError(
-            "SEARCH/REPLACE 块缺少闭标记 >>>>>>> REPLACE。"
-            "格式：<<<<<<< SEARCH\\n原文\\n=======\\n新文\\n>>>>>>> REPLACE"
-        )
-    if not (search_at < divider_at < replace_at):
-        raise CourseWriteError(
-            "SEARCH/REPLACE 块标记顺序错误，应为"
-            " <<<<<<< SEARCH → ======= → >>>>>>> REPLACE。"
-        )
-
-    old_text = "\n".join(lines[search_at + 1 : divider_at])
-    new_text = "\n".join(lines[divider_at + 1 : replace_at])
-    if not old_text:
-        raise CourseWriteError(
-            "SEARCH/REPLACE 块的 SEARCH 段为空——没有锚点，无法校验替换意图。"
-            "请在 <<<<<<< SEARCH 和 ======= 之间填入要替换的原文（逐字复制）。"
-        )
-    return old_text, new_text
-
-
-# 脚手架模板（create_course 由机制渲染，AI 的创作从"填模板"开始）
-_META_TEMPLATE = """\
----
-description: 【备课中】{description}
----
-
-## 大纲
-
-（与人商定后 write 本文件：一段一行，只写故事走向，不写逐拍细节）
-
-## 素材索引
-
-（素材语义索引：`locator — 一句话语义`，讲课时联想渲染的依据）
-
-## 表演提示
-
-（课程特有的配速细节、素材容错；谁讲/何时停归状态纪律管，不写在这里）
-"""
-
-_CHAPTER_TEMPLATE = """\
-# {name}
-
-（剧本详文。大纲定稿后 write 本文件为节骨架：每个大纲行一个 `## 大纲行标题` +
-（待填），再逐节 edit 换详文。本文件无 frontmatter，正文格式自由。）
-
-## 示例节标题
-
-（待填）
-"""
 
 
 # ── Meta ──────────────────────────────────────────────────────────────────
@@ -281,10 +143,15 @@ class CourseResourceInfo(ResourceInfo):
 
 
 class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
-    """课程资源项。meta 立即可用，get() 返回文件内容（章节 markdown 或课程 body）。"""
+    """课程资源项。meta 立即可用，get() 返回文件内容（章节 markdown 或课程 body）。
 
-    def __init__(self, meta: CourseResourceInfo) -> None:
+    put 场景下由调用方构造：meta.path 定位目标，content 为待写磁盘原文。
+    """
+
+    def __init__(self, meta: CourseResourceInfo, content: str | None = None) -> None:
         self._meta = meta
+        if content is not None:
+            self._content = content
 
     @classmethod
     def meta_type(cls) -> type[CourseResourceInfo]:
@@ -295,7 +162,7 @@ class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
         return self._meta
 
     async def get(self) -> str:
-        """返回文件磁盘原文（章节 md 或 .meta.md），无文件路径时回退课程 knowledge。"""
+        """返回文件磁盘原文（章节 md 或 COURSE.md），无文件路径时回退课程 knowledge。"""
         return getattr(self, "_content", self._meta.knowledge)
 
 
@@ -305,17 +172,35 @@ class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
 class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     """moshi-course 资源存储。
 
-    启动时 scan() 扫描 assets_dir 下所有课程目录。
-    结果全量缓存在内存中（课程数据量小，百 KB 级）。
+    构造时注入 course_storage: Storage（寻址走 MOSS workspace 契约）。
+    Storage 无目录遍历 API，故构造处一次性 .abspath() 转 pathlib 作 scan 根。
+    scan() 扫描根下所有课程目录，结果全量缓存在内存（课程数据量小，百 KB 级）。
     """
 
-    def __init__(self, assets_dir: str | Path, host: str = "workspace-courses") -> None:
+    def __init__(
+        self,
+        course_storage: Storage,
+        host: str = "workspace-courses",
+        template_storage: Storage | None = None,
+    ) -> None:
         self._host = host
-        self._assets_dir = Path(assets_dir)
+        self._course_storage = course_storage
+        self._template_storage = template_storage
+        # Storage 无遍历 API：寻址收口在此，一次转 pathlib 作所有磁盘操作的根
+        self._root: Path = course_storage.abspath()
         self._metas: list[CourseResourceInfo] = []
         self._by_path: dict[str, CourseResourceInfo] = {}
         self._file_paths: dict[str, Path] = {}  # path → 文件路径，供 item.get() 用
         self._scanned = False
+
+    def _load_template(self, filename: str) -> str:
+        """读建课脚手架模板。调用方须注入 template_storage。"""
+        if self._template_storage is None:
+            raise RuntimeError(
+                "CourseResourceStorage: template_storage 未注入，无法建课。"
+                "构造时传入 template_storage=storage 启用。"
+            )
+        return self._template_storage.get(filename).decode("utf-8")
 
     # ── class-level ──────────────────────────────────────────────────
 
@@ -386,90 +271,84 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         meta = self._by_path.get(path)
         if meta is None:
             return None
-        item = CourseResourceItem(meta)
         # 注入文件路径用于 get() 时读取内容
         file_path = self._file_paths.get(path)
+        content = None
         if file_path and file_path.exists():
-            item._content = file_path.read_text(encoding="utf-8")
-        return item
+            content = file_path.read_text(encoding="utf-8")
+        return CourseResourceItem(meta, content)
 
     async def put(self, item: ResourceItem[CourseResourceInfo, str]) -> str:
-        # 契约的通用写入口暂不开放：今天没有任何通用搬运流程写课程，
-        # moshi 写命令直接走 write_file。出现"从 hub 装课/跨库复制"场景时再实现。
-        raise NotImplementedError("CourseResourceStorage: 通用 put 未开放，写课程走 write_file")
+        """资源级写入口 = 课程主体增删（upsert 单文件）。
+
+        从 item.info.path 解码 (course, filename)，item.get() 取磁盘原文，
+        走 precheck_content → 落盘 → refresh，返回 locator。课程目录不存在则新建
+        （put 是通用搬运入口，允许建课；与 bespoke create_course 的脚手架职责分开）。
+        """
+        meta = item.info
+        course_name, filename = _decode_path(meta.path)
+        if not course_name:
+            raise FileEditError(
+                f"put: 非法 path '{meta.path}'（应为 {{course}}/_meta 或 {{course}}/{{file}}）"
+            )
+        content = await item.get()
+        precheck_content(filename, content)
+        course_dir = self._root / course_name
+        course_dir.mkdir(parents=True, exist_ok=True)
+        (course_dir / filename).write_text(content, encoding="utf-8")
+        self.refresh()
+        return CourseResourceInfo(
+            host=self._host, path=meta.path, description=meta.description
+        ).locator
 
     async def delete(self, path: str) -> bool:
-        raise NotImplementedError("CourseResourceStorage is read-only")
+        """资源级删除 = 课程主体删除。
 
-    # ── 写通道（moshi 备课态专用，channel 命令做门面）─────────────────
-
-    def _resolve_file(
-        self, course_name: str, filename: str, must_exist: bool
-    ) -> Path:
-        """校验并解析课程文件路径。校验不过抛 CourseWriteError。
-
-        - 拒路径穿越：course_name/filename 含 ``/`` 或 ``..`` 即报错；
-        - filename 白名单：``.meta.md`` 或 ``0*.md``——写扫描通配罩不住的
-          文件名 = 静默消失的新形态，在门口拦。
+        删 {course}/_meta → 连同整个课程目录移除（课程主体消亡）；
+        删 {course}/{file} → 仅移除该章节文件。命中返回 True，refresh 同步索引。
         """
-        for label, val in (("course_name", course_name), ("filename", filename)):
-            if not val or "/" in val or "\\" in val or ".." in val:
-                raise CourseWriteError(f"{label} 非法：'{val}'（不得为空或含路径分隔符/..）")
-        if filename != ".meta.md" and not (
-            filename.startswith("0") and filename.endswith(".md")
-        ):
-            raise CourseWriteError(
-                f"文件名 '{filename}' 不在白名单（.meta.md 或 0*.md）——"
-                "扫描通配罩不住的文件写进去会静默消失。"
-            )
-        course_dir = self._assets_dir / course_name
+        course_name, filename = _decode_path(path)
+        if not course_name:
+            return False
+        course_dir = self._root / course_name
         if not course_dir.is_dir():
-            names = "、".join(self._course_names()) or "（无）"
-            raise CourseWriteError(
-                f"课程「{course_name}」不存在。现有课程：{names}。新课请先 create_course。"
-            )
-        path = course_dir / filename
-        if must_exist and not path.is_file():
-            raise CourseWriteError(f"文件 {course_name}/{filename} 不存在。")
-        return path
-
-    def read_file(self, course_name: str, filename: str) -> str:
-        """读课程文件磁盘原文（edit 的匹配基准面）。"""
-        return self._resolve_file(course_name, filename, must_exist=True).read_text(
-            encoding="utf-8"
-        )
-
-    def write_file(self, course_name: str, filename: str, content: str) -> None:
-        """写课程文件：写前预检 → 落盘 → refresh（更新 available 索引）。
-
-        预检不过抛 CourseWriteError，磁盘不动。channel 层负责条件 reload
-        与 Observe 报告（自校环的后半段）。
-        """
-        path = self._resolve_file(course_name, filename, must_exist=False)
-        precheck_content(filename, content)
-        path.write_text(content, encoding="utf-8")
+            return False
+        if filename == COURSE_META_FILENAME:
+            shutil.rmtree(course_dir)
+            self.refresh()
+            return True
+        target = course_dir / filename
+        if not target.is_file():
+            return False
+        target.unlink()
         self.refresh()
+        return True
+
+    # ── 脚手架建课（course 领域动作，非通用文件编辑）─────────────────
+    #
+    # 逐字编辑（read/write/edit）由通用 editor channel 的 pin 模型承担；
+    # 建课是 course 领域专属脚手架（模板 + 双查重），留在这里。
 
     def create_course(self, name: str, description: str) -> None:
-        """脚手架建课：目录 + .meta.md + 01-all.md（格式示范级占位）→ refresh。
+        """脚手架建课：目录 + COURSE.md + 01-all.md（格式示范级占位）→ refresh。
 
-        - name + description 双查重，撞车抛 CourseWriteError（description 是
+        - name + description 双查重，撞车抛 FileEditError（description 是
           反查的唯一结构化字段，必须可区分）；
         - 草稿标记【备课中】由模板写进 description，备完最后一步 edit 去掉；
-        - 01-all.md 与 .meta.md 同生 ⇒ ordered_ids 永不为空。
+        - 01-all.md 与 COURSE.md 同生 ⇒ ordered_ids 永不为空。
         """
         if not name.strip():
-            raise CourseWriteError("课程名不能为空。")
+            raise FileEditError("课程名不能为空。")
         if "/" in name or "\\" in name or ".." in name:
-            raise CourseWriteError(f"课程名非法：'{name}'（不得含路径分隔符/..）")
+            raise FileEditError(f"课程名非法：'{name}'（不得含路径分隔符/..）")
         desc = description.strip()
         if not desc:
-            raise CourseWriteError("description 不能为空（课程列表与反查靠它承重）。")
+            raise FileEditError("description 不能为空（课程列表与反查靠它承重）。")
 
         self._ensure_scanned()
         names = self._course_names()
-        if name in names or (self._assets_dir / name).exists():
-            raise CourseWriteError(
+        if name in names or (self._root / name).exists():
+            raise FileEditError(
                 f"课程「{name}」已存在（现有：{'、'.join(names)}）。改稿请 load_course。"
             )
         for m in self._metas:
@@ -477,40 +356,40 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
                 continue
             existing = m.description.replace("【备课中】", "").strip()
             if existing == desc:
-                raise CourseWriteError(
+                raise FileEditError(
                     f"description 与课程「{m.course_name}」撞车。"
                     "description 是课程反查的唯一依据，请换一句可区分的简介。"
                 )
 
-        course_dir = self._assets_dir / name
+        course_dir = self._root / name
         course_dir.mkdir(parents=True)
-        (course_dir / ".meta.md").write_text(
-            _META_TEMPLATE.format(description=desc), encoding="utf-8"
+        (course_dir / COURSE_META_FILENAME).write_text(
+            self._load_template("course_meta.md").format(description=desc), encoding="utf-8"
         )
         (course_dir / "01-all.md").write_text(
-            _CHAPTER_TEMPLATE.format(name=name), encoding="utf-8"
+            self._load_template("course_chapter.md").format(name=name), encoding="utf-8"
         )
         self.refresh()
 
     # ── scan ─────────────────────────────────────────────────────────
 
     def scan(self) -> None:
-        """扫描 assets_dir 下所有课程目录，构建 meta 索引。"""
+        """扫描根目录下所有课程目录，构建 meta 索引。"""
         self._metas.clear()
         self._by_path.clear()
         self._file_paths.clear()
 
-        if not self._assets_dir.exists():
+        if not self._root.exists():
             self._scanned = True
             return
 
-        for course_dir in sorted(self._assets_dir.iterdir()):
+        for course_dir in sorted(self._root.iterdir()):
             if not course_dir.is_dir():
                 continue
-            meta_file = course_dir / ".meta.md"
+            meta_file = course_dir / COURSE_META_FILENAME
             if not meta_file.exists():
                 continue
-            # per-course 容错：单个课程写坏（如 .meta.md 坏 YAML）只跳过该课，不崩全局扫描
+            # per-course 容错：单个课程写坏（如 COURSE.md 坏 YAML）只跳过该课，不崩全局扫描
             try:
                 self._scan_course(course_dir, meta_file)
             except Exception:
@@ -580,7 +459,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         )
         self._metas.append(course_info)
         self._by_path[meta_path] = course_info
-        # 注册 .meta.md 文件路径：get(_meta).get() 返回磁盘原文（备课态原文视图消费）
+        # 注册 COURSE.md 文件路径：get(_meta).get() 返回磁盘原文（备课态原文视图消费）
         self._file_paths[meta_path] = meta_file
 
     def _course_names(self) -> list[str]:
@@ -600,7 +479,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
 class CourseResourceStorageMeta(ResourceStorageMeta):
     """注册 CourseResourceStorage 到 ResourceRegistry。
 
-    同时实现 ResourceStorageMeta，可被 MOSS.manifests.resources 扫描发现。
+    同时实现 ResourceStorageMeta，可被 MOSS.manifests.resources / mode resources 扫描发现。
     """
 
     def __init__(
@@ -615,8 +494,8 @@ class CourseResourceStorageMeta(ResourceStorageMeta):
         from ghoshell_moss.contracts.workspace import Workspace
 
         workspace = con.force_fetch(Workspace)
-        assets_dir = workspace.assets().abspath() / self._assets_sub_path
-        storage = CourseResourceStorage(assets_dir, host=self._host)
+        course_storage = workspace.assets().sub_storage(self._assets_sub_path)
+        storage = CourseResourceStorage(course_storage, host=self._host)
         storage.scan()
         return storage
 

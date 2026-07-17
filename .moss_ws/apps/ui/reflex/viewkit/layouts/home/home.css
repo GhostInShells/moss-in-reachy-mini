@@ -649,6 +649,11 @@
 }
 .focus-panel.panel-offline .panel-iframe { visibility: hidden; }
 .focus-panel.panel-offline .panel-offline-card { display: flex; }
+/* 浮卡里的面板:iframe 无内在高度,定高收敛到卡片内(genimg 进度卡等) */
+.aux-panel {
+  height: 200px;
+}
+.aux-panel .panel-iframe { border-radius: 10px; }
 
 /* ── 倒计时(JS tickTimer 驱动,deadline 制)── */
 .focus-timer {

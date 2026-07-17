@@ -19,7 +19,8 @@ class Chapter:
     id: str
     order: int
     title: str
-    content: str  # chapter md body（已剥离 YAML frontmatter）
+    content: str   # chapter md body（已剥离 YAML frontmatter）
+    path: str = ""  # storage 资源路径（如 静夜思/01-all.md），供磁盘重读定位
 
 
 @dataclass
@@ -32,9 +33,10 @@ class CourseMeta:
 
 @dataclass
 class Course:
-    """完整课程数据。"""
+    """完整课程数据。name 是课程目录名——唯一身份标识；title 只作展示。"""
+    name: str
     title: str
-    knowledge: str         # .meta.md body（AIOS 知识背景）
+    knowledge: str         # COURSE.md body（AIOS 知识背景）
     chapters: dict[str, Chapter]
     ordered_ids: list[str]
 
@@ -78,7 +80,7 @@ async def load_course(storage, name: str) -> Course:
             course_meta = info
 
     if course_meta is None:
-        raise ValueError(f"课程 '{name}' 缺少 _meta 信息")
+        raise ValueError(f"课程 '{name}' 缺少课程元信息（COURSE.md）")
 
     # 4. 按 order 排序章节
     chapter_infos.sort(key=lambda i: i.order)
@@ -98,13 +100,15 @@ async def load_course(storage, name: str) -> Course:
             order=info.order,
             title=info.title,
             content=body.strip(),
+            path=info.path,
         )
 
-    # 6. 组装 Course（表演纪律不再加载：新格式进 .meta.md body「## 表演提示」，
+    # 6. 组装 Course（表演纪律不再加载：新格式进 COURSE.md body「## 表演提示」，
     #    随 knowledge 常驻；遗留课 frontmatter performance.* 机制不读）
     ordered = sorted(chapters.values(), key=lambda c: c.order)
 
     return Course(
+        name=name,
         title=course_meta.title,
         knowledge=course_meta.knowledge,
         chapters=chapters,

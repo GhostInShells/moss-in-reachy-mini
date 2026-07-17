@@ -19,9 +19,7 @@ from viewkit.events import LayoutEvent, StreamEvent, SetEvent, AppendEvent, Upda
 from viewkit.helpers.layout_snapshot import LayoutSnapshot
 from viewkit.runtime.bus import QUEUE
 from viewkit.runtime.event_generator import build
-from viewkit.runtime.manifest import catalog_line, layout_description
-from ghoshell_moss.core.concepts.topic import TopicModel
-
+from viewkit.runtime.manifest import layout_summary, layout_description
 
 # =========================== System ===========================
 logging.basicConfig(
@@ -31,23 +29,6 @@ logging.basicConfig(
     force=True,
 )
 logger = logging.getLogger(__name__)
-
-class FeishuMessage(TopicModel):
-    """飞书 IM 消息。由 Feishu App 发布到 Zenoh Topic，任意消费者订阅。
-
-    courtroom 布局将其消费为弹幕，其他布局可做日志、公告等用途。
-    """
-    text: str = Field(default="", description="消息文本内容")
-    level: str = Field(default="text", description="text | emphasis | system")
-
-    @classmethod
-    def topic_type(cls) -> str:
-        return "feishu/message"
-
-    @classmethod
-    def default_topic_name(cls) -> str:
-        return "feishu/message"
-
 
 
 class Config(YamlConfig):
@@ -90,9 +71,8 @@ LAYOUTS = load_layouts()
 LAYOUT_COMPONENTS = [(l.name(), l.create()) for l in LAYOUTS]
 LAYOUT_CHANNEL_STATES = []
 
-for i, _l in enumerate(LAYOUTS):
-    _n, _lc = LAYOUT_COMPONENTS[i]
-    LAYOUT_CHANNEL_STATES.append(build(_n, _lc.State, _l, QUEUE))
+for _l, (_n, _lc) in zip(LAYOUTS, LAYOUT_COMPONENTS):
+    LAYOUT_CHANNEL_STATES.append(build(_n, _lc.State, QUEUE, description=layout_summary(_l)))
 
 # Layout 状态镜像 — Reflex State 的模块级只读缓存
 # self.layout 是权威数据源（持久化，hot-reload 存活），_LAYOUT 是模块级镜像
@@ -244,7 +224,7 @@ async def context_messages():
             break
     messages = [
         Message.new(tag="current-layout").with_content(
-            Text(text=f"当前layout为name: {_LAYOUT.name}" + (f"\n{usage}" if usage else ""))
+            Text(text=usage or f"(layout {_LAYOUT.name} 无使用说明)")
         )
     ]
 
@@ -296,13 +276,12 @@ def _frontend_url():
 
 
 def _instruction() -> str:
-    """channel instruction:前端地址 + 层级0 layout 目录(常驻可见的清单)。
+    """channel instruction:前端地址 + 切换指引。
 
-    每行「name (status): summary」来自各 layout 的 LAYOUT.md frontmatter
-    (无 MD 回退 docstring 首行);正文只在进入该 layout 时注入。
+    可选 layout 名录(name + summary)由框架的 <states> 常驻输出,
+    此处不再重复;正文只在进入该 layout 时由 <current-layout> 注入。
     """
-    catalog = "\n".join(f"- {catalog_line(l)}" for l in LAYOUTS)
-    return f"{_frontend_url()}\n可用 layouts(用 switch_layout 切换):\n{catalog}"
+    return f"{_frontend_url()}\n用 switch_layout 切换 layout,可选 layout 见 <states>。"
 
 
 async def switch_layout(layout_name: str) -> Observe:
@@ -343,58 +322,6 @@ async def moss():
 
     matrix = Matrix.discover()
     async with matrix:
-        # ── Feishu Message Topic subscription ──
-        # Must run BEFORE provide_channel — provide_channel blocks the
-        # current coroutine (awaiting arun_until_closed), so any code
-        # after it never executes. TopicWindow must be set up first.
-        try:
-            _loop = asyncio.get_running_loop()
-            _danmaku_window = matrix.session.topics.create_window_for(
-                FeishuMessage, max_size=50,
-            )
-            await _danmaku_window.wait_started()
-
-            _last_count = [0]  # mutable closure: track processed message count
-
-            def _on_feishu_message(window):
-                """TopicWindow.on_change callback — fires from Zenoh thread pool."""
-                values = window.values()
-                logger.info(
-                    "DANMAKU_CALLBACK layout=%s window_size=%d",
-                    _LAYOUT.name, len(values),
-                )
-                if _LAYOUT.name != "courtroom":
-                    logger.info("DANMAKU_SKIPPED layout=%s (not courtroom)", _LAYOUT.name)
-                    return
-                new_msgs = values[_last_count[0]:]
-                _last_count[0] = len(values)
-                if new_msgs:
-                    logger.info("DANMAKU_NEW_MSGS count=%d", len(new_msgs))
-                for msg in new_msgs:
-                    field = {
-                        "text": "danmaku_text",
-                        "emphasis": "danmaku_emphasis",
-                        "system": "danmaku_system",
-                    }.get(msg.level, "danmaku_text")
-                    logger.info("DANMAKU_PUSH level=%s text=%s", msg.level, msg.text[:50])
-                    try:
-                        _loop.call_soon_threadsafe(
-                            QUEUE.put_nowait,
-                            AppendEvent(field=field, data=msg.text),
-                        )
-                    except Exception:
-                        logger.exception("DANMAKU_QUEUE_FAILED")
-
-            _danmaku_window.on_change(_on_feishu_message)
-            logger.info(
-                "Feishu message window ready — topic=feishu/message max_size=%d",
-                _danmaku_window.max_size,
-            )
-        except ImportError:
-            logger.info("FeishuMessage not available — topic subscription skipped")
-        except Exception:
-            logger.exception("Failed to subscribe feishu/message topic")
-
         # ── 心核接线:audio/runtime → orb_mood(feature: orb-mood-wiring)──
         # AudioRuntimeTopic 是状态快照、多设备共用;speaker 的 running 即
         # 「TTS 正在出声」的硬信号(发布端 miniaudio_player 已防抖)。

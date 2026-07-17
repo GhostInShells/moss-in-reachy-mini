@@ -4,11 +4,10 @@
 - frontmatter: name(短名=目录名)/ class(校验归属用,不给模型)/ summary / status;
 - 正文: AI 向使用说明,进入该 layout 时作为 channel state description 注入。
 
-三级披露:
+两级披露:
 - 层级0(常驻): catalog_line() → 所有 layout 的「name (status): summary」清单,
   挂在 channel instruction 里,模型不在该 layout 也能看到;
-- 层级1(进入时): layout_description() → LAYOUT.md 正文,无 MD 回退类 docstring;
-- 层级2(永不): 源代码不注入。
+- 层级1(进入时): layout_description() → LAYOUT.md 正文,无 MD 回退类 docstring。
 
 config 的 layouts 仍用完整 Python 类路径(加载与披露解耦);
 LAYOUT.md 只负责给模型看的元信息,不承担加载配置。
@@ -81,6 +80,18 @@ def layout_description(layout_class: type) -> str:
     if manifest is not None and manifest.body:
         return manifest.body
     return inspect.getdoc(layout_class) or ""
+
+
+def layout_summary(layout_class: type) -> str:
+    """层级0(<states> 行内): 纯 summary。<states> 已单列 name,故不带 name/status。
+
+    无 LAYOUT.md 时回退类 docstring 首行。
+    """
+    manifest = manifest_for(layout_class)
+    if manifest is not None and manifest.summary:
+        return manifest.summary
+    doc = inspect.getdoc(layout_class) or ""
+    return doc.splitlines()[0].strip() if doc else ""
 
 
 def catalog_line(layout_class: type) -> str:

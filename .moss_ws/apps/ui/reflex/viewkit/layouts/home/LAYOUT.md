@@ -78,6 +78,15 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
   (悬浮级:不占舞台、不打断正在展示的内容,全景态也浮着);最后 10 秒
   浮卡自动脉冲、归零一瞬全屏光效,无需额外操作;
   `<apps.ui_reflex:clear_timer/>` 停止并收回浮卡。
+- float_panels: 激活中的悬浮面板 id 列表。挂上对应 app 的自更新面板浮卡
+  (悬浮级:角落常驻、不抢焦点、不占舞台,内容由面板自更新),不需要时收卡。
+  genimg = 文生图(apps.genkits_image)的任务面板,展示生图任务列表、进度与耗时:
+  发起 generate 后 `<apps.ui_reflex:append_float_panels t="genimg"/>` 挂进度卡,
+  成图 Signal 到达、用 append_images 展示图片后
+  `<apps.ui_reflex:remove_float_panels index="0"/>` 收卡(index 是该 id 在
+  float_panels 列表中的位置,状态快照里可见;只挂了一张卡时就是 0)。
+  用户想看生图任务进度/历史时(「打开生图面板」「生成到哪了」)也可随时挂,看完即收。
+  图片窗是成果的一等公民展示,进度卡只负责过程。
 - 日程: 无独立命令,`<apps.ui_reflex:set_focus t="agenda"/>` 打开「接下来的安排」
   面板(提醒时间线,由 reminder app 提供;查询/修改提醒走 apps.reminder 命令,
   不要读屏),`<apps.ui_reflex:clear_focus/>` 收起。

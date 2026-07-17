@@ -3,6 +3,9 @@
 layout.py(hook 推导)与 components.py(渲染)共用的公共底层,不 import 两者。
 """
 
+from pathlib import Path
+
+import yaml
 from pydantic import BaseModel, Field
 
 from viewkit.helpers.folder_scan import FolderEntry
@@ -86,6 +89,30 @@ class StageItem(BaseModel):
     folder_entries: list[FolderEntry] = []
 
 
+# ── App 自带面板的内容源(home 私有资产,对模型不注入)──
+class AppEndpoints(BaseModel):
+    """panel 类 pane 的 iframe 内容源(app_endpoints.yaml,ConfigType 同款建模纪律)。
+
+    每个字段 = 一个 panel pane 的 url,字段名 = pane id;加新 panel app 时
+    此处加一个字段、yaml 加一行。缺省空串 → 离线降级卡兜底。
+    端口权威标注见各 app 的 APP.md。
+    """
+
+    agenda: str = ""
+    email: str = ""
+    genimg: str = ""
+
+    @classmethod
+    def load(cls) -> "AppEndpoints":
+        path = Path(__file__).parent / "app_endpoints.yaml"
+        try:
+            return cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
+        except FileNotFoundError:
+            return cls()
+
+
+_APP_ENDPOINTS = AppEndpoints.load()
+
 # 轨道分类:内环(0) = 流式内容,外环(1) = 窗口/工具
 DEFAULT_PANES = [
     PaneSpec(id="text", label="文本", kind="text", tier="tile"),
@@ -95,8 +122,9 @@ DEFAULT_PANES = [
     PaneSpec(id="video", label="视频", kind="video", tier="stage"),
     PaneSpec(id="web", label="网页", kind="web", ring=1, tier="stage"),
     PaneSpec(id="folder", label="文件夹", kind="folder", ring=1, tier="tile"),
-    PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url="http://127.0.0.1:20881/", tier="tile"),
-    PaneSpec(id="email", label="邮件", kind="panel", ring=1, url="http://127.0.0.1:20882/", tier="tile"),
+    PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url=_APP_ENDPOINTS.agenda, tier="tile"),
+    PaneSpec(id="email", label="邮件", kind="panel", ring=1, url=_APP_ENDPOINTS.email, tier="tile"),
+    PaneSpec(id="genimg", label="生图", kind="panel", ring=1, url=_APP_ENDPOINTS.genimg, tier="float"),
     PaneSpec(id="timer", label="计时器", kind="timer", ring=1, tier="float"),
 ]
 
@@ -164,6 +192,13 @@ GLYPH_TIMER = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
     ' stroke-linecap="round" stroke-linejoin="round">'
     '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 10v3.5l2.6 2.6M9.5 2.5h5"/></svg>'
+)
+GLYPH_GENIMG = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<rect x="3" y="4" width="18" height="16" rx="3"/>'
+    '<path d="M4.5 18.5 10 13l4 4 3-3 2.5 2.5"/>'
+    '<path d="m15.5 6.5.8 1.7 1.7.8-1.7.8-.8 1.7-.8-1.7-1.7-.8 1.7-.8z"/></svg>'
 )
 GLYPH_DIAGRAM = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'

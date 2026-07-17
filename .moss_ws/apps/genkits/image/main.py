@@ -1,8 +1,16 @@
-"""text_to_image — MOSS App for generating images from text prompts."""
+"""text_to_image — MOSS App for generating images from text prompts.
+
+Panel: 生成任务进度页 + SSE at http://127.0.0.1:20883/ (see panel.html),
+经 home layout 的 genimg pane(kind=panel, tier=float)iframe 内嵌。
+端口纪律:20880 resource_server、20881 reminder、20882 email 已占。
+"""
 
 import os
+import time
+from pathlib import Path
 
 from dotenv import load_dotenv
+from framework.apps.panel_server import PanelServer
 from ghoshell_moss import Matrix
 from ghoshell_moss.core.blueprint.channel_builder import (
     new_channel,
@@ -22,11 +30,19 @@ from image_generator import (
 # Load .env from .moss_ws root
 load_dotenv()
 
+_PANEL_PORT = 20883
+_PANEL_TASK_CAP = 20
+
 chan = new_channel(
     name="text_to_image",
-    description="Generate images from text prompts using AI models. "
+    description="文生图:用文字 prompt 生成图片(text-to-image)。"
     "Returns a locator (pil-image://...) that can be used to display the image.",
 )
+
+
+@chan.build.instruction
+def prompt_guide() -> str:
+    return (Path(__file__).parent / "prompt_guide.md").read_text(encoding="utf-8")
 
 
 async def emit_generation_signal(result: GenerationResult) -> None:
@@ -88,8 +104,8 @@ async def channel_context() -> list[Message]:
     # ── 能力描述（静态）──
     messages.append(
         Message.new().with_content(
-            "text_to_image channel: 使用 generate(prompt, tag) 生成图片。\n"
-            "返回值：pil-image://workspace-assets/{id} 格式的 locator 字符串。\n"
+            "text_to_image channel(文生图):使用 generate(prompt, tag) 生成图片。\n"
+            "返回值:pil-image://workspace-assets/{id} 格式的 locator 字符串。\n"
         )
     )
 
@@ -154,7 +170,37 @@ async def main(_matrix: Matrix) -> None:
     if os.getenv("QWEN_API_KEY"):
         _matrix.container.register(QwenImageGeneratorProvider())
 
-    await _matrix.provide_channel(chan)
+    # ── 进度面板(home 经 genimg pane iframe 内嵌;设施见 framework.apps.panel_server)──
+    def _snapshot() -> dict:
+        generator = _matrix.container.fetch(ImageGenerator)
+        state = generator.get_state() if generator else {}
+        tasks = [
+            {
+                "id": task_id,
+                "tag": r.tag,
+                "prompt": r.prompt,
+                "status": r.status.value,
+                "error": r.error or "",
+                "created_at": r.created_at,
+                "finished_at": r.finished_at,
+            }
+            for task_id, r in state.items()
+        ]
+        tasks.sort(key=lambda t: t["created_at"], reverse=True)
+        return {"server_time": time.time(), "tasks": tasks[:_PANEL_TASK_CAP]}
+
+    panel = PanelServer(
+        name="genimg",
+        port=_PANEL_PORT,
+        html=Path(__file__).parent / "panel.html",
+        snapshot=_snapshot,
+    )
+    await panel.start()
+
+    try:
+        await _matrix.provide_channel(chan)
+    finally:
+        await panel.cleanup()
 
 
 if __name__ == "__main__":

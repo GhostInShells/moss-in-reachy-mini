@@ -19,6 +19,7 @@ from viewkit.layouts.media import MediaLayout
 from viewkit.runtime.event_generator import build
 from viewkit.runtime.manifest import (
     catalog_line,
+    layout_summary,
     layout_description,
     manifest_for,
     parse_layout_md,
@@ -82,6 +83,15 @@ def test_catalog_line_formats():
     assert fallback.startswith(f"{MediaLayout.name()} (stable):")
 
 
+def test_layout_summary_is_bare_summary():
+    """<states> 行内用纯 summary:已单列 name,故不含 name/status 前缀。"""
+    m = parse_layout_md(_HOME_DIR / "LAYOUT.md")
+    assert layout_summary(HomeLayout) == m.summary
+    # catalog_line 带前缀,layout_summary 不带
+    assert layout_summary(HomeLayout) in catalog_line(HomeLayout)
+    assert not layout_summary(HomeLayout).startswith("home (")
+
+
 # ── 5. LAYOUT.md ↔ 命令面一致性 ──
 
 def test_home_md_commands_subset_of_build():
@@ -91,7 +101,7 @@ def test_home_md_commands_subset_of_build():
     assert doc_cmds, "LAYOUT.md 正文应包含 CTML 命令示例"
 
     comp = HomeLayout.create()
-    state = build("home", comp.State, HomeLayout, asyncio.Queue())
+    state = build("home", comp.State, asyncio.Queue())
     real_cmds = set(state.own_commands())
     unknown = doc_cmds - real_cmds
     assert not unknown, f"LAYOUT.md 提及了不存在的命令: {unknown}(实际命令面: {sorted(real_cmds)})"

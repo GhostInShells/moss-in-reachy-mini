@@ -8,10 +8,9 @@ description: 独立 email app(IMAP 收 + SMTP 发 + 收件箱面板页)+ HomeLay
 milestone: null
 priority: P2
 status: in-progress
-status_note: '代码与文档全部落地,单测全绿;待实机验证(扫码配置真账号 + reflex 联调);另记 Known Issue: moss apps
-  test standalone 崩 ResourceRegistry(环境级,reminder 亦复现)'
+status_note: '实机全链路验证通过(扫码配邮箱→收件箱面板→open展示→send回复→filter_panel日期过滤→草稿update_texts原地编辑);另记 Known Issue: moss apps test standalone 崩 ResourceRegistry'
 title: Email Panel App
-updated: '2026-07-15'
+updated: '2026-07-16'
 ---
 
 # Email Panel App
@@ -92,6 +91,36 @@ updated: '2026-07-15'
   reflex 83 passed(panel kind 断言 + email pane 注册 + ring 分布)。
   channel 闭包与 IMAP 轮询留给 `moss apps test utility/email` 实机验证。
 
+### 实机验证后追加 (2026-07-16)
+
+- **重启暖机**:`_poll_account` 入口检测 `last_uid>0 && inbox为空` 时，
+  自动 `_fetch_new(acct, 0, 7)` 拉近 7 天邮件填回缓存，不发 Signal。
+  解决 `last_uid` 持久化了但 inbox 丢失导致二次打开为空的问题。
+- **默认近 7 天 + 按天过滤**:`_fetch_new` 新增 `since_days` 参数，
+  IMAP 搜索用 `(SINCE "date")` 只拉近 N 天；首拉/暖机默认 7 天，
+  增量轮询不设限。`list` 命令加 `since`/`before` 参数按本地日期过滤。
+  `_local_date()` 纯函数做 ISO UTC→本地日期转换。
+- **面板日期过滤 `filter_panel`**:设置 `panel_since`/`panel_before` 后
+  `_snapshot()` 按本地日期过滤 SSE 推送的 inbox，面板实时更新。
+  清空参数恢复全量。
+- **`open` 命令**:按 id 或序号(n=1 即第一封)打开邮件，内部拉全文→
+  拼 markdown→通过 `EmailSignal`(Priority.NOTICE)将 CTML 注入 echo
+  感知通道，自动 `update_texts index=0` + `set_focus text:0` 展示到主视角。
+  解决 echo"只念不推窗口"的问题。
+- **`send` CDATA 正文**:`send` 的 body 参数改用 `chunks__` 流式接收，
+  支持 CDATA 传多行正文（中文标点不再炸 CTML 解析器）。同时显式加
+  `Date` header(`formatdate(localtime=True)`)。
+- **`parse_message` 日期兜底**:`parsedate_to_datetime` 失败后
+  先尝试 `datetime.fromisoformat`(ISO 8601)，最后才 `datetime.now()`。
+  解决部分邮件 Date header 解析失败导致时间显示为当前时间的问题。
+- **`update_texts` 命令**:`event_generator.py` 中 `list[str]` 类型
+  新增 `update_{name}` 命令，CDATA 传参保留换行。echo 可
+  `<apps.ui_reflex:update_texts index="0">新内容</apps.ui_reflex:update_texts>`
+  原地更新文本窗，终结 home 布局"改草稿必弹新窗"的问题。
+- **`context_messages` 行为规则**:每轮注入 open 用 n、send 用 CDATA、
+  回复用 sender_addr、草稿 update_texts、日期先 filter_panel 等规则，
+  减少 echo 误操作。
+
 ## Known Issues
 
 - **`moss apps test` standalone 起不来(2026-07-15,环境级,非本 feature 引入)**:
@@ -101,9 +130,18 @@ updated: '2026-07-15'
   (ghoshell-container 0.3.1)→ 框架/环境层面变化(疑似 ResourceRegistry
   bootstrapper 新增,standalone 无 host 时缺绑定)。ghost/host 正式拉起路径
   是否受影响待实机确认;若也崩则是框架侧要修的。
+- **`detect_lan_ip()` 多网卡误取虚拟网卡 IP(2026-07-16)**:
+  Clash Verge TUN 模式创建 `198.18.0.0/16` 虚拟网卡，UDP connect 8.8.8.8
+  走该网卡 → 扫码配置 URL 指向不可达的虚拟 IP。绕过:手动查 `ifconfig` 取
+  物理 LAN IP。根治:过滤 CGNAT/虚拟网段，优先 `192.168.0.0/16`。
+- **echo 不会 100% 执行 CTML(2026-07-16,框架级)**:
+  `open` 通过 Signal hint 注入 CTML 方案成功率约 70-80%，echo 偶尔口头念
+  内容而不输出 CTML。email channel 无法跨进程直接调 reflex UI 命令，
+  本质是 LLM agent 的不可靠性。
 
 ## Related
 
 - Depends on: reminder-panel-embed(PaneSpec.url + iframe 面板 + 探活离线卡 +
   aiohttp 三件套模板)、reflex-home-layout(pane/焦点机制)
-- Related: reminder-app(Signal 播报模式)
+- Related: reminder-app(Signal 播报模式)、email-inbox-persist(重启暖机)、
+  reflex-layout-md(`update_texts` 命令泛化)

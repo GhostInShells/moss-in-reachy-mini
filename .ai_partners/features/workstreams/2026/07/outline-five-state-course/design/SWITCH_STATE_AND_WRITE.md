@@ -136,7 +136,31 @@ discussing 态撤详文就得连大纲一起撤，位置推断的基准面就没
 
 ## 四、机制选型与 switch_state 命令
 
-### 选型：手写命令，不用框架 StatefulChannel
+### 选型：框架 StatefulChannel（2026-07-16 推翻手写选型）
+
+> **本节结论已推翻**，改用框架 `with_state` + 内建 `switch_state`。落地记录见
+> 跟进 feature `moshi-stateful-channel`；本节下方保留原手写论证作考古。
+
+**推翻理由**：原论证的核心反对——"拆五个 ChannelState 得让剧情数据穿过状态对象
+边界"——不成立。五个状态用 `new_channel_state()`（PyChannelBuilder）在
+`build_moshi_channel()` 里以**闭包**定义，剧情槽（`course`/`current_id` nonlocal）
+照旧共享，从不穿越对象边界。而框架的 **main_state（公共命令 + 公共 context）+
+五个 ChannelState（各自纪律 md + 专属命令）** 恰好把"状态 × 剧情两轴正交"落成
+结构：状态槽 = `switch_state`（框架内建），剧情槽 = load/next/jump，天然两轴。
+"复活条件（指令集分化到互不相干）"提前兑现——五态指令集本就互不相干。
+
+**接受的框架内建取舍**：
+- `switch_state` 返回固定文案（非纪律全文）、同名切换 no-op（"already running"）、
+  内建命令不可同名覆盖。原"Observe 返回纪律全文钉状态"的幂等重钉探针**丢失**——
+  纪律改由激活态的 `context_messages` **每轮常驻注入**兼代（钉状态的效果保留，
+  探针副产品接受丢失）。
+- 状态清单 + 当前状态名由框架 `<states>` 块常驻显示，手写【当前状态】观测行删除。
+- 内建 `stop_current_state` 在非 default 态可见且不可隐藏（清空为无态、脱离五态
+  模型）——靠状态 md 纪律封印"回默认态一律 switch_state(default)"。
+
+---
+
+### （考古）原选型：手写命令，不用框架 StatefulChannel
 
 框架自带 `blueprint/states_channel.py`（每状态一个完整 ChannelState，排他切换）。
 不用：五状态共享同一份剧情运行时（course，main() 的 nonlocal），拆成五个
@@ -145,7 +169,9 @@ ChannelState 得让剧情数据穿过状态对象边界，重构远超增量本�
 `available=`；观测点 = 一个字符串变量。
 **复活条件**：各状态指令集分化到互不相干时再迁移。
 
-### switch_state
+### （考古）原 switch_state 手写实现
+
+> 已由框架内建 `switch_state` 取代，下方代码不再是现状。
 
 ```python
 current_state: str = "default"          # 启动即默认态
