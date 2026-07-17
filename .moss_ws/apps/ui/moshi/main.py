@@ -193,10 +193,16 @@ def build_moshi_channel(
     current_id: str = ""  # 当前章节 id；加载即入章，无"已加载未进入"中间态
     authoring_active: bool = False  # authoring 态是否在场（决定 load 切课要不要重发 pin）
 
+    _log = logging.getLogger("moshi")
+
     def _read_state(name: str) -> str:
-        if not states.exists(f"{name}.md"):
+        try:
+            if not states.exists(f"{name}.md"):
+                return ""
+            return states.get(f"{name}.md").decode("utf-8")
+        except Exception:
+            _log.exception("读取状态纪律 %s.md 失败", name)
             return ""
-        return states.get(f"{name}.md").decode("utf-8")
 
     channel = new_channel(
         name="moshi",
@@ -229,7 +235,7 @@ def build_moshi_channel(
     )
 
     def _course_name() -> str:
-        return _current_course_name(course, available) if course else ""
+        return course.name if course else ""
 
     async def _pin_course(name: str) -> None:
         # 发一条 pin_dir 信号：把课程目录整体声明为可编辑（含日后新建的章节文件）。
@@ -312,15 +318,20 @@ def build_moshi_channel(
         # 单章课不渲染章节索引（唯一章无索引价值）。
         if not course:
             return Message.new("moshi_overview").with_content("（未加载课程）")
-        # 从 storage 读 COURSE.md 磁盘原文——不走内存快照，避免 editor 写入后陈旧
-        item = await storage.get(f"{course.name}/_meta")
-        if item is not None:
-            raw = await item.get()
-            fm, knowledge = _split_frontmatter(raw)
-            title = fm.get("description") or course.title
-        else:
-            title = course.title
-            knowledge = course.knowledge
+        try:
+            item = await storage.get(f"{course.name}/_meta")
+            if item is not None:
+                raw = await item.get()
+                fm, knowledge = _split_frontmatter(raw)
+                title = fm.get("description") or course.title
+            else:
+                title = course.title
+                knowledge = course.knowledge
+        except Exception:
+            _log.exception("_overview 读盘失败")
+            return Message.new("moshi_overview").with_content(
+                f"【当前剧本】{course.title}（磁盘读取失败，请检查 storage 状态）"
+            )
         overview = f"【当前剧本】{title}\n"
         if len(course.ordered_ids) > 1:
             chapters_summary = "\n".join(
@@ -335,14 +346,19 @@ def build_moshi_channel(
         if not current_id:
             return None
         chap = course.chapters[current_id]
-        # 从 storage 读磁盘——与 _overview() 一致，避免 editor 写入后陈旧
         if chap.path:
-            item = await storage.get(chap.path)
-            if item is not None:
-                raw = await item.get()
-                _, body = _split_frontmatter(raw)
-            else:
-                body = chap.content
+            try:
+                item = await storage.get(chap.path)
+                if item is not None:
+                    raw = await item.get()
+                    _, body = _split_frontmatter(raw)
+                else:
+                    body = chap.content
+            except Exception:
+                _log.exception("_detail 读盘失败")
+                return Message.new("moshi_chapter").with_content(
+                    f"第{chap.order}章「{chap.title}」\n\n（磁盘读取失败，请检查 storage 状态）"
+                )
         else:
             body = chap.content
         if len(course.ordered_ids) == 1:
@@ -415,27 +431,30 @@ def build_moshi_channel(
         _refresh_glyph()  # 剧情轴变动不切态，铭文课程半边在此刷新
         chaps = " → ".join(course.ordered_ids)
         return Observe.new(
-            f"已加载「{course.title}」（{len(course.ordered_ids)}章：{chaps}）。"
+            f"已加载「{course.name}」（{len(course.ordered_ids)}章：{chaps}）。"
         )
 
     # authoring 态同样可 load（翻参照）——二次注册同一函数
     authoring_state.command()(load_course)
 
-    async def create_course(name: str, description: str) -> Observe:
-        """新建课程（脚手架建课：目录 + COURSE.md + 01-all.md）。
+    async def create_course(name: str, description: str = "") -> Observe:
+        """新建课程（脚手架建课：目录 + COURSE.md + 01-all.md），落盘即自动加载。
 
-        name 为课程名（磁盘目录名），description 为一句可区分的课程简介
-        （课程列表与反查靠它承重）。建课是 course 领域脚手架，与逐字编辑分离；
-        备课态在场时新课目录随即 pin，可直接编辑。
+        name 为课程名（磁盘目录名），description 为可选的课程简介（建课时不必硬造，
+        备完再补）。建课是 course 领域脚手架，与逐字编辑分离；
+        备课态在场时新课目录自动 pin，可直接编辑无需再 pin。
         """
-        nonlocal available
+        nonlocal course, current_id, available
         storage.create_course(name, description)
         available = await _scan_from_storage(storage)
+        # 新课自动进剧情槽（建后 load_course 编排消失）
+        course = await _load_course(storage, name)
+        current_id = course.ordered_ids[0] if course.ordered_ids else ""
         if authoring_active:
             await _pin_course(name)
         _refresh_glyph()
         return Observe.new(
-            f"已建课「{name}」：{description}。"
+            f"已建课「{name}」并加载（{len(course.ordered_ids)}章）。"
             f"进备课态后 write/edit 章节文件充实剧本。"
         )
 
@@ -443,17 +462,18 @@ def build_moshi_channel(
     default_state.command()(create_course)
     authoring_state.command()(create_course)
 
-    @default_state.command()
-    async def unload_course() -> Observe:
-        """卸载当前课程（课程文件在磁盘，不会丢失）。"""
+    @default_state.startup
+    async def _default_startup() -> None:
+        """进入默认态自动卸载课程（"硬地面态"不变量：default 不挂课）。
+
+        unpin 归 _authoring_close 负责（退出备课态即清理可编辑范围）；
+        此处只清剧情槽，不碰 pin——从非备课态进入 default 时本就没有 pin。
+        """
         nonlocal course, current_id
-        if course is None:
-            return Observe.new("剧情槽已空。")
-        title = course.title
-        course = None
-        current_id = ""
-        _refresh_glyph()
-        return Observe.new(f"已卸载「{title}」，剧情槽空。")
+        if course:
+            course = None
+            current_id = ""
+            _refresh_glyph()
 
     # ── 备课态可编辑范围（authoring 态生命周期钩子）────────────────────────
     #
@@ -523,13 +543,6 @@ def build_moshi_channel(
 
     return channel
 
-
-def _current_course_name(course: Course, available: dict[str, CourseMeta]) -> str:
-    """反向查找当前加载的课程名（从 available 中匹配 title）。"""
-    for name, meta in available.items():
-        if meta.title == course.title:
-            return name
-    return ""
 
 
 async def _run():

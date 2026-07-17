@@ -71,7 +71,7 @@ def precheck_content(filename: str, content: str) -> None:
     规则（作者面硬约定）：
     - 内容以 ``---`` 行开头 ⇒ 必须是合法 frontmatter（成对 ``---``、YAML 可解析）；
       否则内容完全自由。
-    - ``COURSE.md`` 附加：description 非空（课程列表/标题/反查的唯一承重字段）。
+    - ``COURSE.md`` 附加：description 非空（课程列表/标题的展示字段；建课时可留空回退课程名）。
 
     坏 YAML 若落盘会让 refresh() 扫描降级跳过该文件（课程"消失"），
     故必须在门口拦，磁盘永远不出现扫不动的文件。
@@ -96,7 +96,7 @@ def precheck_content(filename: str, content: str) -> None:
     if filename == COURSE_META_FILENAME and not str(fm.get("description") or "").strip():
         raise FileEditError(
             "COURSE.md 的 frontmatter 必须含非空 description"
-            "（课程列表、标题与反查全靠它承重）。"
+            "（课程列表与标题展示全靠它承重）。"
         )
 
 
@@ -329,21 +329,18 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     # 逐字编辑（read/write/edit）由通用 editor channel 的 pin 模型承担；
     # 建课是 course 领域专属脚手架（模板 + 双查重），留在这里。
 
-    def create_course(self, name: str, description: str) -> None:
+    def create_course(self, name: str, description: str = "") -> None:
         """脚手架建课：目录 + COURSE.md + 01-all.md（格式示范级占位）→ refresh。
 
-        - name + description 双查重，撞车抛 FileEditError（description 是
-          反查的唯一结构化字段，必须可区分）；
-        - 草稿标记【备课中】由模板写进 description，备完最后一步 edit 去掉；
+        - description 可选，留空回退为课程名（课程身份 = 目录名，不依赖 description 反查）；
+        - 模板不写草稿标记——机制不强制，AI 想标自己写；
         - 01-all.md 与 COURSE.md 同生 ⇒ ordered_ids 永不为空。
         """
         if not name.strip():
             raise FileEditError("课程名不能为空。")
         if "/" in name or "\\" in name or ".." in name:
             raise FileEditError(f"课程名非法：'{name}'（不得含路径分隔符/..）")
-        desc = description.strip()
-        if not desc:
-            raise FileEditError("description 不能为空（课程列表与反查靠它承重）。")
+        desc = description.strip() or name
 
         self._ensure_scanned()
         names = self._course_names()
@@ -351,15 +348,6 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             raise FileEditError(
                 f"课程「{name}」已存在（现有：{'、'.join(names)}）。改稿请 load_course。"
             )
-        for m in self._metas:
-            if m.chapter_id:
-                continue
-            existing = m.description.replace("【备课中】", "").strip()
-            if existing == desc:
-                raise FileEditError(
-                    f"description 与课程「{m.course_name}」撞车。"
-                    "description 是课程反查的唯一依据，请换一句可区分的简介。"
-                )
 
         course_dir = self._root / name
         course_dir.mkdir(parents=True)

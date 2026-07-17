@@ -8,9 +8,10 @@ milestone: null
 priority: P1
 status: in-progress
 status_note: 第二轮落地：详文双轨契约（钉资产不钉API）+ 模板拆 templates/ 懒加载 + narrating/following 消费端接线，68
-  测试全过；待真机验收草演落盘与重讲复现
+  测试全过；Decision 1/2/3 全部落地（app + framework），description 可选、撞车查重删除、建课自动加载、
+  unload 自动卸载，69 测试全过；待真机验收草演落盘与重讲复现
 title: moshi 流程优化
-updated: '2026-07-16'
+updated: '2026-07-17'
 ---
 
 # moshi 流程优化
@@ -178,6 +179,16 @@ create_course 懒加载——改模板即生效，不必重启 app，与 states/
   course_chapter.md}`（新建）、`src/course_storage.py`（模板改懒加载）、
   `states/{authoring,narrating,following}.md`（详文双轨/排演定稿/对位跟随）、
   `tests/test_course_write.py`（脚手架断言钉契约）；68 测试全过。
+	- 改动（决策 1/2/3，07-17）：
+	  - app 侧：`apps/ui/moshi/main.py`（`_course_name()` → `course.name`、
+	    `_current_course_name()` 删除、`create_course` 落盘即 `_load_course` 绑定剧情槽 +
+	    description 降为可选、`unload_course` 命令 → `_default_startup` 自动卸载钩子）、
+	    `tests/test_state_machine.py`（`unload_course` 引用迁移到 `switch_state("default")`）；
+	  - 框架侧：`src/framework/resources/course.py`（`create_course` description 可选 +
+	    空值回退课程名、撞车查重删除、docstring/注释去反查语汇）、
+	    `tests/test_course_write.py`（`test_create_course_duplicate_description`
+	    → `test_create_course_same_description_no_longer_conflicts`）；
+	  app + 框架测试合计 69 全过。
 - **待验证**：真机跑一遍"备新课→大纲上屏协商→草演→按新格式落盘→切
   narrating 重讲→following 对位跟随"，逐条验收；重点看：①模型会不会把
   【指示】念出声；②草演落盘是否真的三件套齐全；③following 对位是否成立。

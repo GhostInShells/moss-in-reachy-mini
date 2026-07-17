@@ -104,10 +104,11 @@ async def test_create_course_duplicate_name(storage):
 
 
 @pytest.mark.asyncio
-async def test_create_course_duplicate_description(storage):
+async def test_create_course_same_description_no_longer_conflicts(storage):
+    """description 不再承载反查职责——同名课才冲突，同描述不同名合法。"""
     storage.create_course("c1", "同一句描述")
-    with pytest.raises(FileEditError, match="撞车"):
-        storage.create_course("c2", "同一句描述")
+    # 同描述不同课程名不抛错（身份 = 目录名，description 只作展示）
+    storage.create_course("c2", "同一句描述")
 
 
 # ── 资源级 put / delete / locator 回读 ───────────────────────────────────────
