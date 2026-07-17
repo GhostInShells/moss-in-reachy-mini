@@ -79,7 +79,7 @@ async def load_course(storage, name: str) -> Course:
             course_meta = info
 
     if course_meta is None:
-        raise ValueError(f"课程 '{name}' 缺少 _meta 信息")
+        raise ValueError(f"课程 '{name}' 缺少课程元信息（COURSE.md）")
 
     # 4. 按 order 排序章节
     chapter_infos.sort(key=lambda i: i.order)
