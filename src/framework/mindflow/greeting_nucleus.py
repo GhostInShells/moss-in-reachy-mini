@@ -6,8 +6,8 @@
 启动阶段主动说一句短问候,把这次性的冷启动烧在没人等的时刻,用户开口时
 连接已温。
 
-发声走 BackchannelNucleus 同款直发 shell 路径(``parse_text_to_tasks`` +
-``push_task``),不产 impulse、不进 mindflow 仲裁、不触发云端 LLM。
+发声直发 shell(``parse_text_to_tasks`` + ``push_task``,先例
+framework.macro.commands),不产 impulse、不进 mindflow 仲裁、不触发云端 LLM。
 延迟几秒再说:等 shell/TTS 管线接线完成;就算扬声器尚未就绪,合成本身
 已发生,预热目标照样达成(问候顶多听不见,不影响暖连接)。
 

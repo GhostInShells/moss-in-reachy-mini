@@ -10,6 +10,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import IoCContainer
 from ghoshell_moss.core.blueprint.mindflow import (
     Impulse,
+    ImpulsePrimitive,
     Nucleus,
     NucleusMeta,
     Priority,
@@ -17,9 +18,15 @@ from ghoshell_moss.core.blueprint.mindflow import (
     SignalMeta,
 )
 from ghoshell_moss.core.mindflow.audio_nucleus import AudioNucleus
-from ghoshell_moss.core.mindflow.audio_signal import AudioSignal
+from ghoshell_moss.core.mindflow.audio_signal import AudioAction, AudioSignal
 
-__all__ = ["FillerAudioNucleus", "FillerAudioNucleusMeta", "DEFAULT_FILLERS"]
+__all__ = [
+    "FillerAudioNucleus",
+    "FillerAudioNucleusMeta",
+    "DEFAULT_FILLERS",
+    "BACKCHANNEL_WORDS",
+    "BACKCHANNEL_EMOTIONS",
+]
 
 # T2 双通道: ambient = 开放麦(Reachy 板载), 只感知永不响应。
 # listener 把通道标签放 Signal.metadata["channel"] 顶层(契约①)。
@@ -37,6 +44,21 @@ DEFAULT_FILLERS: List[str] = [
     "好的，",
     "稍等，",
 ]
+
+# 句中应和(backchannel)词池：超短、中性、随机抽(防连抽走 _pick_no_repeat 独立 key)。
+# 硬约束——任何一条都不得含停止热词子串(立刻停下/停下/别说了/不要说了/先停/闭嘴/
+# 等下/等等/等一下…)：TTS 回声会漏回麦克风，机器人自己的应和命中热词就是自触发
+# 打断回环;test_backchannel_nucleus 有守卫单测。
+BACKCHANNEL_WORDS: List[str] = [
+    "嗯。", "嗯嗯。", "对。", "是的。", "嗯哼。",
+    "哦。", "这样啊。", "然后呢？", "嗯，你说。", "我在听。",
+    "有意思。", "真的呀？", "哈哈。", "原来如此。",
+]
+
+# 应和语气：随机套一档柔和情感让「嗯/对」不呆板。只取专注倾听者的软档
+# (neutral/comfort/tender)，避开 excited/angry 等过火情绪;情感经火山 voice
+# schema 逐 batch 生效(as_default 缺省 False → 不改默认音色状态)。
+BACKCHANNEL_EMOTIONS: List[str] = ["neutral", "comfort", "tender"]
 
 # 本地 Qwen(Ollama)配置 — 全部可用环境变量覆盖。
 _OLLAMA_URL = os.environ.get("FILLER_OLLAMA_URL", "http://localhost:11434/api/chat")
@@ -217,6 +239,20 @@ class FillerAudioNucleus(AudioNucleus):
         # impulse 时观众内容已丢失(实测 2026-07-13:问"旁边有人说什么"答"没听到
         # 其他")。side-buffer 只在一条 **complete** impulse 被 pop 后才清。
         self._ambient_signals: List[Signal] = []
+        # 句中应和(bc)三状态 — 全部只在 mindflow 事件循环上读写,不需要锁:
+        # _held_incomplete_id: incomplete impulse(SPEECH_STARTED)被 pop 时记下的 id。
+        #   pop 即意味着 STARTED attention 已创建,在 wait_any_completed_impulse 上
+        #   空转等同 id complete impulse —— bc impulse 借这个 id 走无条件 absorb 通道。
+        #   complete pop 时清空:bc 只在"锁存在"时借 id。
+        # _bc_impulse: bc 侧槽(独立于主 buffer/_impulse_cache 的单槽 cache)。
+        #   绝不进主 buffer —— bc 的 pop/suppress 都不能动用户话所在的主 buffer。
+        # _bc_used_id: bc impulse 被 pop(=被 absorb 消费)过的 id。同一 attention 的
+        #   _buffered_impulse_ids 对同 id 去重,FINAL 若沿用原 id 会被静默丢弃 ——
+        #   _rebuild_impulse 见 complete impulse 撞上此 id 时改名 {id}::final 绕开去重、
+        #   走 preempt 通道(此时防守强度已被 bc 的 strength=1 拉平,必胜)。
+        self._held_incomplete_id: Optional[str] = None
+        self._bc_impulse: Optional[Impulse] = None
+        self._bc_used_id: Optional[str] = None
 
     async def __aenter__(self):
         await super().__aenter__()
@@ -253,12 +289,17 @@ class FillerAudioNucleus(AudioNucleus):
         """
         # 基3: fast_command(热词硬停)信号归 FastCommandNucleus 消费(同名信号
         # 扇出到两个核), 这里必须丢弃 —— 混进语音 buffer 会抢唯一的 peek 槽位。
-        # 句中应和的 backchannel 信号同理, 归 BackchannelNucleus。
         if (signal.metadata or {}).get("fast_command"):
             return
+        # 句中应和: backchannel 标记信号不入 buffer, 折算成 bc impulse 走仲裁。
         if (signal.metadata or {}).get("backchannel"):
+            self._add_backchannel(signal)
             return
         if self._signal_channel(signal) != _AMBIENT_CHANNEL:
+            audio_meta = AudioSignal.from_signal(signal)
+            if audio_meta and audio_meta.action == AudioAction.SPEECH_FINAL:
+                # 句子结束,未消费的待发应和作废 —— 不能在 FINAL 之后才"嗯"一声。
+                self._bc_impulse = None
             await super()._process_signal(signal)
             return
         if not signal.complete:
@@ -280,18 +321,114 @@ class FillerAudioNucleus(AudioNucleus):
             )
 
     def pop_impulse(self, impulse: Impulse) -> None:
-        """complete impulse 被消费时才连带清 ambient side-buffer。
+        """pop 分流:bc 侧槽 / incomplete 记锁 id / complete 清 ambient+bc 状态。
 
-        incomplete pop(ghost 在 SPEECH_STARTED 就抢注意力)只清主 buffer,
-        ambient 内容留到 SPEECH_FINAL 重建的 complete impulse 里送达。
+        - bc impulse 被 pop(被 STARTED attention absorb, 或无 attention 时 initial)
+          → 只清侧槽 + 记 `_bc_used_id`,**不清主 buffer、不进 cooldown** —— 用户的话
+          还在主 buffer 里等 FINAL,清了就丢;stale pop 不记 used_id(应和没出声,
+          FINAL 保持原 id 走正常 absorb)。
+        - incomplete pop(SPEECH_STARTED 抢注意力) → 记 `_held_incomplete_id`,
+          bc 从此可借 id 穿 absorb 通道;只清主 buffer,ambient 留到 FINAL。
+        - complete pop → 本句终结,清 ambient side-buffer 与全部 bc 状态。
         """
-        if impulse is not None and impulse.complete and self.is_running():
-            self._event_loop.create_task(self._atomic_clear_ambient())
+        if impulse is not None and impulse is self._bc_impulse:
+            if not impulse.is_stale():
+                self._bc_used_id = impulse.id
+            self._bc_impulse = None
+            return
+        if impulse is not None:
+            if impulse.complete:
+                self._held_incomplete_id = None
+                self._bc_impulse = None
+                self._bc_used_id = None
+                if self.is_running():
+                    self._event_loop.create_task(self._atomic_clear_ambient())
+            else:
+                self._held_incomplete_id = impulse.id
         super().pop_impulse(impulse)
 
     async def _atomic_clear_ambient(self) -> None:
         async with self._lock:
             self._ambient_signals.clear()
+
+    # -- 句中应和:bc impulse 借同 id absorb 通道 --------------------------------
+
+    def _add_backchannel(self, signal: Signal) -> None:
+        """把 listener 的 backchannel cue 折算成 bc impulse 置入侧槽并派发。
+
+        机制:用户开口时 SPEECH_STARTED(incomplete)impulse 创建的 attention 在
+        wait_any_completed_impulse 上空转 —— 零 frame 的注意力锁,只认**同 id 的
+        complete impulse**(base_attention 同 id 无条件 absorb,不比强度)。bc impulse
+        借 `_held_incomplete_id` 当 id、complete=True、effort='none'、非空 logos:
+        被锁 absorb → 唤醒 frame loop → ghost 在任何 LLM 之前把 logos 发给 shell
+        (t0 出声) → effort='none' 帧即结束。用户句子的 FINAL 未到,主 buffer 不受
+        任何影响。无 attention 时(说话间隙)同一 impulse 走 initial 分支,行为等价。
+
+        参数硬约束(错一个就翻车,详见 workstream FEATURE.md):
+        - complete=True:incomplete 的 logos 是死字段,永不被读;
+        - logos 非空:空 logos + effort='none' 触发 wheel wait_ready None 预取死锁
+          (fast_command 真机踩过,整机变聋);
+        - strength=1 而非 0:strength=0 是协议保留语义"绝不竞争",在 absorb 判定
+          **之前**就被短路成 yielded 进不了门;1 让 bc 作为防守方时任何后来者
+          (尤其重 id 后的 FINAL,110 > 1.1)都能秒抢;
+        - interrupt=False:应和绝不清场。
+        """
+        if not self._held_incomplete_id:
+            return
+        if signal.is_stale():
+            return
+        if self._signal_channel(signal) == _AMBIENT_CHANNEL:
+            # 开放麦只感知永不响应,不给观众应和。
+            return
+        impulse = Impulse.from_signal(signal, source=self.name())
+        impulse.id = self._held_incomplete_id
+        impulse.complete = True
+        impulse.interrupt = False
+        impulse.strength = 1
+        ImpulsePrimitive.command_only(impulse, self._render_backchannel())
+        self._bc_impulse = impulse
+        self._logger.info(
+            "Backchannel impulse: id=%s logos=%r (signal=%s)",
+            impulse.id, impulse.logos, signal.id,
+        )
+        if self._notify_cb is not None:
+            self._notify_cb(impulse)
+
+    def _render_backchannel(self) -> str:
+        # 逐 batch 套软情感;__main__ channel 下 <say> 可省前缀,voice:dict 需 JSON 串。
+        # 词池独立 key 防与垫话池串抽。
+        word = self._pick_no_repeat("backchannel:word", BACKCHANNEL_WORDS)
+        emotion = random.choice(BACKCHANNEL_EMOTIONS)
+        return f"<say voice:dict=\"{{'emotion': '{emotion}'}}\">{word}</say>"
+
+    def peek(self, no_stale: bool = True) -> Optional[Impulse]:
+        # bc 侧槽优先:mindflow 的 rank 循环与 pop 守卫(impulse is nucleus.peek())
+        # 都走 peek,侧槽不露出来 bc impulse 就永远不会被仲裁/pop。
+        bc = self._bc_impulse
+        if bc is not None:
+            if no_stale and bc.is_stale():
+                self._bc_impulse = None
+            else:
+                return bc
+        return super().peek(no_stale)
+
+    def suppress(self, suppress_by: Impulse) -> None:
+        # bc 侧槽非空时被 suppress,输家必是刚派发的 bc impulse(用户说话期间
+        # 主 buffer 已被 STARTED pop 清空)—— 只吞侧槽,绝不动主 buffer:
+        # 异态 attention(如 FATAL 停下)压制应和时,用户的话不能陪葬。
+        if self._bc_impulse is not None:
+            self._bc_impulse = None
+            return
+        super().suppress(suppress_by)
+
+    def clear(self) -> None:
+        # 注意:BufferNucleus 每次 pop 后的 _atomic_clear_buffer 也走 clear(),
+        # 而 STARTED pop 正是 _held_incomplete_id 的写入时机 —— 在这里清它会把
+        # 刚记下的锁 id 抹掉,bc 永远借不到 id。held id 的生命周期完全由
+        # pop_impulse 管理(complete pop 清),这里只清侧槽相关状态。
+        super().clear()
+        self._bc_impulse = None
+        self._bc_used_id = None
 
     # -- 两段式打断:incomplete 也带 interrupt ----------------------------------
 
@@ -314,6 +451,13 @@ class FillerAudioNucleus(AudioNucleus):
             # (见 _BARGE_IN_STRENGTH 注释)。只动 incomplete —— complete FINAL 保持
             # 默认 100,慢脑回答态的防守强度与其它信号源的相对关系不变。
             impulse.strength = _BARGE_IN_STRENGTH
+        elif self._bc_used_id and impulse.id == self._bc_used_id:
+            # FINAL 重 id 守卫:bc impulse 已借这个 id 被 absorb 过一次,attention 的
+            # _buffered_impulse_ids 去重会把同 id 的 FINAL 静默丢弃 —— 整句用户话
+            # 消失。改名绕开去重走 preempt 通道(防守强度已被 bc 的 strength=1 拉平,
+            # 110 > 1.1 必胜,顶多掐掉正在播的应和词)。trace_id 保留原 id 供溯源。
+            impulse.trace_id = impulse.trace_id or impulse.id
+            impulse.id = f"{impulse.id}::final"
 
         # T2-4 合并:把 ambient side-buffer 的消息按时间序织进 impulse。
         # 语义核心(id/description/hint/触发者)仍由 primary 决定 ——
