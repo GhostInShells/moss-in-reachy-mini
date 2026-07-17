@@ -10,7 +10,7 @@ from ghoshell_moss import CommandError, CommandErrorCode, new_channel_state
 from ghoshell_moss.contracts import ResourceRegistry
 from ghoshell_moss.core import PyCommand, ChannelCtx
 
-from viewkit.events import StreamEvent, ClearEvent, AppendEvent, PopEvent, UpdateEvent, SetEvent, LayoutEvent, EventModel, VideoLocator, RemoveEvent, RESOURCE_BASE
+from viewkit.events import StreamEvent, ClearEvent, AppendEvent, PopEvent, UpdateEvent, SetEvent, LayoutEvent, EventModel, VideoLocator, ImageLocator, RemoveEvent, RESOURCE_BASE
 
 _CMD_TIMEOUT = 5.0  # 非流式命令等待 UI 处理的超时秒数
 
@@ -56,6 +56,10 @@ def build(state_name, state_class: type[rx.State], queue: asyncio.Queue, descrip
         if ori_type is list and typing.get_args(type_)[0] is VideoLocator:
             commands.extend(
                 generate_video_list_command(name, state_class, queue)
+            )
+        elif ori_type is list and typing.get_args(type_)[0] is ImageLocator:
+            commands.extend(
+                generate_image_list_command(name, state_class, queue)
             )
         elif type_ is VideoLocator:
             commands.extend(
@@ -527,6 +531,82 @@ def generate_video_list_command(name: str, state_class: type[rx.State], queue: a
             func=append_command,
             name=f"append_{name}",
             doc=f"追加视频到{name}列表，参数 locator 为资源定位符。例如 <append_{name} locator=\"local-video://host/path\" />",
+        ),
+        PyCommand(
+            func=pop_command,
+            name=f"pop_{name}",
+            doc=f"弹出{name}列表最后一个元素",
+        ),
+        PyCommand(
+            func=clear_command,
+            name=f"clear_{name}",
+            doc=f"清空{name}列表",
+        ),
+        PyCommand(
+            func=remove_command,
+            name=f"remove_{name}",
+            doc=f"删除{name}列表中指定索引的元素",
+        ),
+    ]
+
+
+def generate_image_list_command(name: str, state_class: type[rx.State], queue: asyncio.Queue):
+    """list[ImageLocator] 字段:state 只存资源 URL,图片本体由浏览器向
+    resource server 拉取。PIL 图片进 state 会被 Reflex base64 序列化塞进
+    websocket 增量,大图(数 MB)直接拖垮传输——locator 校验仍走 registry,
+    但绝不加载像素数据。"""
+
+    async def append(state: state_class, t: str):  # type: ignore[valid-type]
+        getattr(state, name).append(t)
+
+    async def pop(state: state_class):  # type: ignore[valid-type]
+        ll = getattr(state, name)
+        if ll:
+            ll.pop()
+
+    async def clear(state: state_class):  # type: ignore[valid-type]
+        getattr(state, name).clear()
+
+    async def remove(state: state_class, index: int):  # type: ignore[valid-type]
+        ll = getattr(state, name)
+        if 0 <= index < len(ll):
+            del ll[index]
+
+    append.__name__ = append.__qualname__ = f"append_{name}"
+    pop.__name__ = pop.__qualname__ = f"pop_{name}"
+    clear.__name__ = clear.__qualname__ = f"clear_{name}"
+    remove.__name__ = remove.__qualname__ = f"remove_{name}"
+
+    setattr(state_class, f"append_{name}", rx.event(append))
+    setattr(state_class, f"pop_{name}", rx.event(pop))
+    setattr(state_class, f"clear_{name}", rx.event(clear))
+    setattr(state_class, f"remove_{name}", rx.event(remove))
+
+    async def append_command(locator: str):
+        registry = ChannelCtx.container().force_fetch(ResourceRegistry)
+        item = await registry.get(locator)
+        if not item:
+            raise CommandError(
+                code=CommandErrorCode.FAILED,
+                message=f"{locator} not found",
+            )
+        url = _locator_to_url(locator)
+        await _await_event(queue, AppendEvent(field=name, data=url))
+
+    async def pop_command():
+        await _await_event(queue, PopEvent(field=name))
+
+    async def clear_command():
+        await _await_event(queue, ClearEvent(field=name))
+
+    async def remove_command(index: int):
+        await _await_event(queue, RemoveEvent(field=name, index=index))
+
+    return [
+        PyCommand(
+            func=append_command,
+            name=f"append_{name}",
+            doc=f"追加渲染一张图片到{name}列表，参数 locator 为资源定位符，必须作为 XML 属性传入。例如 <append_{name} locator=\"pil-image://host/path\" />",
         ),
         PyCommand(
             func=pop_command,

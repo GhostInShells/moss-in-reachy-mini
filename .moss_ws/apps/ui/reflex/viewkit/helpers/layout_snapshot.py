@@ -65,11 +65,11 @@ class LayoutSnapshot:
 
         阶段规则：
         - None             → 按类型给默认哨兵值
-        - VideoLocator     → <Video locator=.../>（URL 反解回 locator）
+        - str 子类定位符   → URL 反解回 locator，按 scheme 出 <Image/Video locator=.../>
         - str              → 截断 200 字符
         - list[str]        → 前 5 项，每项 ≤60 字符，总量 ≤300 字符
         - list[Image]      → 前 5 项，每项 <Image locator=.../>
-        - list[VideoLocator] → 前 5 项，每项 <Video locator=.../>
+        - list[str 子类定位符] → 前 5 项，每项 <Image/Video locator=.../>
         - 其他 list        → 仅报长度
         - Image.Image      → <Image locator=.../>
         - 其他             → str() 后截断 200 字符
@@ -78,7 +78,7 @@ class LayoutSnapshot:
             return _default_for(type_hint)
         if isinstance(val, str):
             if val and _is_locator_hint(type_hint):
-                return _video_ref(val)
+                return _locator_ref(val)
             return val[:200] + "..." if len(val) > 200 else val
         if isinstance(val, list):
             return _summarize_list(val, type_hint)
@@ -100,9 +100,11 @@ def _image_ref(img: Image.Image) -> str:
     return f"<Image locator={img.info['locator']}/>"
 
 
-def _video_ref(url: str) -> str:
-    """视频摘要：state 里存的是资源 URL，反解回 locator 展示。"""
-    return f"<Video locator={url_to_locator(url)}/>"
+def _locator_ref(url: str) -> str:
+    """str 子类定位符字段的摘要：URL 反解回 locator，按 scheme 选标签。"""
+    locator = url_to_locator(url)
+    tag = "Image" if locator.startswith("pil-image://") else "Video"
+    return f"<{tag} locator={locator}/>"
 
 
 def _summarize_list(val: list, type_hint: type) -> object:
@@ -114,7 +116,7 @@ def _summarize_list(val: list, type_hint: type) -> object:
     if elem_type is str:
         return _summarize_str_list(val)
     if isinstance(elem_type, type) and issubclass(elem_type, str):
-        return _summarize_str_list([_video_ref(s) for s in val])
+        return _summarize_str_list([_locator_ref(s) for s in val])
     return len(val)
 
 

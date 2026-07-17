@@ -46,12 +46,12 @@ import logging
 from pathlib import Path
 
 import reflex as rx
-from PIL import Image
 
 from viewkit.events import (
     AppendEvent,
     ClearEvent,
     EventModel,
+    ImageLocator,
     PopEvent,
     RemoveEvent,
     ReplaceEvent,
@@ -175,7 +175,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
 
     # 内容实例列表:每个元素 = 一个窗口
     texts: list[str] = []
-    images: list[Image.Image] = []
+    # 存资源 URL 而非 PIL 对象:大图 base64 进 websocket 增量会拖垮传输
+    images: list[ImageLocator] = []
     # 结构图:Mermaid 源码(流程图/思维导图/时序图…),客户端乐观重渲染
     diagrams: list[str] = []
     # 数据图:ECharts option(折线/饼/雷达…),整 spec 原子投放。

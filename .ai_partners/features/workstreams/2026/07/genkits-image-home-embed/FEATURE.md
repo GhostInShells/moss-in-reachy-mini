@@ -5,8 +5,8 @@ description: 生图等待期在 home 挂一张悬浮进度卡(app 自带页 ifra
 milestone: null
 priority: P2
 status: completed
-status_note: 全量落地+测试绿(135 passed);实机验证挂卡成功,补 prompt 披露修补(文生图词+面板主动挂语义);重启 reflex/genkits_image
-  生效
+status_note: bad case 2 修复:大图 base64 进 websocket 增量致渲染延迟,images 改 ImageLocator URL
+  模式,143 tests passed;遗留 resource server 慢出图未修
 title: Genkits 生图任务进度嵌入 Home
 updated: '2026-07-17'
 ---
@@ -110,3 +110,27 @@ tier=tile;genimg 走 `_float_panes` → `_aux_card` panel 分支(iframe),tier=fl
 genkits_image 的 channel description、context 能力描述、APP.md description
 均补「文生图」中文词。边界决定:面板挂法只在 home LAYOUT.md 披露,app 侧不提
 「home 可以挂我」,保持耦合单向(home 知道 app,app 不知道 home),与 agenda/email 一致。
+
+## 实机 Bad Case 2:成图 append_images 后图片"渲染不出来"(2026-07-17)
+
+现象:`<apps.ui_reflex:append_images locator="pil-image://..."/>` 命令成功、ghost 快照
+可见,但浏览器端图片迟迟不出——实为**延迟极高**,不是报错。
+
+根因:home 的 `images: list[Image.Image]` 存 PIL 对象,Reflex 序列化器把整张图
+base64 进**每次** websocket 状态增量。旧素材是 16KB jpg 无感;genkits 产出的
+2048×2048 PNG 单张 5~7MB,三张图 ≈17MB/增量,链路直接拖垮。
+
+修法:图片路径对齐 video 的 locator 模式——state 只存资源 URL,浏览器自行向
+resource server 拉取并缓存,像素数据彻底不进 websocket:
+
+- `viewkit/events.py` 新增 `ImageLocator(str)` 标记类型;
+- `event_generator.py` 新增 `generate_image_list_command`(locator 仍走 registry
+  校验但不加载像素);旧 `Image.Image` 分支保留,约 12 个存量 layout 还在用;
+- `home/layout.py` 字段改 `images: list[ImageLocator]`;
+- `layout_snapshot.py` 摘要按 scheme 分标签(`pil-image://` → `<Image/>`,
+  其余 → `<Video/>`),`_video_ref` 并入通用 `_locator_ref`。
+
+模型命令接口不变。测试 143 passed(新增 ImageLocator 快照用例)。
+
+遗留(未修,独立问题):resource server 出一张 5.2MB PNG 需 3.7s,疑似 PIL
+重编码而非流式读文件——首次加载仍慢,后续可单开 feature 处理。

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from viewkit.events import RESOURCE_BASE, VideoLocator, url_to_locator
+from viewkit.events import RESOURCE_BASE, ImageLocator, VideoLocator, url_to_locator
 from viewkit.helpers.layout_snapshot import LayoutSnapshot
 
 
@@ -21,6 +21,7 @@ def _img(locator: str, size=(4, 4)) -> Image.Image:
 class FakeState:
     texts: list[str] = []
     images: list[Image.Image] = []
+    image_urls: list[ImageLocator] = []
     videos: list[VideoLocator] = []
     background_video: VideoLocator = ""
 
@@ -55,6 +56,22 @@ def test_image_list_shows_locators(tmp_path):
         ],
     )
     assert data["images"] == (
+        "<Image locator=pil-image://workspace-assets/a/>, "
+        "<Image locator=pil-image://workspace-assets/b/>"
+    )
+
+
+def test_image_locator_list_shows_image_tags(tmp_path):
+    # home 布局 images 已改存资源 URL(list[ImageLocator]),
+    # 快照按 pil-image scheme 出 <Image locator=.../>
+    data = _snapshot(
+        tmp_path,
+        image_urls=[
+            ImageLocator(f"{RESOURCE_BASE}/pil-image/workspace-assets/a"),
+            ImageLocator(f"{RESOURCE_BASE}/pil-image/workspace-assets/b"),
+        ],
+    )
+    assert data["image_urls"] == (
         "<Image locator=pil-image://workspace-assets/a/>, "
         "<Image locator=pil-image://workspace-assets/b/>"
     )

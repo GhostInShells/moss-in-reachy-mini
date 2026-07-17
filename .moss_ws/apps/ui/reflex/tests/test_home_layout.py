@@ -52,7 +52,7 @@ def test_build_registers_handlers():
         "append_web_urls", "stream_web_urls", "pop_web_urls", "clear_web_urls", "remove_web_urls",
         # panes: list[PaneSpec] — 动态图标集的增删改
         "append_panes", "update_panes", "pop_panes", "clear_panes", "remove_panes",
-        # images: list[Image.Image]
+        # images: list[ImageLocator] — state 存资源 URL,浏览器自行拉取
         "append_images", "pop_images", "clear_images", "remove_images",
         # videos: list[VideoLocator]
         "append_videos", "pop_videos", "clear_videos", "remove_videos",

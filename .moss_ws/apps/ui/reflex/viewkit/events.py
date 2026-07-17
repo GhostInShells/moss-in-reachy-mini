@@ -26,6 +26,13 @@ class VideoLocator(str):
     pass
 
 
+class ImageLocator(str):
+    """图片资源定位符。state 里存资源 URL，浏览器自行拉取并缓存——
+    避免 PIL 图片 base64 进 websocket 状态增量（大图会拖垮整条链路）。
+    布局中用 list[ImageLocator] 标注，build() 据此生成 locator→URL 命令。"""
+    pass
+
+
 @dataclass(kw_only=True)
 class EventModel:
     event_type: ClassVar[str] = ""
