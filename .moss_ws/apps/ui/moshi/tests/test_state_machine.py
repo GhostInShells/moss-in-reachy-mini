@@ -232,28 +232,32 @@ async def test_narrating_multi_chapter_shows_chapter_commands(tmp_path):
 # ── context 按状态分形投影 ──────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_authoring_context_only_discipline(tmp_path):
-    # 原文视图现由 host 通用编辑 channel 按 pinned 集承担；moshi authoring context
-    # 只留行为纪律，不再自注入课程原文。
+async def test_authoring_context_has_overview_and_detail(tmp_path):
+    # authoring context 注入行为纪律 + 课程概况（大纲/素材/知识，磁盘实时）+
+    # 当前章节正文。edit_file 前仍需 read_file 取磁盘原文——context 注入
+    # 供阅读决策，SEARCH 段逐字对齐以 editor:read_file 返回值为准。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
         ctx = await h.context_text()
         assert "DISCIPLINE_AUTHORING" in ctx
-        assert "【原文视图】" not in ctx
+        # 概况包含 COURSE.md body（大纲）
+        assert "一行大纲" in ctx
+        # 当前章节正文
+        assert "单章正文MARK_DETAIL" in ctx
 
 
 # ── 备课态发「不过大脑」pin/unpin 信号 ──────────────────────────────────────
 
 @pytest.mark.asyncio
 async def test_authoring_startup_pins_current_course(tmp_path):
-    # 进备课态前已加载课程 → startup 发一条 pin_dir 声明整目录可编辑（COURSE.md 排除）。
+    # 进备课态前已加载课程 → startup 发一条 pin_dir 声明整目录可编辑。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
         h.signals.clear()
         await h.run('<moshi:switch_state name="authoring"/>')
         assert h.signals == [
-            f'<editor:pin_dir name="moshi_courses/show" exclude="{COURSE_META_FILENAME}" />',
+            '<editor:pin_dir name="moshi_courses/show" />',
         ]
 
 
@@ -281,7 +285,7 @@ async def test_load_in_authoring_unpins_old_pins_new(tmp_path):
         # 旧课（show）先按目录名 unpin，再 pin_dir 新课（同为 show）目录
         assert h.signals == [
             '<editor:unpin name="moshi_courses/show" />',
-            f'<editor:pin_dir name="moshi_courses/show" exclude="{COURSE_META_FILENAME}" />',
+            '<editor:pin_dir name="moshi_courses/show" />',
         ]
 
 

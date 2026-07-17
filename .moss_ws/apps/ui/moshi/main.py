@@ -32,10 +32,10 @@ from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
 from ghoshell_moss.topics.audio import SpeechTopic
 
-from course import Course, CourseMeta, load_course as _load_course
+from course import Course, CourseMeta, _split_frontmatter, load_course as _load_course
 from src.browse_channel import build_browse_channel
 from src.dock_model import derive_dock_items
-from framework.resources.course import COURSE_META_FILENAME, CourseResourceStorage
+from framework.resources.course import CourseResourceStorage
 from ghoshell_moss.core.mindflow.command_nucleus import new_command_signal
 from src.window import MoshiWindow
 
@@ -233,10 +233,9 @@ def build_moshi_channel(
 
     async def _pin_course(name: str) -> None:
         # 发一条 pin_dir 信号：把课程目录整体声明为可编辑（含日后新建的章节文件）。
-        # COURSE.md 排除在外——它是课程元数据，不走 AI 逐字编辑。dir 用 assets 相对
-        # 路径，与 host 通用编辑 channel 的 WorkspaceFileResolver 根对齐。
+        # dir 用 assets 相对路径，与 host 通用编辑 channel 的 WorkspaceFileResolver 根对齐。
         emit_signal(
-            f'<editor:pin_dir name="moshi_courses/{name}" exclude="{COURSE_META_FILENAME}" />'
+            f'<editor:pin_dir name="moshi_courses/{name}" />'
         )
 
     async def _unpin_course(name: str) -> None:
@@ -308,33 +307,55 @@ def build_moshi_channel(
     def _discipline(name: str) -> Message:
         return Message.new("moshi_state", name=name).with_content(_read_state(name))
 
-    def _overview() -> Message:
-        # 概况（渲染视图）；单章课不渲染章节索引（唯一章无索引价值）
-        overview = f"【当前剧本】{course.title}\n"
+    async def _overview() -> Message:
+        # 概况（渲染视图）：从 storage 读磁盘，保证与 editor 写入后的状态一致。
+        # 单章课不渲染章节索引（唯一章无索引价值）。
+        if not course:
+            return Message.new("moshi_overview").with_content("（未加载课程）")
+        # 从 storage 读 COURSE.md 磁盘原文——不走内存快照，避免 editor 写入后陈旧
+        item = await storage.get(f"{course.name}/_meta")
+        if item is not None:
+            raw = await item.get()
+            fm, knowledge = _split_frontmatter(raw)
+            title = fm.get("description") or course.title
+        else:
+            title = course.title
+            knowledge = course.knowledge
+        overview = f"【当前剧本】{title}\n"
         if len(course.ordered_ids) > 1:
             chapters_summary = "\n".join(
                 f"  {course.chapters[i].order}. {course.chapters[i].title}"
                 for i in course.ordered_ids
             )
             overview += f"【章节索引】\n{chapters_summary}\n"
-        overview += f"\n{course.knowledge}"
+        overview += f"\n{knowledge}"
         return Message.new("moshi_overview").with_content(overview)
 
-    def _detail() -> Message | None:
+    async def _detail() -> Message | None:
         if not current_id:
             return None
         chap = course.chapters[current_id]
-        if len(course.ordered_ids) == 1:
-            detail = chap.content  # 单章课：body 原文，无章头装饰
+        # 从 storage 读磁盘——与 _overview() 一致，避免 editor 写入后陈旧
+        if chap.path:
+            item = await storage.get(chap.path)
+            if item is not None:
+                raw = await item.get()
+                _, body = _split_frontmatter(raw)
+            else:
+                body = chap.content
         else:
-            detail = f"第{chap.order}章「{chap.title}」\n\n{chap.content}"
+            body = chap.content
+        if len(course.ordered_ids) == 1:
+            detail = body.strip()
+        else:
+            detail = f"第{chap.order}章「{chap.title}」\n\n{body.strip()}"
         return Message.new("moshi_chapter").with_content(detail)
 
     async def _lecture_ctx(state_name: str, with_detail: bool) -> list[Message]:
         msgs = [_discipline(state_name)]
         if course:
-            msgs.append(_overview())
-            if with_detail and (d := _detail()) is not None:
+            msgs.append(await _overview())
+            if with_detail and (d := await _detail()) is not None:
                 msgs.append(d)
         return msgs
 
@@ -344,9 +365,15 @@ def build_moshi_channel(
 
     @authoring_state.context_messages
     async def _authoring_ctx() -> list[Message]:
-        # 只注入行为纪律；可编辑文件的原文视图由 host 通用编辑器 channel（editor）
-        # 的 context_messages 按 pinned 集承担（进态时已发 pin 信号声明范围）。
-        return [_discipline("authoring")]
+        # 注入行为纪律 + 课程概况（大纲/素材/知识）+ 当前章节正文。
+        # edit_file 前仍需 read_file 取磁盘原文——context 注入供阅读决策，
+        # SEARCH 段逐字对齐以 editor:read_file 返回值为准。
+        msgs = [_discipline("authoring")]
+        if course:
+            msgs.append(await _overview())
+            if (d := await _detail()) is not None:
+                msgs.append(d)
+        return msgs
 
     @narrating_state.context_messages
     async def _narrating_ctx() -> list[Message]:

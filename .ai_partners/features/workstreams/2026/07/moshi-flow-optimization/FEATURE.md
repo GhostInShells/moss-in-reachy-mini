@@ -37,7 +37,7 @@ updated: '2026-07-16'
 
 ## Design Index
 
-- 实机 transcript：`01.md`（07-16 静夜思备课全程，含模型 thinking）
+
 - 前序 feature：`outline-five-state-course`（五状态模型本体，本 feature 是其试运行反馈的第二轮）
 
 ## Key Decisions
