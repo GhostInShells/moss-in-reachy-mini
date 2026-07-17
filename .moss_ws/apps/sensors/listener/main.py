@@ -165,7 +165,7 @@ async def _audio_generator(
     abort_event: asyncio.Event,
     logger: logging.Logger,
     utterance_chunks: list[np.ndarray] | None = None,
-    mic_window=None,
+    mute_flush: asyncio.Event | None = None,
     on_chunk=None,
 ) -> AsyncIterable[np.ndarray]:
     """Yield resampled np.ndarray samples from AudioSequentialConsumer.
@@ -179,7 +179,11 @@ async def _audio_generator(
 
     契约② mic_mute 的语义不同于 TTS abort：mute = "我说完了/去对观众说了"，
     停止喂音频（EOF）让 ASR 用已有音频**强制锁 final、照常派发**（不设
-    abort_event，结果不丢）——在途 utterance 的 flush 出口。
+    abort_event，结果不丢）——在途 utterance 的 flush 出口。闸门在
+    audio_capture 源头（静音即断流，本进程收到 PCM 就是该听的），逐 chunk
+    检查在断流后永远等不到下一帧，故 flush 改为事件驱动：*mute_flush* 由
+    mic_mute 边沿回调置位，读端与 buffer.get() race——置位时先排空已到帧
+    （mute 前音频照常喂 ASR），再 EOF。None = 非 primary，无 flush 通道。
 
     When *utterance_chunks* is given, each yielded 16kHz int16 chunk is also
     appended to it so the caller can reconstruct the full utterance audio for
@@ -190,15 +194,12 @@ async def _audio_generator(
     buffer: asyncio.Queue[AudioChunk | None] = asyncio.Queue()
 
     async def _pump() -> None:
-        """Read from consumer into buffer. Stops on TTS/mute or cancellation."""
+        """Read from consumer into buffer. Stops on TTS or cancellation."""
         try:
             async for chunk in consumer:
                 if _is_tts_playing(runtime_window, logger):
                     logger.info("TTS started during pump, aborting")
                     abort_event.set()
-                    break
-                if _mic_muted(mic_window):
-                    logger.info("mic_mute during pump — flushing utterance (EOF to ASR)")
                     break
                 buffer.put_nowait(chunk)
                 if on_chunk is not None:
@@ -210,17 +211,51 @@ async def _audio_generator(
             # put_nowait is used so cancellation cannot intercept us.
             buffer.put_nowait(None)
 
+    def _process(chunk: AudioChunk) -> np.ndarray:
+        resampled = _resample_audio(chunk.samples, orig_sr, target_sr)
+        if utterance_chunks is not None:
+            utterance_chunks.append(resampled)
+        return resampled
+
     pump_task = asyncio.create_task(_pump())
+    flush_task = (
+        asyncio.create_task(mute_flush.wait()) if mute_flush is not None else None
+    )
     try:
+        flushed = False
         while True:
-            chunk = await buffer.get()
+            if flush_task is not None and flush_task.done():
+                flushed = True
+                break
+            get_task = asyncio.create_task(buffer.get())
+            if flush_task is None:
+                chunk = await get_task
+            else:
+                done, _ = await asyncio.wait(
+                    {get_task, flush_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if get_task not in done:
+                    # Queue.get 的取消不消费元素, 帧不丢 —— 回到循环顶 flush。
+                    get_task.cancel()
+                    continue
+                chunk = get_task.result()
             if chunk is None:
                 break
-            resampled = _resample_audio(chunk.samples, orig_sr, target_sr)
-            if utterance_chunks is not None:
-                utterance_chunks.append(resampled)
-            yield resampled
+            yield _process(chunk)
+        if flushed:
+            logger.info("mic_mute edge — flushing utterance (EOF to ASR)")
+            # mute 前已到帧照常喂 ASR(保留旧闸门行为), 之后 EOF。
+            while True:
+                try:
+                    chunk = buffer.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if chunk is None:
+                    break
+                yield _process(chunk)
     finally:
+        if flush_task is not None:
+            flush_task.cancel()
         pump_task.cancel()
         try:
             await pump_task
@@ -424,21 +459,6 @@ async def _interaction_state_loop(
         await asyncio.sleep(0.1)
 
 
-def _mic_muted(mic_window) -> bool:
-    """契约② 逻辑静音闸门：最新按键事件为 mic_mute 即闸门关闭（丢弃 PCM）。
-
-    私有麦物理常开（Mic Air 无可读硬件静音），"静音态无音频进系统"由本闸门
-    等价实现。窗口空（还没有任何按键事件）= 闸门开——无 HID/stub 发布者时
-    行为与没有闸门完全一致。mic_window=None（非 primary 实例或闸门被关）恒开。
-    """
-    if mic_window is None:
-        return False
-    values = mic_window.values()
-    if not values:
-        return False
-    return values[-1].event == "mic_mute"
-
-
 def _overlaps_primary_speech(state_window, start_ts: float, end_ts: float) -> str:
     """T2-5: [start_ts, end_ts] 与 primary 任一说话区间重叠则返回其 utterance_id。
 
@@ -575,13 +595,31 @@ async def run_pipeline(
     runtime_window = transport.topic_window(AudioRuntimeTopic, max_size=10)
     logger.info("Subscribed to AudioRuntimeTopic window for TTS gating")
 
-    # -- 契约②: 私有麦按键事件 → 逻辑静音闸门(仅 primary 实例) --
-    # 发布者: sensors/mic_key stub(真机换翻页笔 HID 直读)。无事件时闸门恒开,
-    # 部署无按键硬件也零影响。LISTENER_MIC_GATE=0 显式关闭。
+    # -- 契约②: 私有麦按键事件订阅(仅 primary 实例) --
+    # 闸门已前移到 audio_capture 源头(mic-gate-at-source): 静音即断流, 本进程
+    # 收到 PCM 就是该听的。订阅仅用于 turn_id / mute flush / 内部状态机边沿。
+    # 发布者: sensors/audio_capture 的 mic_gate。
     mic_window = None
-    if role == "primary" and os.environ.get("LISTENER_MIC_GATE") != "0":
+    mute_flush: asyncio.Event | None = None
+    if role == "primary":
         mic_window = transport.topic_window(MicKeyTopic, max_size=10)
-        logger.info("Subscribed to MicKeyTopic window for logical mute gate")
+        logger.info("Subscribed to MicKeyTopic window (turn_id / mute flush / state edges)")
+
+        # mute flush 事件驱动化: 源头断流后逐 chunk 检查等不到下一帧, 改由
+        # mic_mute 边沿回调置位(on_change 回调来自线程池, 须 threadsafe 投递)。
+        # 按 ts 判"新到达", 陈旧窗口内容不误触发; 每 utterance 开始前 clear。
+        mute_flush = asyncio.Event()
+        pipeline_loop = asyncio.get_running_loop()
+        last_flush_ts = time.time()
+
+        def _on_mic_key(window) -> None:
+            nonlocal last_flush_ts
+            values = window.values()
+            if values and values[-1].event == "mic_mute" and values[-1].ts > last_flush_ts:
+                last_flush_ts = values[-1].ts
+                pipeline_loop.call_soon_threadsafe(mute_flush.set)
+
+        mic_window.on_change(_on_mic_key)
 
     # -- T2-5: 压制开放麦 —— 主讲同一句话双通道去重 --
     # primary 每个 utterance 发 started/ended 状态; ambient 订阅重建说话区间,
@@ -714,28 +752,21 @@ async def run_pipeline(
         while True:
             logger.info("Waiting for speech...")
 
-            # Pre-call gate: don't start ASR while TTS is playing, or while the
-            # private mic is logically muted (契约② mic_mute — 静音态丢弃 PCM).
-            # Drain residual audio while waiting so echoes don't pile up.
-            # Limit drain to avoid clearing user's new speech.
-            mute_hold_logged = False
-            while True:
-                muted = _mic_muted(mic_window)
-                if not muted and not _is_tts_playing(runtime_window, logger):
-                    break
-                if muted and not mute_hold_logged:
-                    logger.info("Mic gate: logically muted (mic_mute), holding ASR + dropping PCM")
-                    mute_hold_logged = True
-                logger.debug("Gate hold (tts or mic_mute), draining...")
+            # Pre-call gate: don't start ASR while TTS is playing.
+            # (契约② 静音已在 audio_capture 源头断流, 本进程不再持闸门 ——
+            # 收到 PCM 就是该听的。) Drain residual audio while waiting so
+            # echoes don't pile up. Limit drain to avoid clearing user speech.
+            while _is_tts_playing(runtime_window, logger):
+                logger.debug("Gate hold (tts playing), draining...")
                 drained = await _drain_consumer(consumer, timeout=0.05, max_chunks=3)
                 if drained:
                     logger.debug("Drained %d residual chunk(s) while gated", drained)
                 await asyncio.sleep(0.05)
-            if mute_hold_logged:
-                logger.info("Mic gate: mic_open, resuming ASR")
 
             # Fresh abort flag and utterance id for this utterance.
             abort_event = asyncio.Event()
+            if mute_flush is not None:
+                mute_flush.clear()  # 逐 utterance 边沿语义, 陈旧 mute 不误触发
             utterance_id = unique_id()
             started_emitted = False
             utterance_started_ts = 0.0
@@ -766,7 +797,7 @@ async def run_pipeline(
                 abort_event,
                 logger,
                 utterance_chunks,
-                mic_window=mic_window,
+                mute_flush=mute_flush,
                 on_chunk=_publish_mic_level if mic_level_enabled else None,
             )
             _last_asr_text = None

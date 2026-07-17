@@ -1,4 +1,6 @@
 """语音链路部署开关 —— 改 .moss_ws/configs/voice_setup.yml 即切换, 不必动 env/代码。"""
+from typing import Literal
+
 from pydantic import Field
 
 from ghoshell_moss.contracts.configs import ConfigType
@@ -27,6 +29,11 @@ class VoiceSetupConfig(ConfigType):
     tts_gate: bool = Field(
         default=False,
         description="TTS 播放时是否屏蔽麦克风。false=播放中也听(能喊「停下」); 回声严重设 true。",
+    )
+    mic_mode: Literal["ptt", "always_open"] = Field(
+        default="ptt",
+        description="麦克风初始形态: ptt=启动静音按住说话(隐私安全默认); always_open=启动即开麦。"
+        "部署有无按键由本字段显式声明, 不做运行时推断。env MIC_MODE 可临时覆盖。",
     )
 
     @classmethod

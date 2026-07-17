@@ -13,6 +13,12 @@ mic_device: macbook
 # ASR 后端: funasr(5090 流式 WS, 团队标配) / volcengine(需 VOLCENGINE_BM_ASR_*) / qwen(离线)
 asr_backend: volcengine
 
+
 # TTS 播放时是否屏蔽麦克风。false = 播放中也听(基3 能喊「停下」, 烟2 口径);
 # 无私有麦、回声严重的部署设 true。
 tts_gate: false
+
+# 麦克风初始形态 (契约② 闸门在 audio_capture 源头, 静音 = audio/pcm/primary 断流):
+# ptt = 启动静音, 按住右 Option 说话 / ctrl+o 常开 / ctrl+p 静音 (隐私安全默认);
+# always_open = 启动即开麦 (无按键部署)。env MIC_MODE 可临时覆盖。
+mic_mode: ptt

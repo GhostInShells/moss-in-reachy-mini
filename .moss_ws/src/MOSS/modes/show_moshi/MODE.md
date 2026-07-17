@@ -16,7 +16,6 @@ bringup_apps: [
     # "im/feishu",
     "sensors/audio_capture",
     "sensors/listener",
-    "sensors/mic_key",
 #    "games/ai_eye", 
     # "sensors/vision",
     "web/resource_server",

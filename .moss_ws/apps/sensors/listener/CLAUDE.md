@@ -112,11 +112,13 @@ free.
   硬停要求播放中听得见「停下」, Mic Air 近讲回声可接受)。无私有麦、回声严重的
   部署设 `tts_gate: true` (或 env `LISTENER_DISABLE_TTS_GATE=0`) 恢复门控。
   内部状态机的 TTS 边沿检测(`_speaker_running`)不受此开关影响。
-- `LISTENER_MIC_GATE=0` disables the 契约② logical mute gate (primary only;
-  subscribes `MicKeyTopic`, latest `mic_mute` = hold ASR + drop PCM, mid-utterance
-  mute flushes the in-flight utterance — EOF forces final, dispatched normally.
-  Empty window = open, so deployments without the `sensors/mic_key` publisher
-  are unaffected).
+- 契约② 静音闸门已前移到 audio_capture 源头 (mic-gate-at-source): 静音即
+  audio/pcm/primary 断流, 本进程**收到 PCM 就是该听的**, 不再持闸门
+  (`_mic_muted` / `LISTENER_MIC_GATE` 已删)。primary 恒订阅 `MicKeyTopic`,
+  仅用于 turn_id / mute flush / 内部状态机边沿。句中 flush 是事件驱动的:
+  `mic_window.on_change` 检测新 mic_mute 边沿置位 `mute_flush` 事件, 读端与
+  buffer.get() race —— 置位时排空已到帧后 EOF (不设 abort_event, ASR 强制锁
+  final 照常派发)。mute 事件丢失时退化为 5s 静音超时合成 final (VAD 兜底)。
 - T2-5 压制开放麦: primary publishes `SpeakingStateTopic` started/ended per
   utterance (started.ts is a retro onset estimate — mic_open key ts for the
   conversation window's first utterance, else SPEECH_STARTED −

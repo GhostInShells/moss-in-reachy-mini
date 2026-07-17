@@ -11,8 +11,9 @@
 # 发现路径：MOSS.manifests.topics
 # 深入：moss codex get-interface ghoshell_moss.core.concepts.topic:TopicModel
 
-# 契约②(m1-voice-track): 私有麦按键事件。发布者 sensors/mic_key(stub)/未来 HID 直读;
-# 消费者 primary listener 逻辑静音闸门、T3 聆听姿态、GUI 聆听态、T2 压制开放麦。
+# 契约②(m1-voice-track): 私有麦按键事件。发布者 sensors/audio_capture 的 mic_gate
+# (闸门前移: 静音在源头断流, 事件仅作下游通知, 只在闸门边沿发布);
+# 消费者 primary listener(turn_id/flush/状态机边沿)、T3 聆听姿态、GUI 聆听态、T2 压制开放麦。
 from framework.audio.mic_key import MicKeyTopic  # noqa: F401
 
 # T2-5(m1-voice-track): primary utterance 说话状态。发布者 primary listener;
