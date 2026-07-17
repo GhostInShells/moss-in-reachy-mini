@@ -50,7 +50,8 @@ async def _get_course_storage(matrix: Matrix) -> CourseResourceStorage:
     指向同一批磁盘课程文件（workspace.assets() host/app 共享），只是各持一个句柄。
     """
     course_storage = matrix.workspace.assets().sub_storage("moshi_courses")
-    storage = CourseResourceStorage(course_storage)
+    template_storage = matrix.cell_workspace.root().sub_storage("templates")
+    storage = CourseResourceStorage(course_storage, template_storage=template_storage)
     storage.scan()
     return storage
 

@@ -100,36 +100,6 @@ def precheck_content(filename: str, content: str) -> None:
         )
 
 
-# 脚手架模板（create_course 由机制渲染，AI 的创作从"填模板"开始）
-_META_TEMPLATE = """\
----
-description: 【备课中】{description}
----
-
-## 大纲
-
-（与人商定后 write 本文件：一段一行，只写故事走向，不写逐拍细节）
-
-## 素材索引
-
-（素材语义索引：`locator — 一句话语义`，讲课时联想渲染的依据）
-
-## 表演提示
-
-（课程特有的配速细节、素材容错；谁讲/何时停归状态纪律管，不写在这里）
-"""
-
-_CHAPTER_TEMPLATE = """\
-# {name}
-
-（剧本详文。大纲定稿后 write 本文件为节骨架：每个大纲行一个 `## 大纲行标题` +
-（待填），再逐节 edit 换详文。本文件无 frontmatter，正文格式自由。）
-
-## 示例节标题
-
-（待填）
-"""
-
 
 # ── Meta ──────────────────────────────────────────────────────────────────
 
@@ -207,15 +177,30 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     scan() 扫描根下所有课程目录，结果全量缓存在内存（课程数据量小，百 KB 级）。
     """
 
-    def __init__(self, course_storage: Storage, host: str = "workspace-courses") -> None:
+    def __init__(
+        self,
+        course_storage: Storage,
+        host: str = "workspace-courses",
+        template_storage: Storage | None = None,
+    ) -> None:
         self._host = host
         self._course_storage = course_storage
+        self._template_storage = template_storage
         # Storage 无遍历 API：寻址收口在此，一次转 pathlib 作所有磁盘操作的根
         self._root: Path = course_storage.abspath()
         self._metas: list[CourseResourceInfo] = []
         self._by_path: dict[str, CourseResourceInfo] = {}
         self._file_paths: dict[str, Path] = {}  # path → 文件路径，供 item.get() 用
         self._scanned = False
+
+    def _load_template(self, filename: str) -> str:
+        """读建课脚手架模板。调用方须注入 template_storage。"""
+        if self._template_storage is None:
+            raise RuntimeError(
+                "CourseResourceStorage: template_storage 未注入，无法建课。"
+                "构造时传入 template_storage=storage 启用。"
+            )
+        return self._template_storage.get(filename).decode("utf-8")
 
     # ── class-level ──────────────────────────────────────────────────
 
@@ -379,10 +364,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         course_dir = self._root / name
         course_dir.mkdir(parents=True)
         (course_dir / COURSE_META_FILENAME).write_text(
-            _META_TEMPLATE.format(description=desc), encoding="utf-8"
+            self._load_template("course_meta.md").format(description=desc), encoding="utf-8"
         )
         (course_dir / "01-all.md").write_text(
-            _CHAPTER_TEMPLATE.format(name=name), encoding="utf-8"
+            self._load_template("course_chapter.md").format(name=name), encoding="utf-8"
         )
         self.refresh()
 
