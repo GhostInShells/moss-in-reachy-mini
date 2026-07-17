@@ -1,6 +1,7 @@
 """text_to_image — MOSS App for generating images from text prompts."""
 
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 from ghoshell_moss import Matrix
@@ -27,6 +28,11 @@ chan = new_channel(
     description="Generate images from text prompts using AI models. "
     "Returns a locator (pil-image://...) that can be used to display the image.",
 )
+
+
+@chan.build.instruction
+def prompt_guide() -> str:
+    return (Path(__file__).parent / "prompt_guide.md").read_text(encoding="utf-8")
 
 
 async def emit_generation_signal(result: GenerationResult) -> None:
