@@ -370,6 +370,21 @@ class FillerAudioNucleus(AudioNucleus):
         ):
             self._notify_cb(impulse)
             self._last_notify_time = time.monotonic()
+        else:
+            # 冷静期/时序竞争挡住的派发不能一丢了之: STARTED 被 pop 时信号 buffer
+            # 已被清空,beat loop 无从重建同 id impulse,这条 FINAL 一丢就是永久 ——
+            # 由 STARTED 建的 attention 等不到 complete impulse,一帧不产直到 TTL
+            # 自尽,表现为 ghost 概率性不回应。所以等冷静期结束补投一次;届时
+            # impulse 已 stale 才放弃。无论结果都复位调度标记,把重试权还给 beat loop。
+            wait = self._suppress_until - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            if self._notify_cb is not None and not impulse.is_stale():
+                self._notify_cb(impulse)
+                self._last_notify_time = time.monotonic()
+            else:
+                self._logger.debug("Filler dispatch dropped: impulse %s stale after suppress window", impulse.id)
+            self._filler_scheduled_id = None
 
     # -- filler 生成 -----------------------------------------------------------
 
