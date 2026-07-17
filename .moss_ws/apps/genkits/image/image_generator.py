@@ -13,6 +13,7 @@
 import asyncio
 import os
 import tempfile
+import time
 from abc import ABC, abstractmethod
 from enum import Enum
 import aiohttp
@@ -43,6 +44,8 @@ class GenerationResult(BaseModel):
     status: GenerationStatus
     locator: str | None = None
     error: str | None = None
+    created_at: float = 0.0  # epoch 秒;进度页显示耗时用
+    finished_at: float = 0.0
 
 
 # ── 领域接口 ────────────────────────────────────────────────────────
@@ -107,6 +110,19 @@ class BaseImageGenerator(ImageGenerator, ABC):
     def get_state(self) -> dict[str, GenerationResult]:
         return dict(self._state)
 
+    def _begin(self, task_id: str, tag: str, prompt: str) -> None:
+        self._state[task_id] = GenerationResult(
+            tag=tag, prompt=prompt,
+            status=GenerationStatus.PENDING, created_at=time.time(),
+        )
+
+    def _finish(self, task_id: str, **updates) -> GenerationResult:
+        result = self._state[task_id].model_copy(
+            update={"finished_at": time.time(), **updates}
+        )
+        self._state[task_id] = result
+        return result
+
 
 # ── 豆包实现 ────────────────────────────────────────────────────────
 
@@ -128,9 +144,7 @@ class DoubaoImageGenerator(BaseImageGenerator):
         self, prompt: str, tag: str = "", model: str = ""
     ) -> GenerationResult:
         task_id = unique_id()
-        self._state[task_id] = GenerationResult(
-            tag=tag, prompt=prompt, status=GenerationStatus.PENDING
-        )
+        self._begin(task_id, tag, prompt)
 
         model = model or self.DEFAULT_MODEL
         body = {
@@ -148,20 +162,14 @@ class DoubaoImageGenerator(BaseImageGenerator):
             self._check_error(data)
             urls = [item["url"] for item in data.get("data", []) if "url" in item]
         except Exception as e:
-            result = GenerationResult(
-                tag=tag, prompt=prompt,
-                status=GenerationStatus.FAILED, error=f"{type(e).__name__}: {e}",
+            return self._finish(
+                task_id, status=GenerationStatus.FAILED, error=f"{type(e).__name__}: {e}",
             )
-            self._state[task_id] = result
-            return result
 
         if not urls:
-            result = GenerationResult(
-                tag=tag, prompt=prompt,
-                status=GenerationStatus.FAILED, error="no image returned",
+            return self._finish(
+                task_id, status=GenerationStatus.FAILED, error="no image returned",
             )
-            self._state[task_id] = result
-            return result
 
         locators: list[str] = []
         for url in urls:
@@ -170,18 +178,13 @@ class DoubaoImageGenerator(BaseImageGenerator):
                 locators.append(locator)
 
         if not locators:
-            result = GenerationResult(
-                tag=tag, prompt=prompt,
-                status=GenerationStatus.FAILED, error="no valid image URL",
+            return self._finish(
+                task_id, status=GenerationStatus.FAILED, error="no valid image URL",
             )
-            self._state[task_id] = result
-            return result
 
-        result = GenerationResult(
-            tag=tag, prompt=prompt, status=GenerationStatus.COMPLETED, locator=locators[0],
+        return self._finish(
+            task_id, status=GenerationStatus.COMPLETED, locator=locators[0],
         )
-        self._state[task_id] = result
-        return result
 
     # -- helpers -------------------------------------------------------
 
@@ -246,9 +249,7 @@ class QwenImageGenerator(BaseImageGenerator):
         self, prompt: str, tag: str = "", model: str = ""
     ) -> GenerationResult:
         task_id = unique_id()
-        self._state[task_id] = GenerationResult(
-            tag=tag, prompt=prompt, status=GenerationStatus.PENDING
-        )
+        self._begin(task_id, tag, prompt)
 
         model = model or self.DEFAULT_MODEL
         body = {
@@ -271,20 +272,14 @@ class QwenImageGenerator(BaseImageGenerator):
             self._check_error(data)
             urls = self._parse_image_urls(data)
         except Exception as e:
-            result = GenerationResult(
-                tag=tag, prompt=prompt,
-                status=GenerationStatus.FAILED, error=f"{type(e).__name__}: {e}",
+            return self._finish(
+                task_id, status=GenerationStatus.FAILED, error=f"{type(e).__name__}: {e}",
             )
-            self._state[task_id] = result
-            return result
 
         if not urls:
-            result = GenerationResult(
-                tag=tag, prompt=prompt,
-                status=GenerationStatus.FAILED, error="no image returned",
+            return self._finish(
+                task_id, status=GenerationStatus.FAILED, error="no image returned",
             )
-            self._state[task_id] = result
-            return result
 
         locators: list[str] = []
         for url in urls:
@@ -293,18 +288,13 @@ class QwenImageGenerator(BaseImageGenerator):
                 locators.append(locator)
 
         if not locators:
-            result = GenerationResult(
-                tag=tag, prompt=prompt,
-                status=GenerationStatus.FAILED, error="no valid image URL",
+            return self._finish(
+                task_id, status=GenerationStatus.FAILED, error="no valid image URL",
             )
-            self._state[task_id] = result
-            return result
 
-        result = GenerationResult(
-            tag=tag, prompt=prompt, status=GenerationStatus.COMPLETED, locator=locators[0],
+        return self._finish(
+            task_id, status=GenerationStatus.COMPLETED, locator=locators[0],
         )
-        self._state[task_id] = result
-        return result
 
     # -- helpers -------------------------------------------------------
 

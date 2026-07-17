@@ -12,6 +12,7 @@ from viewkit.layouts.home.panes import (
     GLYPH_EMAIL,
     GLYPH_FILE,
     GLYPH_FOLDER,
+    GLYPH_GENIMG,
     GLYPH_IMAGE,
     GLYPH_TEXT,
     GLYPH_TIMER,
@@ -26,6 +27,7 @@ def _panel_glyph(pane_id) -> rx.Component:
         pane_id,
         ("agenda", rx.html(GLYPH_AGENDA)),
         ("email", rx.html(GLYPH_EMAIL)),
+        ("genimg", rx.html(GLYPH_GENIMG)),
         rx.html(GLYPH_WEB),
     )
 
@@ -394,6 +396,17 @@ def _aux_card(cls, item) -> rx.Component:
                                 custom_attrs={"data-timer-label": "1"},
                             ),
                             class_name="aux-timer",
+                        ),
+                    ),
+                    (
+                        "panel",
+                        # 浮卡面板:与舞台格同一套 iframe + 离线卡结构(tickPanel
+                        # 按 data-panel-url 探活),尺寸由 aux-panel 收敛到卡片内
+                        rx.box(
+                            rx.el.iframe(src=item.url, class_name="panel-iframe"),
+                            _panel_offline_card(item),
+                            class_name="focus-panel aux-panel",
+                            custom_attrs={"data-panel-url": item.url},
                         ),
                     ),
                     rx.text("·", class_name="aux-hint"),

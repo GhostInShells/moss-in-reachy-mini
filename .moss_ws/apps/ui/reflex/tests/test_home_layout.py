@@ -60,6 +60,8 @@ def test_build_registers_handlers():
         "append_folders", "stream_folders", "pop_folders", "clear_folders", "remove_folders",
         # timer: str — 倒计时 "秒[:标签]"
         "set_timer", "stream_timer", "clear_timer",
+        # float_panels: list[str] — 激活中的悬浮面板 id(genimg 进度卡等)
+        "append_float_panels", "pop_float_panels", "clear_float_panels", "remove_float_panels",
         # scroll: str — 滚动命令 "实例id 方向"
         "set_scroll", "stream_scroll", "clear_scroll",
         # ping: str — 瞬时强调 "实例id[ 档位]"
@@ -204,7 +206,7 @@ class FakeState:
 
     def __init__(self, focus="", texts=(), images=(), videos=(), web_urls=(),
                  folders=(), timer="", panes=DEFAULT_PANES, boost="", arrival=None,
-                 scroll="", ping="", diagrams=(), charts=()):
+                 scroll="", ping="", diagrams=(), charts=(), float_panels=()):
         self.focus = focus
         self.texts = list(texts)
         self.images = list(images)
@@ -214,6 +216,7 @@ class FakeState:
         self.web_urls = list(web_urls)
         self.folders = list(folders)
         self.timer = timer
+        self.float_panels = list(float_panels)
         self.panes = list(panes)
         self.boost = boost
         self.scroll = scroll
@@ -492,6 +495,49 @@ def test_timer_float_yields_when_boosted():
 def test_timer_not_float_when_empty():
     st = FakeState(focus="web:0", web_urls=["https://a.com"], timer="")
     assert st._float_panes() == []
+
+
+# ── 3.66 float_panels(引用驱动的悬浮面板:genimg 进度卡等)──
+
+def test_float_panels_shows_panel_card():
+    # 挂卡不碰焦点:全景态也浮着,AuxItem 带 PaneSpec 的 url
+    st = FakeState(float_panels=["genimg"])
+    items = st._float_panes()
+    assert [(f.id, f.kind, f.field) for f in items] == [("genimg", "panel", "float_panels")]
+    assert items[0].url == next(p.url for p in DEFAULT_PANES if p.id == "genimg")
+
+
+def test_float_panels_keeps_focus_alongside_content():
+    # 生图等待期主线内容不被打断:焦点仍在 text,进度卡浮着
+    st = FakeState(focus="text:0", texts=["a"], float_panels=["genimg"])
+    assert st.focus == "text:0"
+    assert st._stage_ids() == ["text:0"]
+    assert [f.id for f in st._float_panes()] == ["genimg"]
+
+
+def test_float_panels_coexists_with_timer():
+    # 两个触发源并存:timer 值驱动在前,panel 引用驱动在后
+    st = FakeState(timer="60", float_panels=["genimg"])
+    assert [f.id for f in st._float_panes()] == ["timer", "genimg"]
+
+
+def test_float_panels_unknown_id_not_rendered():
+    # 未注册 id 不渲染(快照里字段值原样可见,AI 自纠),不影响合法项
+    st = FakeState(float_panels=["nonsense", "genimg"])
+    assert [f.id for f in st._float_panes()] == ["genimg"]
+
+
+def test_float_panels_yields_when_boosted():
+    # boost 请上舞台时浮卡让位(不双显),与 timer 同款
+    st = FakeState(float_panels=["genimg"], boost="genimg")
+    assert st._stage_ids() == ["genimg"]
+    assert st._float_panes() == []
+
+
+def test_float_panels_counts_into_has_aux():
+    st = FakeState(float_panels=["genimg"])
+    assert st._has_aux() == "1"
+    assert FakeState()._has_aux() == ""
 
 
 def test_aux_panes_excludes_stage_instances():
@@ -858,23 +904,25 @@ def test_content_map_consistency():
 def test_default_panes_have_builtin_renderers():
     # 默认 pane 的 kind 均有内置渲染分支（_stage_cell 的 rx.match 各臂）
     assert [p.kind for p in DEFAULT_PANES] == [
-        "text", "image", "diagram", "chart", "video", "web", "folder", "panel", "panel", "timer",
+        "text", "image", "diagram", "chart", "video", "web", "folder",
+        "panel", "panel", "panel", "timer",
     ]
 
 
 def test_default_pane_tiers():
-    # 体量三级制注册:video/web 舞台级,timer 悬浮级,其余并列级
+    # 体量三级制注册:video/web 舞台级,timer/genimg 悬浮级,其余并列级
     assert {p.id: p.tier for p in DEFAULT_PANES} == {
         "text": "tile", "image": "tile", "diagram": "tile", "chart": "tile",
         "video": "stage", "web": "stage",
-        "folder": "tile", "agenda": "tile", "email": "tile", "timer": "float",
+        "folder": "tile", "agenda": "tile", "email": "tile",
+        "genimg": "float", "timer": "float",
     }
 
 
 def test_panel_panes_have_urls():
     # panel 类 pane 的 iframe 源:PaneSpec 默认值即服务发现
     urls = {p.id: p.url for p in DEFAULT_PANES if p.kind == "panel"}
-    assert set(urls) == {"agenda", "email"}
+    assert set(urls) == {"agenda", "email", "genimg"}
     assert all(u.startswith("http://") for u in urls.values())
 
 
@@ -882,7 +930,7 @@ def test_default_pane_rings():
     # 内环(0) = 流式内容，外环(1) = 窗口/工具
     assert {p.id: p.ring for p in DEFAULT_PANES} == {
         "text": 0, "image": 0, "diagram": 0, "chart": 0, "video": 0,
-        "web": 1, "folder": 1, "agenda": 1, "email": 1, "timer": 1,
+        "web": 1, "folder": 1, "agenda": 1, "email": 1, "genimg": 1, "timer": 1,
     }
 
 
