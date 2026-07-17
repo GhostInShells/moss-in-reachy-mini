@@ -22,7 +22,33 @@ from framework.resources.course import (
 def storage(tmp_path):
     """真 storage：LocalStorage 指向 tmp_path/moshi_courses，与生产构造路径一致。"""
     course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
-    st = CourseResourceStorage(course_storage)
+    template_storage = LocalStorage(tmp_path).sub_storage("templates")
+    template_storage.put("course_meta.md", """---
+description: {description}
+---
+
+## 大纲
+
+（与人商定后 edit 本节）
+
+## 素材索引
+
+| 语义名 | locator | 说明 |
+|--------|---------|------|
+
+## 表演提示
+
+（课程特有）
+""".encode("utf-8"))
+    template_storage.put("course_chapter.md", """# {name}
+
+（剧本详文）
+
+## 示例节标题
+
+（待填）
+""".encode("utf-8"))
+    st = CourseResourceStorage(course_storage, template_storage=template_storage)
     st.scan()
     return st
 
@@ -63,9 +89,8 @@ async def test_create_course_scaffolds(storage):
     infos = await storage.list_infos()
     metas = [i for i in infos if not i.chapter_id]
     assert any(m.course_name == "demo" for m in metas)
-    # 脚手架带草稿标记
     demo_meta = next(m for m in metas if m.course_name == "demo")
-    assert "【备课中】" in demo_meta.description
+    assert demo_meta.description == "一个演示课程"
     # 01-all.md 同生 → 有章节
     chaps = [i for i in infos if i.course_name == "demo" and i.chapter_id]
     assert len(chaps) == 1

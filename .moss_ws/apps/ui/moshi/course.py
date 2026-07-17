@@ -19,7 +19,8 @@ class Chapter:
     id: str
     order: int
     title: str
-    content: str  # chapter md body（已剥离 YAML frontmatter）
+    content: str   # chapter md body（已剥离 YAML frontmatter）
+    path: str = ""  # storage 资源路径（如 静夜思/01-all.md），供磁盘重读定位
 
 
 @dataclass
@@ -79,7 +80,7 @@ async def load_course(storage, name: str) -> Course:
             course_meta = info
 
     if course_meta is None:
-        raise ValueError(f"课程 '{name}' 缺少 _meta 信息")
+        raise ValueError(f"课程 '{name}' 缺少课程元信息（COURSE.md）")
 
     # 4. 按 order 排序章节
     chapter_infos.sort(key=lambda i: i.order)
@@ -99,6 +100,7 @@ async def load_course(storage, name: str) -> Course:
             order=info.order,
             title=info.title,
             content=body.strip(),
+            path=info.path,
         )
 
     # 6. 组装 Course（表演纪律不再加载：新格式进 COURSE.md body「## 表演提示」，
