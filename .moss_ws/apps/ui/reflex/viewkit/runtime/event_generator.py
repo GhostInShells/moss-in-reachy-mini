@@ -10,10 +10,9 @@ from ghoshell_moss import CommandError, CommandErrorCode, new_channel_state
 from ghoshell_moss.contracts import ResourceRegistry
 from ghoshell_moss.core import PyCommand, ChannelCtx
 
-from viewkit.events import StreamEvent, ClearEvent, AppendEvent, PopEvent, UpdateEvent, SetEvent, LayoutEvent, EventModel, VideoLocator, RemoveEvent
+from viewkit.events import StreamEvent, ClearEvent, AppendEvent, PopEvent, UpdateEvent, SetEvent, LayoutEvent, EventModel, VideoLocator, RemoveEvent, RESOURCE_BASE
 
 _CMD_TIMEOUT = 5.0  # 非流式命令等待 UI 处理的超时秒数
-_RESOURCE_BASE = "http://127.0.0.1:20880/resources"
 
 
 def _locator_to_url(locator: str) -> str:
@@ -21,7 +20,7 @@ def _locator_to_url(locator: str) -> str:
     if "://" not in locator:
         raise CommandError(code=CommandErrorCode.FAILED, message=f"Invalid locator: {locator}")
     scheme, rest = locator.split("://", 1)
-    return f"{_RESOURCE_BASE}/{scheme}/{rest}"
+    return f"{RESOURCE_BASE}/{scheme}/{rest}"
 
 
 async def _await_event(queue: asyncio.Queue, event: EventModel, timeout: float = _CMD_TIMEOUT) -> None:
@@ -263,6 +262,8 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
                 code=CommandErrorCode.FAILED,
                 message=f"{locator} is not an image",
             )
+        # 保留来源身份：快照层据此在 current-state 中展示 locator 而非裸长度
+        image.info["locator"] = locator
 
         await _await_event(queue, AppendEvent(field=name, data=image))
 
@@ -419,6 +420,8 @@ def generate_image_command(name: str, state_class: type[rx.State], queue: asynci
                 code=CommandErrorCode.FAILED,
                 message=f"{locator} is not an image",
             )
+        # 保留来源身份：快照层据此在 current-state 中展示 locator 而非裸长度
+        image.info["locator"] = locator
 
         await _await_event(queue, SetEvent(field=name, data=image))
 

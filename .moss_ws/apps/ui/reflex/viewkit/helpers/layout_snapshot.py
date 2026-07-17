@@ -13,6 +13,8 @@ from pathlib import Path
 import reflex as rx
 from PIL import Image
 
+from viewkit.events import url_to_locator
+
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_VERSION = 1
@@ -62,33 +64,57 @@ class LayoutSnapshot:
         """将运行时值压缩为 token 友好的摘要。
 
         阶段规则：
-        - None           → 按类型给默认哨兵值
-        - str            → 截断 200 字符
-        - list[str]      → 前 5 项，每项 ≤60 字符，总量 ≤300 字符
-        - list[Image]    → 前 5 项，每项报尺寸
-        - 其他 list      → 仅报长度
-        - Image.Image    → 报尺寸
-        - 其他           → str() 后截断 200 字符
+        - None             → 按类型给默认哨兵值
+        - VideoLocator     → <Video locator=.../>（URL 反解回 locator）
+        - str              → 截断 200 字符
+        - list[str]        → 前 5 项，每项 ≤60 字符，总量 ≤300 字符
+        - list[Image]      → 前 5 项，每项 <Image locator=.../>
+        - list[VideoLocator] → 前 5 项，每项 <Video locator=.../>
+        - 其他 list        → 仅报长度
+        - Image.Image      → <Image locator=.../>
+        - 其他             → str() 后截断 200 字符
         """
         if val is None:
             return _default_for(type_hint)
         if isinstance(val, str):
+            if val and _is_locator_hint(type_hint):
+                return _video_ref(val)
             return val[:200] + "..." if len(val) > 200 else val
         if isinstance(val, list):
             return _summarize_list(val, type_hint)
         if isinstance(val, Image.Image):
-            return f"<Image {val.size}>"
+            return _image_ref(val)
         return str(val)[:200]
+
+
+def _is_locator_hint(type_hint: object) -> bool:
+    """字段是否标注为 str 子类定位符（如 VideoLocator）。含 Optional/Union 包裹。"""
+    hints = typing.get_args(type_hint) or (type_hint,)
+    return any(
+        isinstance(h, type) and issubclass(h, str) and h is not str for h in hints
+    )
+
+
+def _image_ref(img: Image.Image) -> str:
+    """图片摘要：locator 由 append/set 命令写入 info，是图片入 state 的唯一通道。"""
+    return f"<Image locator={img.info['locator']}/>"
+
+
+def _video_ref(url: str) -> str:
+    """视频摘要：state 里存的是资源 URL，反解回 locator 展示。"""
+    return f"<Video locator={url_to_locator(url)}/>"
 
 
 def _summarize_list(val: list, type_hint: type) -> object:
     """根据元素类型选择列表摘要策略。"""
     args = typing.get_args(type_hint)
     elem_type = args[0] if args else None
+    if elem_type is Image.Image:
+        return _summarize_str_list([_image_ref(i) for i in val])
     if elem_type is str:
         return _summarize_str_list(val)
-    if elem_type is Image.Image:
-        return f"<Images len={len(val)}>"
+    if isinstance(elem_type, type) and issubclass(elem_type, str):
+        return _summarize_str_list([_video_ref(s) for s in val])
     return len(val)
 
 
