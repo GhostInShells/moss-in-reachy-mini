@@ -17,8 +17,9 @@ from ghoshell_moss.core.concepts.interpreter import Interpretation
 from ghoshell_moss.core.concepts.shell import MOSShell
 from ghoshell_moss.contracts.logger import LoggerItf, get_moss_logger
 from ghoshell_moss.ghosts.atom import Atom, AtomMeta
+from ghoshell_moss.ghosts.atom._adapter import messages_to_parts
 from ghoshell_moss.message import Message
-from pydantic_ai import Agent, RunContext, ToolReturn
+from pydantic_ai import Agent, RunContext, TextContent, ToolReturn
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -83,6 +84,25 @@ def _default_thinking() -> str:
     return _THINKING_OFF
 
 
+class _ToolExpressionLog:
+    """思考期 tool 伴随表达的单轮记账。
+
+    moss_execute_ctml 绕过 mindflow 主输出流直达 shell, 不会进 executed_logos,
+    不记账则这些用户真实感知到的表达永久缺席历史。提交成功的 CTML 按序累积,
+    落盘时 drain, 拼在该轮 logos 之前(思考期表达先于正文)。
+    """
+
+    def __init__(self) -> None:
+        self._items: list[str] = []
+
+    def add(self, ctml: str) -> None:
+        self._items.append(ctml)
+
+    def drain(self) -> list[str]:
+        items, self._items = self._items, []
+        return items
+
+
 class LynnGhost(Atom):
     """Lynn Ghost — 在 Atom 基础上接入 ConversationStore，提供持久化和轮次管理。
 
@@ -119,14 +139,13 @@ class LynnGhost(Atom):
     #
     # 1. 精确层 <shell_report>(_gen_report): stash 本进程内
     #    shell.interpreting().interpretation() 的引用(task 粒度记账,
-    #    能点名哪些命令没执行), 打断轮的下一轮注入一次后 pop。
+    #    能点名哪些命令没执行), 由紧邻的下一活轮 articulate 注入一次后 pop。
     #    见 FEATURE.md "2026-07-15 Interpretation 接入通道调查"。
-    # 2. 持久层(model_history 里的 previous_reaction_messages): 框架每轮把
-    #    interpretation.as_messages()(状态计数 + 命令结果消息;打断轮含
+    # 2. 持久层(previous_reaction_messages, 由 to_history_turns 渲染): 框架
+    #    每轮把 interpretation.as_messages()(状态计数 + 命令结果消息;打断轮含
     #    "Stop Reason: interrupted")经 Reaction.messages 随下一轮 moment_json
     #    落盘(ghost_runtime L399 action.outcome)。每次重建历史都重新渲染 →
-    #    注记跨 turn、跨进程存活。live 轮 to_model_request 本就渲染同一数据,
-    #    历史至此与模型当时看到的请求一致;previous 为空的记录逐字节不变。
+    #    注记跨 turn、跨进程存活。
 
     def _stash_interpretation(self, moment_id: str) -> None:
         """LLM 流结束时 stash 当前 turn 的 Interpretation 引用。
@@ -193,60 +212,56 @@ class LynnGhost(Atom):
         )
 
     def model_history(self) -> list[ModelMessage]:
+        """用框架 memento 通道重建历史 (Moment.to_history_turns).
+
+        回合以 logos 为分割线: 无 logos 的 moment (纯感知/被打断且无输出) 被
+        buffer 进下一回合, 不会产生孤立 user 消息; previous_reaction_messages
+        与 executed_logos 缝合由框架完成, 历史渲染与 live 轮同源。
+        """
         convo = self._get_conversation()
+        moments = convo.moments()
         max_turns = convo.config.max_turns
-        turns = convo.turns
-        effective = turns[-max_turns:] if max_turns > 0 and turns else turns
+        skipped = len(moments) - max_turns if max_turns > 0 else 0
+        if skipped > 0:
+            moments = moments[-max_turns:]
 
         history: list[ModelMessage] = []
-        prev_moment_id: str | None = None  # 上轮 AI response 的 moment.id
-
-        for record in effective:
-            # 提前解析 moment_json 以获取 moment_id
-            current_moment_id = None
-            if record.moment_json:
-                moment = Moment.model_validate_json(record.moment_json)
-                current_moment_id = moment.id
-
-            if record.user_input:
-                parts: list[TextPart] = []
-                report = self._gen_report(prev_moment_id)
-                if report:
-                    parts.append(TextPart(content=report))
-                # 持久注记: 上轮 Reaction 落盘的 messages + stop_reason
-                # (打断/失败反馈)。此前 user_input 短路把它们全丢了。
-                if record.moment_json:
-                    for msg in moment.previous_reaction_messages():
-                        text = msg.to_content_string().strip()
-                        if text:
-                            parts.append(TextPart(content=text))
-                parts.append(TextPart(content=record.user_input))
+        first_request = True
+        for messages, logos in Moment.to_history_turns(moments):
+            parts = messages_to_parts(messages)
+            if first_request and skipped > 0:
+                parts.insert(0, TextContent(content=(
+                    f"<history_truncated>{skipped} earlier turns omitted"
+                    "</history_truncated>"
+                )))
+            first_request = False
+            if parts:
                 history.append(ModelRequest(parts=parts))
-            elif record.moment_json:
-                request = self.to_model_request(moment)
-                report = self._gen_report(prev_moment_id)
-                if report:
-                    request.parts.insert(0, TextPart(content=report))
-                history.append(request)
-
-            if record.logos:
-                history.append(ModelResponse(parts=[TextPart(content=record.logos)]))
-
-            if current_moment_id is not None:
-                prev_moment_id = current_moment_id
-
+            if logos:
+                history.append(ModelResponse(parts=[TextPart(content=logos)]))
         return history
 
     def save_model_request(self, moment: Moment, response: ModelResponse) -> None:
-        convo = self._get_conversation()
         # 只取 TextPart: thinking 开启时 response.parts 里可能混有 ThinkingPart
         # (也有 content 属性), 不能泄漏进持久化的 logos.
-        logos = "".join(
+        text = "".join(
             part.content
             for part in response.parts
             if isinstance(part, TextPart)
         )
-        convo.append_with_logos(moment, logos)
+        self._persist_turn(moment, text)
+
+    def _persist_turn(self, moment: Moment, text: str) -> None:
+        """落盘一轮: tool 伴随表达(思考期先于正文)拼在 logos 前。
+
+        正常轮与打断轮共用 — 打断轮 text 是已流出的部分文本, 哪些命令
+        未执行由持久层 Reaction.messages 与精确层 <shell_report> 注记。
+        """
+        convo = self._get_conversation()
+        pieces = self._lynn_meta.tool_expression_log.drain()
+        if text:
+            pieces.append(text)
+        convo.append_with_logos(moment, "\n".join(pieces))
         convo.save()
         self._stash_interpretation(moment.id)
 
@@ -330,8 +345,11 @@ class LynnGhost(Atom):
 
         queue: asyncio.Queue = asyncio.Queue()
         _DONE = object()
+        spoken: list[str] = []
+        saved = False
 
         async def _produce() -> None:
+            nonlocal saved
             error: BaseException | None = None
             try:
                 async with self._agent.run_stream(
@@ -345,6 +363,7 @@ class LynnGhost(Atom):
                     async for text in stream.stream_text(delta=True, debounce_by=None):
                         await queue.put(text)
                     self.save_model_request(moment, stream.response)
+                    saved = True
                     self._log_round(moment.id, stream.new_messages(), stream.usage)
             except asyncio.CancelledError:
                 raise
@@ -361,12 +380,17 @@ class LynnGhost(Atom):
                     break
                 if isinstance(item, BaseException):
                     raise item
+                spoken.append(item)
                 yield item
         finally:
             if not producer.done():
                 producer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await producer
+            if not saved:
+                # 打断/异常轮也落盘: 该轮的 percepts(用户输入)与已流出的部分
+                # 输出必须入史, 否则下一轮模型看不到刚发生的对话。
+                self._persist_turn(moment, "".join(spoken))
 
     # ── thinking 外显 ────────────────────────────────
 
@@ -447,6 +471,15 @@ class LynnMeta(AtomMeta):
     def interleaved_enabled(self) -> bool:
         return self.default_thinking != _THINKING_OFF and _env_enabled(INTERLEAVED_ENV)
 
+    @property
+    def tool_expression_log(self) -> _ToolExpressionLog:
+        """lazy 初始化: AtomMeta.__init__ 不可扩参, tool 闭包与 ghost 共享同一实例。"""
+        log = getattr(self, "_tool_expression_log", None)
+        if log is None:
+            log = _ToolExpressionLog()
+            self._tool_expression_log = log
+        return log
+
     def build_flash_model(self) -> AnthropicModel | None:
         """flash 档的供给侧路由: 快模型承接"快比好重要"的回合.
 
@@ -520,8 +553,7 @@ class LynnMeta(AtomMeta):
             self._on_agent_build(agent)
         return agent
 
-    @staticmethod
-    def _build_moss_tools() -> list:
+    def _build_moss_tools(self) -> list:
         """思考期的伴随表达工具. 正式动作走正文流式 CTML (跨 channel 并行与时序语义);
         tool 只承载 thinking 过程中即发即忘的轻量表达, 不提供等待/观察语义 —
         执行结果与失败通过 Mindflow 在后续 Moment 回流.
@@ -531,6 +563,7 @@ class LynnMeta(AtomMeta):
         它们, 返回通道悬空, 模型只能幻觉或轮询. 因此先 dry_run 编译, 按命令自身的
         CommandMeta 声明 (always_observe / interface 返回 Observe) 拒绝提交.
         声明在命令上, 政策在 Ghost 原型层 — 无中心化注册, 与 channel 可插拔兼容."""
+        tool_log = self.tool_expression_log
 
         def _returns_observe(interface: str) -> bool:
             matched = re.search(r"\)\s*->\s*([^\n:]+)", interface)
@@ -612,6 +645,7 @@ class LynnMeta(AtomMeta):
             # fire-and-forget: 只确认提交, 不回传 ongoing 状态 — 未完成感是
             # 等待/轮询的诱饵.
             logger.info("[lynn tool] moss_execute_ctml submitted")
+            tool_log.add(ctml)
             return ToolReturn(return_value="submitted")
 
         return [moss_execute_ctml]

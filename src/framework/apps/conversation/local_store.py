@@ -7,7 +7,6 @@ from ghoshell_common.helpers import uuid
 from ghoshell_moss.contracts import ConfigType, YamlConfigStore, Workspace, Storage
 from ghoshell_moss.core.blueprint.memento import Moment
 from ghoshell_moss.core.blueprint.session import Session
-from ghoshell_moss.message import Message
 from pydantic import BaseModel, Field
 
 from framework.inject import Inject, inject_from
@@ -109,39 +108,24 @@ class LocalConversation(Conversation):
         return "\n".join(parts)
 
     def append(self, moment: Moment) -> None:
-        logos = moment.previous_executed_logos()
-        record = _TurnRecord(
-            user_input=self._extract_user_input(moment),
-            moment_json=moment.to_json(exclude_perspectives=True),
-            logos=logos,
-        )
-        self._turns.append(record)
-        self._dirty = True
+        self.append_with_logos(moment, moment.logos)
 
     def history(self, reverse_order: bool = True) -> list[Moment]:
-        turns = reversed(self._turns) if reverse_order else self._turns
-        result = []
-        for record in turns:
-            if record.moment_json:
-                result.append(Moment.model_validate_json(record.moment_json))
-        return result
+        moments = self.moments()
+        return list(reversed(moments)) if reverse_order else moments
 
-    def get_effective_messages(self) -> list[Message]:
-        max_turns = self._config.max_turns
-        effective = self._turns[-max_turns:] if max_turns > 0 else self._turns
-        skipped = len(self._turns) - len(effective)
-        messages = []
-        if skipped > 0:
-            messages.append(
-                Message.new(tag="system", name="__history_truncation__").with_content(
-                    f"<history_truncated>{skipped} earlier turns omitted</history_truncated>"
-                )
-            )
-        for record in effective:
-            if record.moment_json:
-                moment = Moment.model_validate_json(record.moment_json)
-                messages.extend(moment.as_request_messages())
-        return messages
+    def moments(self) -> list[Moment]:
+        """按时序返回全部 Moment,logos 已注入,可直接喂 Moment.to_history_turns。"""
+        result = []
+        for record in self._turns:
+            if not record.moment_json:
+                continue
+            moment = Moment.model_validate_json(record.moment_json)
+            if not moment.logos and record.logos:
+                # 旧格式:logos 存在 record 层,moment 内为空。读时注入。
+                moment.logos = record.logos
+            result.append(moment)
+        return result
 
     def save(self, compact: bool | None = None) -> asyncio.Future[ConversationMeta]:
         loop = asyncio.get_event_loop()
@@ -159,6 +143,9 @@ class LocalConversation(Conversation):
     # ── helpers ─────────────────────────────────────
 
     def append_with_logos(self, moment: Moment, logos: str) -> None:
+        if moment.logos != logos:
+            # logos 写进 moment 本体,存储的 moment 链才能直接喂 to_history_turns
+            moment = moment.model_copy(update={"logos": logos})
         record = _TurnRecord(
             user_input=self._extract_user_input(moment),
             moment_json=moment.to_json(exclude_perspectives=True),

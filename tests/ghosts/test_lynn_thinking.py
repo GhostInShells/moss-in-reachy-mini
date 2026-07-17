@@ -232,7 +232,7 @@ class TestMossExecuteCtmlGate:
 
     @pytest.mark.asyncio
     async def test_rejects_observe_returning_command(self):
-        tool = LynnMeta._build_moss_tools()[0]
+        tool = LynnMeta()._build_moss_tools()[0]
         shell, calls, _ = self._shell()
         async with shell:
             result = await tool(_FakeCtx(shell), "<world:drive />")
@@ -242,7 +242,7 @@ class TestMossExecuteCtmlGate:
 
     @pytest.mark.asyncio
     async def test_submits_expressive_command(self):
-        tool = LynnMeta._build_moss_tools()[0]
+        tool = LynnMeta()._build_moss_tools()[0]
         shell, calls, waved = self._shell()
         matrix = _FakeMatrix()
         async with shell:
@@ -256,7 +256,7 @@ class TestMossExecuteCtmlGate:
 
     @pytest.mark.asyncio
     async def test_mixed_ctml_rejected_as_whole(self):
-        tool = LynnMeta._build_moss_tools()[0]
+        tool = LynnMeta()._build_moss_tools()[0]
         shell, calls, _ = self._shell()
         async with shell:
             result = await tool(_FakeCtx(shell), "<world:wave /><world:drive />")
@@ -265,6 +265,6 @@ class TestMossExecuteCtmlGate:
 
     @pytest.mark.asyncio
     async def test_shell_missing_returns_hint(self):
-        tool = LynnMeta._build_moss_tools()[0]
+        tool = LynnMeta()._build_moss_tools()[0]
         result = await tool(_FakeCtx(None), "<world:wave />")
         assert "not available" in result.return_value
