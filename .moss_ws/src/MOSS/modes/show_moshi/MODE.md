@@ -10,7 +10,7 @@ apps:
 - utility/*
 - genkits/*
 bringup_apps: [
-    # "tools/screen_capture",
+    "tools/screen_capture",
     "ui/reflex",
     "ui/moshi",
     # "im/feishu",

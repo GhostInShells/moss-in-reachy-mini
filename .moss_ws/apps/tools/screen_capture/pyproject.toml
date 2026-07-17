@@ -1,0 +1,13 @@
+[project]
+name = "moss-tool-screen-capture"
+version = "0.1.0"
+description = "全屏截图 — mss 抓屏，每轮 think 注入最新屏幕画面"
+requires-python = ">=3.12"
+dependencies = [
+    "mss>=9.0.0",
+    "ghoshell-moss",
+    "ghoshell-moss[host]",
+]
+
+[tool.uv.sources]
+ghoshell-moss = { path = "../../../../dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" }
