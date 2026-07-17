@@ -51,10 +51,11 @@ class ReminderPanelConfig(ConfigType):
         return "reminder_panel"
 
 
-def _parse_scheduled_at(scheduled_at: str, minutes: int) -> datetime:
-    """Resolve scheduled_at + minutes into an absolute UTC datetime."""
-    if minutes > 0:
-        return datetime.now(timezone.utc) + timedelta(minutes=minutes)
+def _parse_scheduled_at(scheduled_at: str, minutes: float, seconds: float = 0.0) -> datetime:
+    """Resolve scheduled_at + minutes/seconds countdown into an absolute UTC datetime."""
+    total_seconds = minutes * 60 + seconds
+    if total_seconds > 0:
+        return datetime.now(timezone.utc) + timedelta(seconds=total_seconds)
 
     # Full ISO string (with or without timezone)
     try:
@@ -246,8 +247,9 @@ async def main(matrix: Matrix) -> None:
             stale_timeout=_STALE_TIMEOUT,
             hint=(
                 f"定时提醒到期：{r['title']}。请立即主动语音告知用户。"
-                f'播报后不要马上 ack——等用户回应（如"知道了""好的"）之后，再执行 '
-                f'<apps.reminder:ack reminder_id="{r["id"]}"/>。'
+                f"本回合只播报，不要调用 ack/snooze——也不要用延时块（<_ timeout>）预约 ack，"
+                f"那等于替用户编造回应。等用户真的回应（如\"知道了\"\"好的\"）之后，"
+                f'下一回合再执行 <apps.reminder:ack reminder_id="{r["id"]}"/>。'
                 f"用户要求推迟就执行 snooze。用户没回应则都不要调用："
                 f"{_fmt_delay(_REINFORCE_DELAYS[0])}后会自动强化提醒，兜底用户没听到的情况。"
             ),
@@ -412,24 +414,26 @@ async def main(matrix: Matrix) -> None:
     async def add(
         title: str,
         scheduled_at: str = "",
-        minutes: int = 0,
+        minutes: float = 0,
+        seconds: float = 0,
         content: str = "",
         repeat: str = "",
         priority: int = Priority.NOTICE,
     ) -> str:
         """
-        添加提醒。scheduled_at 与 minutes 二选一。
+        添加提醒。scheduled_at 与 minutes/seconds 二选一。
         :param title: 提醒标题
         :param scheduled_at: 触发时间。ISO 格式（2026-07-07T08:00:00+08:00）或仅时间（"08:00"，已过则推到明天）
-        :param minutes: 倒计时分钟数（>0 时忽略 scheduled_at）
+        :param minutes: 倒计时分钟数，可带小数（>0 时忽略 scheduled_at；可与 seconds 叠加）
+        :param seconds: 倒计时秒数（"十秒后提醒我"→ seconds=10，不要换算成小数分钟）
         :param content: 详细描述（可选）
         :param repeat: 重复规则："" | "daily" | "weekday" | "interval:45m"
         :param priority: 0=INFO 1=NOTICE 2=WARNING 3=ERROR 4=CRITICAL 5=FATAL，默认 1
         """
         if not title:
             return "title 不能为空"
-        if not scheduled_at and minutes <= 0:
-            return "需要提供 scheduled_at 或 minutes > 0"
+        if not scheduled_at and minutes * 60 + seconds <= 0:
+            return "需要提供 scheduled_at，或 minutes/seconds > 0"
         if not (0 <= priority <= 5):
             return f"priority 超出范围（0–5），传入了 {priority}"
         if repeat:
@@ -439,7 +443,7 @@ async def main(matrix: Matrix) -> None:
                 return str(e)
 
         try:
-            trigger_time = _parse_scheduled_at(scheduled_at, minutes)
+            trigger_time = _parse_scheduled_at(scheduled_at, minutes, seconds)
         except ValueError as e:
             return str(e)
 
@@ -457,7 +461,10 @@ async def main(matrix: Matrix) -> None:
         _save()
         _schedule_reminder(r)
 
-        local_time = trigger_time.astimezone().strftime("%m-%d %H:%M")
+        local_dt = trigger_time.astimezone()
+        # 短倒计时（<10 分钟）显示到秒，否则保持分钟粒度
+        near = (trigger_time - datetime.now(timezone.utc)).total_seconds() < 600
+        local_time = local_dt.strftime("%m-%d %H:%M:%S" if near else "%m-%d %H:%M")
         repeat_note = f"，重复：{repeat}" if repeat else ""
         return f"已添加提醒 [{rid}]：{title}，触发时间 {local_time}{repeat_note}"
 
@@ -477,7 +484,8 @@ async def main(matrix: Matrix) -> None:
     @channel.build.command()
     async def ack(reminder_id: str) -> str:
         """
-        确认用户已回应提醒，终止后续强化追击。在用户回应（如"知道了"）后调用，不要在刚播报完就调用。
+        确认用户已回应提醒，终止后续强化追击。只在用户明确回应（如"知道了"）后的回合调用；
+        不要在刚播报完的同一回合调用，也不要放进延时块（<_ timeout>）预约执行——那等于替用户编造回应。
         :param reminder_id: 提醒 ID（见上下文中的「待确认」列表）
         """
         pending_acks.pop(reminder_id, None)
@@ -489,14 +497,18 @@ async def main(matrix: Matrix) -> None:
             return f"提醒 [{reminder_id}] 没有待取消的强化信号"
 
     @channel.build.command()
-    async def snooze(reminder_id: str, minutes: int = 10) -> str:
+    async def snooze(reminder_id: str, minutes: float = 0, seconds: float = 0) -> str:
         """
-        推迟提醒。用户说"过 N 分钟再提醒我"时调用；终止当前强化追击，N 分钟后重新提醒。
+        推迟提醒。用户说"过 N 分钟/N 秒再提醒我"时调用；终止当前强化追击，到点重新提醒。
         :param reminder_id: 提醒 ID（见上下文「待确认」列表或 list）
-        :param minutes: 推迟分钟数，默认 10
+        :param minutes: 推迟分钟数，可带小数（可与 seconds 叠加；都不传则默认 10 分钟）
+        :param seconds: 推迟秒数（"推迟30秒"→ seconds=30，不要换算成分钟）
         """
-        if minutes <= 0:
-            return "minutes 必须 > 0"
+        if minutes < 0 or seconds < 0:
+            return "推迟时长不能为负"
+        total_seconds = minutes * 60 + seconds
+        if total_seconds == 0:
+            total_seconds = 600  # 默认推迟 10 分钟
         snapshot = pending_acks.pop(reminder_id, None)
         try:
             scheduler.remove_job(f"reinforce_{reminder_id}")
@@ -507,8 +519,9 @@ async def main(matrix: Matrix) -> None:
         if target is None:
             return f"未找到 ID 为 {reminder_id!r} 的提醒"
 
-        run_at = datetime.now(timezone.utc) + timedelta(minutes=minutes)
-        local = run_at.astimezone().strftime("%m-%d %H:%M")
+        run_at = datetime.now(timezone.utc) + timedelta(seconds=total_seconds)
+        # 短推迟显示到秒，和 add 的回执粒度一致
+        local = run_at.astimezone().strftime("%m-%d %H:%M:%S" if total_seconds < 600 else "%m-%d %H:%M")
 
         if target.get("repeat"):
             if snapshot is None:
@@ -569,7 +582,7 @@ async def main(matrix: Matrix) -> None:
             lines.append(
                 f'【待确认】提醒「{snap["title"]}」已播报。用户回应后立即执行 '
                 f'<apps.reminder:ack reminder_id="{rid}"/>；'
-                f'用户要求推迟 N 分钟则执行 <apps.reminder:snooze reminder_id="{rid}" minutes="N"/>；'
+                f'用户要求推迟则执行 <apps.reminder:snooze reminder_id="{rid}" minutes="N"/>（按秒推迟用 seconds="N"）；'
                 f"用户未回应则都不要调用。只有用户明确的语音/文字回应（如“知道了”“吃了”）才算回应；"
                 f"视觉事件、追踪结果、命令回执都不算，不要替用户编造回应。"
             )

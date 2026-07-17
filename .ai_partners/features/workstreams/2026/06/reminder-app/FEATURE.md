@@ -3,7 +3,7 @@ title: Reminder App
 status: in-progress
 priority: P2
 created: 2026-06-08
-updated: '2026-07-07'
+updated: '2026-07-17'
 depends: []
 milestone:
 description: >-
@@ -75,14 +75,16 @@ description: >-
 | `title` | str | ✅ | 提醒标题 |
 | `content` | str | ❌ | 详细描述 |
 | `scheduled_at` | str | ✅ | 触发时间，ISO 格式 `2026-06-09T08:00:00+08:00` 或仅时间 `"08:00"` |
-| `minutes` | int | ❌ | 倒计时分钟数（与 scheduled_at 二选一） |
+| `minutes` | float | ❌ | 倒计时分钟数，可带小数（与 scheduled_at 二选一，可与 seconds 叠加） |
+| `seconds` | float | ❌ | 倒计时秒数（"十秒后提醒我"→ seconds=10，不换算成小数分钟） |
 | `repeat` | str | ❌ | 重复规则：`""` \| `"daily"` \| `"weekday"` \| `"interval:45m"` |
 | `priority` | int | ❌ | 0=INFO, 1=NOTICE, 2=WARNING, 3=ERROR, 4=CRITICAL, 5=FATAL。默认 1 |
 
 **不设 `type` 字段**：场景分类是 Ghost 的事。Ghost 如果想区分，可以写在 title 或 content 里，或者约定自己的命名模式。App 不过问。
 
 **设计要点**：
-- `minutes` > 0 时忽略 `scheduled_at`，按当前时间 + N 分钟计算触发点
+- `minutes`/`seconds` 合计 > 0 时忽略 `scheduled_at`，按当前时间 + 倒计时计算触发点。曾用 int 分钟导致 Ghost 传 `minutes=0.17`（想表达 10 秒）被截成 0 而失败——秒级需求真实存在（"十秒后提醒我"），故两参数均为 float 且显式提供 seconds
+- 短倒计时（<10 分钟）的 add/snooze 回执显示到秒（`07-17 20:23:10`），否则秒级提醒的回执分钟粒度下看不出差别
 - `scheduled_at` 仅时间（如 `"08:00"`）→ 最近一次该时间；已过则推到明天。需要精确日期时 Ghost 传完整 ISO 字符串
 - `repeat` 为空 → 一次性；有值 → 自动计算下次触发
 - `priority` 直接透传到 Signal，决定抢占行为
@@ -97,7 +99,8 @@ description: >-
 
 ### snooze — 推迟提醒
 
-用户被提醒后说「过 N 分钟再提醒我」时调用。终止当前强化追击，N 分钟后重新走完整提醒流程。
+用户被提醒后说「过 N 分钟/N 秒再提醒我」时调用。终止当前强化追击，到点后重新走完整提醒流程。
+`minutes`（float）与 `seconds` 可叠加，都不传默认 10 分钟。
 一次性提醒写回列表并落盘（重启不丢）；重复提醒只推迟本次触发（独立一次性 job），不动原 cron/interval 规则。
 
 ### 未来扩展（不在 MVP）
@@ -160,6 +163,7 @@ created_at: "2026-06-08T10:00:00+08:00"
 
 - 到期发主信号（stale_timeout=60s），hint 指示 Ghost：播报后**等用户回应**（"知道了"等）再执行 `ack`
 - `ack` 语义是「用户已确认」而非「Ghost 已播报」——播报完就 ack 会把兜底强化提前取消（实测踩过：用户没听到但强化被吞了）
+- hint 与 ack docstring 明确禁止用延时块（`<_ timeout>`）预约 ack——实测 Ghost 会在播报同回合挂一个 30s 延时 ack，并编造用户回应（"火已经关啦"），等于绕过整个确认机制
 - 已播报待确认的提醒进入 `pending_acks`，通过 `context_messages` 每回合注入 Ghost 上下文（含精确的 ack/snooze CTML 调用）——否则「等回应再 ack」的指令和 reminder_id 活不过一个回合，实测 Ghost 会忘掉或编造 ID
 - 未 ack → 递进式强化追击：NOTICE 及以下只追一级（60s 后一次）；WARNING 及以上走完整序列 60s → 2min → 5min，每级 strength 120/140/160、priority 逐级 +1（上限 CRITICAL），stale_timeout=30s。首级 60s 而非 30s：强化信号若撞上用户回应窗口，会抢占 in-flight 的 ack/snooze 命令（实测踩过，snooze 被掐死整链丢失）
 - `ack` / `snooze` / `cancel` 任意时刻终止整个追击序列（序列 job 复用同一 id `reinforce_{id}`，一次 remove_job 全清）
@@ -262,7 +266,7 @@ daily / weekday / interval:Nm。原因：
 
 | 能力 | 包含 | 说明 |
 |------|------|------|
-| `add` (时间+重复+优先级) | ✅ | 通用参数，支持所有验证场景 |
+| `add` (时间+重复+优先级) | ✅ | 通用参数，支持所有验证场景；2026-07-17 起支持秒级倒计时（minutes float + seconds） |
 | `list` | ✅ | |
 | `cancel` | ✅ | |
 | 到期发 ReminderSignal | ✅ | priority 由 Ghost 传入，透传 |
@@ -298,7 +302,7 @@ daily / weekday / interval:Nm。原因：
 用户被提醒后说「过 10 分钟再提醒我」。
 
 **实现**（实际落地）：
-- channel command `snooze(reminder_id: str, minutes: int = 10)`
+- channel command `snooze(reminder_id: str, minutes: float = 0, seconds: float = 0)`——都不传默认 10 分钟；2026-07-17 加入 seconds（实测 `minutes=0.5` 被 int 截成 0 报错）
 - 终止追击：pop `pending_acks` + remove `reinforce_{id}` job
 - 一次性提醒：写回 reminders 重挂主 job 并 `_save()`（重启不丢）；已触发的从 `pending_acks` 快照恢复数据
 - 重复提醒只影响本次触发：独立 `snooze_{id}` 一次性 job 重走 `_fire_signal`，不动原 cron/interval job；未触发的重复提醒不可 snooze（提示 cancel+add）
