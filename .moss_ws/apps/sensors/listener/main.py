@@ -696,7 +696,7 @@ async def run_pipeline(
     # 最近对话订阅 SpeechTopic window。注意:实际只有 listener 自己发的 human 语音——
     # ghost 语音进不来(wheel 的 say 命令路径没有发布逻辑, SpeechChannelModule 的
     # publishing 只作用于未注册的 __content__ 路径), 所以 context 只有用户单侧发言。
-    # 若要补 ghost 侧, 可在 InterruptSafeTTSSpeech 挂发布钩子。
+    # 若要补 ghost 侧, 可在 PatchedTTSSpeech 挂发布钩子。
     dialogue_window = None
     if volcengine_ctx is not None:
         dialogue_window = transport.topic_window(SpeechTopic, max_size=8)

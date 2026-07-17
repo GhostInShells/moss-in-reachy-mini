@@ -20,7 +20,7 @@ from ghoshell_moss.core.resources.memory_registry import InMemoryResourceRegistr
 from ghoshell_moss.host.fractal.zenoh_fractal import ZenohFractalHubProvider, ZenohFractalCellContractProvider
 
 from framework.apps.memory.storage_memory import SimpleMemoryProvider
-from framework.audio import InterruptSafeTTSSpeechProvider
+from framework.audio import PatchedTTSSpeechProvider
 from framework.apps.volc_websearch import VolcWebsearchProvider
 from framework.macro.repository import MacroRepositoryProvider
 from framework.identity import IdentityServiceProvider
@@ -43,7 +43,7 @@ tts_service_provider = TTSServiceProvider()
 
 # 打断安全替换 wheel 的 TTSSpeechServiceProvider: clear 传导到 tts.clear(),
 # 否则打断前已 commit 的僵尸 batch 队头阻塞打断后的新语音 (见该模块 docstring)。
-speech_service_provider = InterruptSafeTTSSpeechProvider()
+speech_service_provider = PatchedTTSSpeechProvider()
 
 resources_provider = InMemoryResourceRegistryProvider()
 

@@ -188,7 +188,7 @@ wheel 里的 `VolcengineASR` 发给火山的初始化请求写死、不带任何
   拼进 `corpus.context.history`。注意:window 里实际只有 listener 自己发的 human 语音——
   ghost 语音进不来(wheel 的 say 命令路径没有发布逻辑,SpeechChannelModule 的 publishing
   只作用于未注册的 __content__ 路径),context 只有用户单侧发言。若要补 ghost 侧,可在
-  `InterruptSafeTTSSpeech` 挂发布钩子。
+  `PatchedTTSSpeech` 挂发布钩子。
 - **纠错词/预建热词表**:`correct_words`(代码内配)与 `LISTENER_ASR_BOOSTING_TABLE_ID`。
 - `LISTENER_ASR_ENABLE_CONTEXT=0` 整体关闭,回退为不带 corpus 的原始请求。
 

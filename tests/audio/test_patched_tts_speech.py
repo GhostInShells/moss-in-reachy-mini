@@ -1,19 +1,19 @@
-"""InterruptSafeTTSSpeech: clear() 必须传导到 tts.clear()(wheel 队头阻塞修复)."""
+"""PatchedTTSSpeech: clear() 必须传导到 tts.clear()(wheel 队头阻塞修复)."""
 
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from framework.audio import InterruptSafeTTSSpeech
+from framework.audio import PatchedTTSSpeech
 
 
-def _make_speech() -> tuple[InterruptSafeTTSSpeech, MagicMock]:
+def _make_speech() -> tuple[PatchedTTSSpeech, MagicMock]:
     tts = MagicMock()
     tts.start = AsyncMock()
     tts.clear = AsyncMock()
     player = MagicMock()
     player.start = AsyncMock()
-    speech = InterruptSafeTTSSpeech(player=player, tts=tts)
+    speech = PatchedTTSSpeech(player=player, tts=tts)
     return speech, tts
 
 
