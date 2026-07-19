@@ -176,6 +176,9 @@ class TestOnArticulateExit:
     def test_history_turns_from_conversation(self, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
         monkeypatch.delenv(FLASH_MODEL_ENV, raising=False)
+        # 本用例断言 legacy 后端的 turns 统计; memento 后端的 inspect 见
+        # tests/ghosts/test_lynn_memento.py。
+        monkeypatch.setenv("LYNN_MEMORY_BACKEND", "legacy")
         ghost = _meta().factory(_FakeContainer())
         ghost._conversation = SimpleNamespace(turns=[object()] * 3)
         ghost.on_articulate_exit(None, "", None)

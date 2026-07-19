@@ -59,6 +59,9 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv(DEFAULT_THINKING_ENV, raising=False)
     monkeypatch.delenv(INTERLEAVED_ENV, raising=False)
     monkeypatch.delenv(FLASH_MODEL_ENV, raising=False)
+    # 本文件测试 legacy ConversationStore 路径 (仍是受支持的回滚后端);
+    # memento 主路径的等价行为在 tests/ghosts/test_lynn_memento.py。
+    monkeypatch.setenv("LYNN_MEMORY_BACKEND", "legacy")
 
 
 # ── 构造工具 ─────────────────────────────────────────
