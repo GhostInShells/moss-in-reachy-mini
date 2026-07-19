@@ -3,9 +3,22 @@
 #
 # 显式继承全局 nuclei，然后追加 mode 专属的：
 from MOSS.manifests.nuclei import *  # noqa: F403
+from framework.mindflow.fast_command_nucleus import FastCommandNucleusMeta
 from framework.mindflow.filler_audio_nucleus import FillerAudioNucleusMeta
+from framework.mindflow.greeting_nucleus import GreetingNucleusMeta
 
 # 音频感知核 — 消费 listener 发出的 SPEECH_STARTED/SPEECH_FINAL 信号。
 # 没有它语音信号在 Mindflow 层无核消费会被静默丢弃（打字走 input 信号不受影响）。
-# filler 变体会在大模型思考前先发一句中性 filler 盖住 LLM 延迟。
+# filler 变体会在大模型思考前先发一句中性 filler 盖住 LLM 延迟;
+# 并消费 backchannel 信号,借 SPEECH_STARTED attention 的同 id absorb 通道
+# 产 bc impulse 出短应和(嗯/对/是的),全程走 mindflow 仲裁。
 audio_nucleus_factory = FillerAudioNucleusMeta()
+
+# 基3 热词硬停 — 消费 listener partial 命中停止词发出的 fast_command 信号,
+# 映射为 FATAL interrupt impulse(shell.clear() 停 TTS + 在途动作)。
+fast_command_nucleus_factory = FastCommandNucleusMeta()
+
+# 启动问候 — 启动后延迟说一句短问候(默认随机池, STARTUP_GREETING 固定句覆盖), 顺带把火山 TTS
+# 冷启动(会话第一句 ~9s)烧在没人等的启动阶段。不消费信号、不进仲裁、
+# 不触发云端 LLM; 置空 STARTUP_GREETING 关闭。
+greeting_nucleus_factory = GreetingNucleusMeta()

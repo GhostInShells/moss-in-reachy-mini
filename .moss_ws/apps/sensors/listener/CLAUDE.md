@@ -73,16 +73,13 @@ Consumes `sensors/audio_capture` PCM, emits `SpeechTopic` + `AudioSignal`
 `audio/pcm/primary`(私有麦, 全反馈+压制发起), ambient 消费 `audio/pcm/ambient`
 (Reachy 板载, 只感知)。ECAPA 声纹模型全进程共享一份(embed 加锁串行, 省 ~235MB),
 每 role 各自一个 SpeakerIdentityService(匿名聚类仍按通道独立)。单 role 调试设
-`LISTENER_ROLES=primary`; 空串=传统单实例(无 role 后缀)。The ASR backend is chosen at
-startup by `LISTENER_ASR_BACKEND`:
+`LISTENER_ROLES=primary`; 空串=传统单实例(无 role 后缀)。部署级开关(有无机器人/
+麦克风/ASR 后端/TTS 门控)集中在 `configs/voice_setup.yml`
+(`framework.audio.voice_setup:VoiceSetupConfig`, roles 缺省由 reachy_present
+推导), 同名 env 仅作临时覆盖。The ASR backend is chosen at
+startup by `voice_setup.yml asr_backend` (env `LISTENER_ASR_BACKEND` overrides):
 
-- `volcengine` (default) — cloud streaming ASR (`VolcengineASR`). Server-side
-  VAD splits utterances; partials carry text.
-- `qwen` — on-device Qwen3-ASR (`QwenASR` in `qwen_asr_engine.py`). No real
-  streaming on Mac (needs vLLM), so it does its own energy-VAD segmentation
-  inside `recognize()`; SPEECH_STARTED fires at VAD onset with **empty** text,
-  the transcript arrives with the final.
-- `funasr` — self-hosted Fun-ASR-Nano streaming WS on the LAN
+- `funasr` (default) — self-hosted Fun-ASR-Nano streaming WS on the LAN
   (`FunASRWebSocket` in `funasr_asr_engine.py`). Pure network client, no
   torch. True text-bearing partials; server-side fsmn-VAD locks sentences —
   first locked sentence is the utterance's final. Because the server VAD
@@ -93,22 +90,35 @@ startup by `LISTENER_ASR_BACKEND`:
   (default `ws://192.168.1.14:8000`), `LANGUAGE` (shared with qwen, mapped
   Chinese→中文, unknown values pass through), `FUNASR_HOTWORDS` (comma-sep,
   T2-6: merged with — not replacing — the default hotword list: registered
-  person names + project terms 莫斯/MOSS/Reachy/Ghost/CTML +
+  person names + project terms 莫斯/MOSS/Ghost/CTML/Reachy/Reachy Mini/
+  nucleus/channel/Matrix/mindflow/Cell +
   `LISTENER_ASR_HOTWORDS`; sent per-connection by both roles),
   `FUNASR_STABLE_TICKS` (see above).
   See workstream `funasr-streaming-listener` for protocol and design.
+- `volcengine` — cloud streaming ASR (`VolcengineASR`; needs
+  `VOLCENGINE_BM_ASR_APPID/TOKEN`, else 401). Server-side VAD splits
+  utterances; partials carry text.
+- `qwen` — on-device Qwen3-ASR (`QwenASR` in `qwen_asr_engine.py`). No real
+  streaming on Mac (needs vLLM), so it does its own energy-VAD segmentation
+  inside `recognize()`; SPEECH_STARTED fires at VAD onset with **empty** text,
+  the transcript arrives with the final.
 
 All implement `ghoshell_moss.contracts.asr.ASR`, so `main.py` below the backend
 construction is backend-agnostic: TTS gating, ECAPA speaker attribution and
 signal emission are shared — non-volcengine paths get speaker attribution for
 free.
 
-- `LISTENER_DISABLE_TTS_GATE=1` disables the TTS gate (debugging).
-- `LISTENER_MIC_GATE=0` disables the 契约② logical mute gate (primary only;
-  subscribes `MicKeyTopic`, latest `mic_mute` = hold ASR + drop PCM, mid-utterance
-  mute flushes the in-flight utterance — EOF forces final, dispatched normally.
-  Empty window = open, so deployments without the `sensors/mic_key` publisher
-  are unaffected).
+- TTS gate 默认关闭 (`voice_setup.yml tts_gate: false`, 烟2 口径: 基3 热词
+  硬停要求播放中听得见「停下」, Mic Air 近讲回声可接受)。无私有麦、回声严重的
+  部署设 `tts_gate: true` (或 env `LISTENER_DISABLE_TTS_GATE=0`) 恢复门控。
+  内部状态机的 TTS 边沿检测(`_speaker_running`)不受此开关影响。
+- 契约② 静音闸门已前移到 audio_capture 源头 (mic-gate-at-source): 静音即
+  audio/pcm/primary 断流, 本进程**收到 PCM 就是该听的**, 不再持闸门
+  (`_mic_muted` / `LISTENER_MIC_GATE` 已删)。primary 恒订阅 `MicKeyTopic`,
+  仅用于 turn_id / mute flush / 内部状态机边沿。句中 flush 是事件驱动的:
+  `mic_window.on_change` 检测新 mic_mute 边沿置位 `mute_flush` 事件, 读端与
+  buffer.get() race —— 置位时排空已到帧后 EOF (不设 abort_event, ASR 强制锁
+  final 照常派发)。mute 事件丢失时退化为 5s 静音超时合成 final (VAD 兜底)。
 - T2-5 压制开放麦: primary publishes `SpeakingStateTopic` started/ended per
   utterance (started.ts is a retro onset estimate — mic_open key ts for the
   conversation window's first utterance, else SPEECH_STARTED −
@@ -117,16 +127,22 @@ free.
   running, bystander speech outside the window enters perception immediately).
   `LISTENER_SUPPRESS_PRIMARY=0` disables (ambient side). Empty window = no
   suppression, so single-instance deployments are unaffected.
-- T3 聆听反馈 (m1-voice-track): primary publishes three presentation-layer
+- T3 聆听反馈 (m1-voice-track): primary publishes two presentation-layer
   streams; the perception path (SpeechTopic/AudioSignal) is untouched.
-  - 契约③ `InteractionStateTopic` (`audio/interaction_state`): single state
-    stream idle/listening/thinking/speaking(/interrupted, F1 hook only) from
-    the pure state machine in `interaction_state.py`. mic/TTS edges detected
-    by a 100ms loop (`_interaction_state_loop`; TTS via `_speaker_running`,
-    deliberately NOT honoring `LISTENER_DISABLE_TTS_GATE`); `final` applied
-    inline after SPEECH_FINAL. Heartbeat re-publishes the current state with
-    the **same seq** every `INTERACTION_STATE_HEARTBEAT` (default 5s) —
-    consumers dedupe by seq. Primary role only.
+  - 内部交互状态机 (原契约③, **2026-07-16 撤回**——不再发布
+    `audio/interaction_state`, schema 已删。理由与消费方适配口径见
+    m1-voice-track FEATURE.md「契约③撤回记录」): pure state machine
+    idle/listening/thinking/speaking/interrupted in `interaction_state.py`,
+    process-internal only — sole consumer is the backchannel state gate.
+    mic/TTS edges detected by a 100ms loop (`_interaction_state_loop`;
+    TTS via `_speaker_running`, deliberately NOT honoring
+    `LISTENER_DISABLE_TTS_GATE`); `final` applied inline after
+    SPEECH_FINAL; `interrupt` applied inline at the 基3 fast_command hit
+    point (gate closes at hit instant instead of waiting ~1-2s for the
+    TTS edge — the 「好。」confirmation's stop/play gap is often swallowed
+    by player debounce, so interrupted exits via final→thinking or
+    tts_ended, both allowed); `speech_started` while speaking =
+    F1 barge-in → interrupted. Primary role only.
   - 契约① `TranscriptTopic` (`audio/transcript`): partial (full-replacement
     text, seq increments per utterance) + final alongside SpeechTopic.
     Primary/single-instance; `LISTENER_PUBLISH_PARTIALS=0` disables.
@@ -138,6 +154,29 @@ free.
     subscribes MicKeyTopic → `Head.notify_mic_key` → IdleMode.listening
     (ListeningMove). State machine unit tests:
     `tests/test_interaction_state.py`.
+- 基3 热词硬停 (fast_command): primary/单实例在 partial (final 兜底) 上归一化
+  子串匹配停止词表 (PR#98 九词: 立刻停下/立即停下/马上停下/快停下/停下/
+  别说了/不要说了/先停/闭嘴)，命中即发 name="audio" 信号
+  (metadata.fast_command="stop"、Priority.CRITICAL、complete、stale 2s、
+  id=`{utterance_id}-fast` —— 不复用 utterance_id, 同 id 会被 attention
+  absorb 而停不下来)。消费者是 ghost 侧 FastCommandNucleus
+  (src/framework/mindflow/fast_command_nucleus.py) → FATAL interrupt
+  impulse → shell.clear() 停 TTS+在途动作; FillerAudioNucleus 对这类信号
+  有挡板不入语音 buffer。同 utterance 只触发一次 (FunASR partial 整段重
+  解码会反复命中)。命中句的 SPEECH_FINAL 照常放行, 慢脑回短确认。
+  `LISTENER_FAST_COMMAND_ENABLE=0` 关闭; `LISTENER_FAST_COMMANDS`
+  (逗号分隔) 追加词。播放中要能听到"停下"需 TTS gate 关闭(现为默认)。
+- 句中应和 backchannel (m1-voice-track): primary 开麦对话态里用户长说话时,
+  `_BackchannelPacer` 定节奏 (本句有声 3~5s uniform 随机首触发, 之后 6~10s
+  随机重触发; 内部状态机 != listening 时不触发也不推进 due) 发
+  name="audio" 信号 (metadata.backchannel="1"、Priority.WARNING、
+  complete、stale 1.5s、id=`{utterance_id}-bc{n}` 防 absorb)。消费者是
+  ghost 侧 FillerAudioNucleus (src/framework/mindflow/filler_audio_nucleus.py,
+  backchannel-impulse-native): 信号折算成 bc impulse —— 借 SPEECH_STARTED
+  attention 的同 id absorb 通道 (complete + effort='none' + strength=1 +
+  非空 logos) t0 说短应和 (嗯/对/是的, 词池禁含停止热词子串), 全程走
+  mindflow 仲裁。`LISTENER_BACKCHANNEL_ENABLE=0`
+  关闭。Pacer 单测: `tests/test_backchannel_pacer.py`。
 - `LANGUAGE=Chinese|English` forces the qwen/funasr backend's language (else auto).
 - qwen VAD knobs live at the top of `qwen_asr_engine.py`.
 
@@ -149,8 +188,11 @@ wheel 里的 `VolcengineASR` 发给火山的初始化请求写死、不带任何
 
 - **热词/人名**:启动时从 PersonRegistry 已注册人名 + `LISTENER_ASR_HOTWORDS`(逗号分隔,
   机器人名字也放这里)收集,写入 `corpus.context` 的 `hotwords`。
-- **最近对话**:订阅 `SpeechTopic` window(自己识别的 human 语音 + speech_module 的 ghost
-  语音都在里面),每轮识别前取最近 `LISTENER_ASR_CONTEXT_TURNS` 句拼进 `corpus.context.history`。
+- **最近对话**:订阅 `SpeechTopic` window,每轮识别前取最近 `LISTENER_ASR_CONTEXT_TURNS` 句
+  拼进 `corpus.context.history`。注意:window 里实际只有 listener 自己发的 human 语音——
+  ghost 语音进不来(wheel 的 say 命令路径没有发布逻辑,SpeechChannelModule 的 publishing
+  只作用于未注册的 __content__ 路径),context 只有用户单侧发言。若要补 ghost 侧,可在
+  `PatchedTTSSpeech` 挂发布钩子。
 - **纠错词/预建热词表**:`correct_words`(代码内配)与 `LISTENER_ASR_BOOSTING_TABLE_ID`。
 - `LISTENER_ASR_ENABLE_CONTEXT=0` 整体关闭,回退为不带 corpus 的原始请求。
 

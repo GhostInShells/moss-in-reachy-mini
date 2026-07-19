@@ -34,6 +34,7 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
         # MiniAudioStreamPlayer 会发布 speaker AudioRuntimeTopic —— 不对齐的话
         # listener 的 TTS gate 全盲,私有麦会把机器人自己的话转写成用户发言
         # (实测 2026-07-13 自听回环,每句 STARTED 打断上一轮回答)。
+        self._speaker_topic_reset = None
         if transport is not None:
             self._wire_speaker_topic(transport)
 
@@ -73,6 +74,14 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
             _state["done_timer"] = threading.Timer(delay, _publish_done)
             _state["done_timer"].daemon = True
             _state["done_timer"].start()
+
+        def _reset() -> None:
+            if _state["done_timer"] is not None:
+                _state["done_timer"].cancel()
+                _state["done_timer"] = None
+            _publish_done()
+
+        self._speaker_topic_reset = _reset
 
         self.on_play(on_play)
         self.on_play_done(on_play_done)
@@ -117,6 +126,11 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
         # "新一轮响应了、上一轮没停"。source_id 与 _audio_stream_write 的 push 对齐。
         await super().clear()
         self.mixer.clear("tts")
+        # 打断时立即发 running=False: 消抖 timer 按打断前的预计播完时刻排,
+        # 不重置会让 speaker 假 running 撑到自然播完 —— 契约③ 卡 interrupted,
+        # backchannel pacer 门死 (07-16 真机实锤 6s)。
+        if self._speaker_topic_reset is not None:
+            self._speaker_topic_reset()
 
     def _audio_stream_start(self):
         self.mini.media.start_playing()

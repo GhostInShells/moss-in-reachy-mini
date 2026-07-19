@@ -102,6 +102,55 @@ class TestSpeakerIndexIdentification:
         assert r.speaker_id.startswith("cluster:s1:")
 
 
+def _mix(target_cos: float) -> NDArray[np.float32]:
+    """与 SPK_A 余弦恰为 target_cos 的单位向量(B 方向补正交分量)。"""
+    vec = target_cos * SPK_A + np.sqrt(1 - target_cos**2) * SPK_B
+    return vec.astype(np.float32)
+
+
+class TestClusterInheritance:
+    """cluster 身份继承: 高分句(≥promote)绑定 cluster, 后续低分句继承。"""
+
+    def _repo(self) -> InMemoryVoiceprintRepository:
+        repo = InMemoryVoiceprintRepository()
+        repo.enroll(VoiceprintProfile("alice", "Alice", SPK_A.copy()))
+        return repo
+
+    def test_low_score_inherits_after_promote(self):
+        idx = SpeakerIndex("s1", self._repo())
+        hi = idx.match(_mix(0.9))  # ≥0.50 → 验证命中并绑定 cluster
+        assert hi.is_known and hi.speaker_id == "person:alice"
+        # 0.35 < verify 0.40, 但与首句同 cluster(互相余弦 ~0.72) → 继承
+        lo = idx.match(_mix(0.35))
+        assert lo.is_known
+        assert lo.speaker_id == "person:alice"
+        assert lo.speaker_name == "Alice"
+
+    def test_mid_score_does_not_promote(self):
+        idx = SpeakerIndex("s1", self._repo())
+        mid = idx.match(_mix(0.45))  # 过 verify 但 < promote 0.50 → 不绑定
+        assert mid.is_known
+        lo = idx.match(_mix(0.30))  # 同 cluster 低分句 → 无绑定可继承, 保持匿名
+        assert not lo.is_known
+        assert lo.speaker_id.startswith("cluster:s1:")
+
+    def test_unbound_cluster_unaffected(self):
+        idx = SpeakerIndex("s1", self._repo())
+        r = idx.match(jitter(SPK_B))  # 未登记者, 无任何绑定
+        assert not r.is_known
+
+    def test_merge_propagates_binding(self):
+        idx = SpeakerIndex("s1", self._repo())
+        bound = idx.match(_mix(0.9))
+        assert bound.is_known
+        bound_cluster = list(idx._clusters)[0]
+        other = idx.add_cluster(SPK_B.copy())
+        idx.merge_clusters(other, bound_cluster)  # 绑定随 drop 并入 keep
+        lo = idx.match(jitter(SPK_B))  # 落进合并后 cluster 的低分句
+        assert lo.is_known
+        assert lo.speaker_id == "person:alice"
+
+
 class TestSpeakerIndexMerge:
     def test_merge_collapses_two_clusters(self):
         idx = SpeakerIndex("s1")

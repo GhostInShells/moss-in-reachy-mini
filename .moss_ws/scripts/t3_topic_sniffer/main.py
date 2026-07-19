@@ -1,9 +1,10 @@
-"""T3 集成验证嗅探器: 打印 interaction_state/transcript 事件, 统计 mic_level 频率。
+"""T3 集成验证嗅探器: 打印 transcript 事件, 统计 mic_level 频率。
 
-订阅三个 T3 topic 并带墙钟时间打印:
-- audio/interaction_state: 每条都打(含心跳, 验证同 seq 重发)
+订阅 T3 topic 并带墙钟时间打印:
 - audio/transcript: partial/final 全打
 - audio/mic_level: 不逐条打(~10Hz 会刷屏), 每秒汇总一次条数与最新 rms_db
+
+(原 audio/interaction_state 订阅随契约③撤回删除, 2026-07-16。)
 
 Ctrl+C 退出。用法: moss script run t3_topic_sniffer
 """
@@ -12,7 +13,7 @@ import time
 
 from ghoshell_moss.core.blueprint.matrix import Matrix
 
-from framework.audio import InteractionStateTopic, MicLevelTopic, TranscriptTopic
+from framework.audio import MicLevelTopic, TranscriptTopic
 
 
 def _now() -> str:
@@ -23,21 +24,12 @@ async def main():
     async with Matrix.discover() as matrix:
         topics = matrix.session.topics
 
-        state_win = topics.create_window_for(InteractionStateTopic, max_size=64)
         transcript_win = topics.create_window_for(TranscriptTopic, max_size=64)
         level_win = topics.create_window_for(MicLevelTopic, max_size=256)
 
-        seen_state = 0
         seen_transcript = 0
         level_count = 0
         level_last_rms = None
-
-        def on_state(_win=None) -> None:
-            nonlocal seen_state
-            values = state_win.values()
-            for t in values[seen_state:] if seen_state <= len(values) else values:
-                print(f"[{_now()}] STATE  {t.state:<11} trigger={t.trigger:<14} seq={t.seq} turn={t.turn_id or '-'}", flush=True)
-            seen_state = len(values)
 
         def on_transcript(_win=None) -> None:
             nonlocal seen_transcript
@@ -53,11 +45,10 @@ async def main():
                 level_count += 1
                 level_last_rms = values[-1].rms_db
 
-        state_win.on_change(on_state)
         transcript_win.on_change(on_transcript)
         level_win.on_change(on_level)
 
-        print(f"[{_now()}] sniffing audio/interaction_state, audio/transcript, audio/mic_level ... Ctrl+C to stop", flush=True)
+        print(f"[{_now()}] sniffing audio/transcript, audio/mic_level ... Ctrl+C to stop", flush=True)
         try:
             while True:
                 await asyncio.sleep(1.0)

@@ -10,6 +10,7 @@ from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import IoCContainer
 from ghoshell_moss.core.blueprint.mindflow import (
     Impulse,
+    ImpulsePrimitive,
     Nucleus,
     NucleusMeta,
     Priority,
@@ -17,9 +18,15 @@ from ghoshell_moss.core.blueprint.mindflow import (
     SignalMeta,
 )
 from ghoshell_moss.core.mindflow.audio_nucleus import AudioNucleus
-from ghoshell_moss.core.mindflow.audio_signal import AudioSignal
+from ghoshell_moss.core.mindflow.audio_signal import AudioAction, AudioSignal
 
-__all__ = ["FillerAudioNucleus", "FillerAudioNucleusMeta", "DEFAULT_FILLERS"]
+__all__ = [
+    "FillerAudioNucleus",
+    "FillerAudioNucleusMeta",
+    "DEFAULT_FILLERS",
+    "BACKCHANNEL_WORDS",
+    "BACKCHANNEL_EMOTIONS",
+]
 
 # T2 双通道: ambient = 开放麦(Reachy 板载), 只感知永不响应。
 # listener 把通道标签放 Signal.metadata["channel"] 顶层(契约①)。
@@ -38,10 +45,25 @@ DEFAULT_FILLERS: List[str] = [
     "稍等，",
 ]
 
+# 句中应和(backchannel)词池：超短、中性、随机抽(防连抽走 _pick_no_repeat 独立 key)。
+# 硬约束——任何一条都不得含停止热词子串(立刻停下/停下/别说了/不要说了/先停/闭嘴/
+# 等下/等等/等一下…)：TTS 回声会漏回麦克风，机器人自己的应和命中热词就是自触发
+# 打断回环;test_backchannel_nucleus 有守卫单测。
+BACKCHANNEL_WORDS: List[str] = [
+    "嗯。", "嗯嗯。", "对。", "是的。", "嗯哼。",
+    "哦。", "这样啊。", "然后呢？", "嗯，你说。", "我在听。",
+    "有意思。", "真的呀？", "哈哈。", "原来如此。",
+]
+
+# 应和语气：随机套一档柔和情感让「嗯/对」不呆板。只取专注倾听者的软档
+# (neutral/comfort/tender)，避开 excited/angry 等过火情绪;情感经火山 voice
+# schema 逐 batch 生效(as_default 缺省 False → 不改默认音色状态)。
+BACKCHANNEL_EMOTIONS: List[str] = ["neutral", "comfort", "tender"]
+
 # 本地 Qwen(Ollama)配置 — 全部可用环境变量覆盖。
 _OLLAMA_URL = os.environ.get("FILLER_OLLAMA_URL", "http://localhost:11434/api/chat")
-# 1.5b:多桶分类判别力远好于 0.5b(实测 3 分类 0.5b 仅 50%、1.5b ~83%;桶越多越吃判别力,
-# 但 filler 判错无害故可接受)。延迟 ~150ms,相对要掩盖的 3~5s 可忽略。
+# 1.5b:速度优先的选型(用户体感要"秒回",分类 p50 ~270ms / p90 ~325ms,评测集 5 大桶 59%)。
+# 判别力天花板有限 —— 23 细桶实测仅 38%,故桶收敛到 5;3b 更准(9桶 64%)但 p50 ~500ms,不取。
 _QWEN_MODEL = os.environ.get("FILLER_QWEN_MODEL", "qwen2.5:1.5b")
 # 硬超时(秒):预热后分类 ~150ms,留足余量;超时即回退模板,绝不拖慢感知。
 _QWEN_TIMEOUT = float(os.environ.get("FILLER_QWEN_TIMEOUT", "0.6"))
@@ -54,39 +76,59 @@ _QWEN_ENABLED = os.environ.get("FILLER_QWEN", "1").strip().lower() not in ("0", 
 # 原默认 5 会被观众闲聊挤掉 primary 的 pending 信号,故调大并留 env 可调。
 _BUFFER_SIZE = int(os.environ.get("AUDIO_NUCLEUS_BUFFER_SIZE", "16"))
 
+# 让位(时刻5): SPEECH_STARTED(incomplete) impulse 的仲裁强度。
+# wheel 默认 100 时,挑战强度 = 100×1.1(同源加成) = 110,而正在回答的防守 attention
+# 在最近一次 LLM delta 后 3s 保护窗内 current_strength 恒为 110 —— 110<110 判负,
+# 用户在机器人开播头几秒插话会被压制,且 AudioNucleus.suppress 连带清空信号 buffer,
+# 这次开口被永久丢弃(只能等 FINAL)。提到 200 → 挑战 220 > 110,保护窗内也能赢。
+# FATAL 防守方(如停下热词)走优先级短路不受强度影响;设 100 即回退旧行为。
+_BARGE_IN_STRENGTH = int(os.environ.get("AUDIO_BARGE_IN_STRENGTH", "200"))
+
 
 # Filler 分类桶:小模型只输出一个 CODE,我们查表取该桶的预制垫话 + 表情。
 # 根本安全性质:小模型不生成内容、只选格子 —— 判错顶多语气略偏,绝不会蹦出会被大模型
-# 随后打脸的具体结论(这正是不让小模型自由生成的原因)。判错无害 → 桶可以做多做细。
-# 每桶字段:desc=给模型看的判别说明;emojis=可随机的表情池(见 body.EMOJI_MAP);
-#          eg=few-shot 示例;phrases=中性、可被大模型续接的口语垫话池(随机取一句)。
+# 随后打脸的具体结论(这正是不让小模型自由生成的原因)。
+# 粒度:5 大桶。曾经是 23 细桶,但 qwen2.5:1.5b 判别力撑不起来(评测集实测 23 桶仅 38%,
+# 5 桶 59%;失血集中在情感细类互串与"正向情感陈述句被当成任务")。5 桶下任务类(WORK)
+# 判得最准 —— 恰是垫话语气差异最大、判错最穿帮的边界;情感类内部即使判错也仍是
+# 应和语气,符合"判错无害"。评测工具: .moss_ws/scripts/filler_bucket_eval。
+# 每桶字段:desc=给模型看的判别说明;egs=few-shot 示例;emojis=可随机的表情池
+# (见 body.EMOJI_MAP);phrases=中性、可被大模型续接、且桶内所有子意图都兼容的垫话池。
 # emojis 硬约束:只能选 move 时长 ≤4s 的(body.EMOJI_MAP 对应的 reachy_mini_emotions/*.json
 # 的 time 末值)。filler 是为掩盖 3~5s 延迟,动作必须在窗口内结束,否则会盖过大模型正式回复。
-# 因此偏"难过/累/平静/亲昵/害羞"的桶只能退而用最接近的短表情(这些情绪的 move 录得都很长)。
 FILLER_BUCKETS: dict = {
-    "THINK":     {"emojis": ["🧐", "❓", "❔"],   "eg": "光速是多少",       "desc": "被问到需要动脑想一想才能答的问题",           "phrases": ["让我想想，", "我看看哦，", "唔…我想想，", "让我捋一捋，", "等我想一下，", "这个嘛，", "嗯,我想想哈，", "容我想想，"]},
-    "CHECK":     {"emojis": ["🧐", "❔"],         "eg": "帮我查下天气",     "desc": "用户在请求你去查一个外部信息(问天气/时间/价格、找东西),重点是他在要一个答案", "phrases": ["我看看哈，", "让我看看，", "我瞧瞧，", "我瞧瞧啊，", "嗯,我看看，", "等我看下，", "我来看看，", "这个我看下，"]},
-    "SAD":       {"emojis": ["😞"],               "eg": "我最近好难过",     "desc": "在倾诉难过、低落、想念这类伤心情绪",           "phrases": ["嗯……", "我懂的，", "别难过，", "我在呢，", "我都懂，", "抱抱，", "别难过呀，", "唉…"]},
-    "STRESS":    {"emojis": ["😣", "😤"],         "eg": "我压力好大",       "desc": "在说压力大、被事情压着、烦躁",               "phrases": ["辛苦了，", "别太逼自己，", "我陪着你呢，", "先深呼吸，", "嗯,我懂，", "别急,慢慢来，", "先歇口气，", "我都在呢，"]},
-    "HAPPY":     {"emojis": ["😊", "😄"],         "eg": "我今天超开心",     "desc": "在分享开心的、顺心的好事",                   "phrases": ["哇,真好呀，", "嘿嘿，", "哈哈，", "诶,真好，", "哇，", "诶,是吗，", "哦,挺好的，", "真好真好，"]},
-    "EXCITED":   {"emojis": ["🤩", "😃", "⚡️", "🥳"], "eg": "我中奖啦",     "desc": "非常兴奋、激动、按捺不住",                   "phrases": ["哇噢！", "诶我也激动了，", "哇，", "诶诶，", "哦哦！", "真的呀，", "嚯，", "哇塞，"]},
-    "ACK":       {"emojis": ["👌", "✅"],         "eg": "帮我开个灯",       "desc": "让你直接做一件简单的事(开灯、放歌这类指令)",   "phrases": ["好的，", "没问题，", "这就来，", "收到，", "嗯,好，", "好嘞，", "行，", "这就办，"]},
-    "GREET":     {"emojis": ["🤗", "🎊"],         "eg": "你好呀",           "desc": "打招呼、寒暄、问在不在",                     "phrases": ["嗨，", "你好呀，", "嗨呀，", "哈喽，", "诶,你好，", "嗨嗨，", "在呢，", "你好你好，"]},
-    "CURIOUS":   {"emojis": ["🧐", "❓"],         "eg": "我跟你说个事",     "desc": "抛出一件有意思的事、勾起好奇,想往下讲",       "phrases": ["哦？", "有点意思哦，", "我好奇了，", "诶,什么呀，", "哦,是吗，", "听着有意思，", "嗯?", "这倒新鲜，"]},
-    "SURPRISE":  {"emojis": ["😯", "😮", "😲"],   "eg": "你猜怎么着",       "desc": "说了出乎意料、让人吃惊的事",                 "phrases": ["啊？", "真的假的，", "不会吧，", "这么巧，", "诶?", "哦?", "哇,真的呀，", "嚯，"]},
-    "AGREE":     {"emojis": ["🧠", "✅"],         "eg": "你说对吧",         "desc": "在征求附和、寻求认同",                       "phrases": ["嗯嗯，", "可不是嘛，", "我也这么觉得，", "是吧，", "对呀，", "嗯,确实，", "可不，", "是这样，"]},
-    "UNSURE":    {"emojis": ["🤷", "❔"],         "eg": "那个啥来着",       "desc": "话很含糊、没说清、像是没听清",               "phrases": ["嗯…？", "你是说，", "我没太懂诶，", "等等，", "嗯?", "诶,你是说，", "等等哈，", "我捋捋啊，"]},
-    "CALM":      {"emojis": ["👌"],               "eg": "我好慌",           "desc": "在慌乱、着急、需要被安抚",                   "phrases": ["别急，", "慢慢来，", "没事的，", "别慌，", "嗯,别急，", "没事没事，", "我都在，", "深呼吸，"]},
-    "WORRY":     {"emojis": ["😨"],               "eg": "我有点不舒服",     "desc": "说了让人担心的事(身体不适、出状况)",         "phrases": ["诶你还好吗，", "怎么了，", "我有点担心，", "注意身体呀，", "诶,怎么了，", "你没事吧，", "要不要紧啊，", "别硬扛，"]},
-    "PLAYFUL":   {"emojis": ["😏", "😄"],         "eg": "我逗你的",         "desc": "在开玩笑、调侃、皮一下",                     "phrases": ["嘿嘿，", "你坏，", "我记下了哦，", "哈，", "嘿，", "哈哈，", "你呀，", "嘿,逗我呢，"]},
-    "SHY":       {"emojis": ["😬"],               "eg": "你好可爱",         "desc": "在夸你、说亲昵的话,让你害羞",               "phrases": ["哎呀，", "别这么说啦，", "嘿嘿…谢谢，", "怪不好意思的，", "诶嘿，", "哎呀呀，", "嘿嘿，", "你呀,真是，"]},
-    "GRATEFUL":  {"emojis": ["🙏"],               "eg": "谢谢你",           "desc": "在道谢、表达感激",                           "phrases": ["客气啥，", "嗯,不客气，", "哎,应该的，", "嘿嘿，", "小事啦，", "举手之劳，", "别这么说，", "应该的应该的，"]},
-    "PROUD":     {"emojis": ["🏆", "😎", "🏅"],   "eg": "我考了第一",       "desc": "在炫耀成果、展示做成的事",                   "phrases": ["厉害呀！", "可以可以，", "真棒，", "哇，", "诶,不错嘛，", "可以呀，", "牛呀，", "真有你的，"]},
-    "RESIGNED":  {"emojis": ["😞", "🙄"],         "eg": "唉真没办法",       "desc": "在抱怨无奈、叹气、认了",                     "phrases": ["唉，", "也是没办法呀，", "我懂这种感觉，", "抱抱，", "唉,我懂，", "唉,是啊，", "谁说不是呢，", "慢慢来吧，"]},
-    "TIRED":     {"emojis": ["😑"],               "eg": "我好累",           "desc": "在说累了、困了、撑不住",                     "phrases": ["累了吧，", "歇会儿吧，", "辛苦啦，", "早点休息，", "嗯,辛苦了，", "歇歇吧，", "别撑着，", "抱抱，"]},
-    "LOVING":    {"emojis": ["🤗", "😊"],         "eg": "我好喜欢你",       "desc": "在表达喜欢、亲近、撒娇",                     "phrases": ["嗯…我也是，", "抱抱，", "我也喜欢和你聊，", "么么，", "嘿嘿，", "我也是呀，", "诶嘿，", "嗯,我也喜欢你，"]},
-    "RELIEF":    {"emojis": ["😊"],               "eg": "还好虚惊一场",     "desc": "在说松口气、没事了、虚惊一场",               "phrases": ["那就好，", "还好还好，", "松了口气，", "没事就好，", "嗯,那就好，", "哎,还好，", "好在没事，", "呼，"]},
-    "ATTENTIVE": {"emojis": ["🧐"],               "eg": "我跟你讲个长故事", "desc": "要开始讲一段较长的叙述,需要你认真听",       "phrases": ["嗯……", "嗯,好，", "嗯哼，", "嗯嗯，"]},
+    "WORK": {
+        "desc": "要你去做一件事:回答问题、查信息、或执行指令(祈使句或疑问句)。"
+                "注意:用户只是在陈述自己的经历/成就/心情、没有要你做什么,就不是 WORK",
+        "egs": ["光速是多少", "帮我查下天气", "帮我开个灯", "现在几点了"],
+        "emojis": ["🧐", "❔", "👌"],
+        "phrases": ["好的，", "我看看哈，", "让我看看，", "稍等，", "嗯,我看下，", "我瞧瞧，"],
+    },
+    "POS": {
+        "desc": "在分享/表达开心的正面情绪或好事,哪怕是陈述句"
+                "(考好了/中奖/得意/喜欢你/害羞/道谢/调侃/松口气)",
+        "egs": ["我今天超开心", "我考了第一", "我抢到演唱会门票了", "我好喜欢你", "谢谢你", "还好虚惊一场"],
+        "emojis": ["😊", "😄", "🤗"],
+        "phrases": ["嘿嘿，", "哈哈，", "诶嘿，", "嗯嗯，", "哇，", "哎呀，"],
+    },
+    "NEG": {
+        "desc": "在表达难受的负面情绪,想被安慰:难过/压力大/累/无奈/担心/慌乱",
+        "egs": ["我最近好难过", "我压力好大", "我好累", "我有点不舒服", "我好慌"],
+        "emojis": ["😞", "😣"],
+        "phrases": ["嗯……", "我在呢，", "别急，", "辛苦了，", "抱抱，", "唉，"],
+    },
+    "WOW": {
+        "desc": "说了件出乎意料或勾起好奇的事,想让你惊讶或接着听",
+        "egs": ["你猜怎么着", "楼下那家店居然倒闭了", "我跟你说个事"],
+        "emojis": ["😯", "😮", "😲"],
+        "phrases": ["哦？", "诶？", "啊？", "真的呀，", "嗯?", "有点意思，"],
+    },
+    "SOCIAL": {
+        "desc": "社交互动:打招呼寒暄、征求附和、没说清、或要你认真听一段",
+        "egs": ["你好呀", "你说对吧", "那个啥来着", "我跟你讲个长故事"],
+        "emojis": ["🤗", "🧐"],
+        "phrases": ["诶，", "嗯嗯，", "在呢，", "嗯哼，"],
+    },
 }
 
 # emotion 命令所在通道。CTML 自闭合标签:<reachy_mini:emotion emoji="🤔"/>
@@ -120,12 +162,12 @@ _ASR_TRANSCRIPT_HINT = (
 def _build_classify_system() -> str:
     head = (
         "你是意图分类器。判断用户这句话最贴近下面哪一类,"
-        "只输出那个大写 CODE(例如 THINK),别的什么都不要输出。\n"
+        "只输出那个大写 CODE(例如 WORK),别的什么都不要输出。\n"
         "判的是用户想要什么回应,不是句子里冒出了哪个词 —— "
         "只是提到天气/时间却没在问、没在让你做,就不算查询或指令。\n"
     )
     defs = "\n".join(f"{code} = {b['desc']}" for code, b in FILLER_BUCKETS.items())
-    shots = "\n".join(f"{b['eg']} → {code}" for code, b in FILLER_BUCKETS.items())
+    shots = "\n".join(f"{eg} → {code}" for code, b in FILLER_BUCKETS.items() for eg in b["egs"])
     return head + defs + "\n例子:\n" + shots + "\n"
 
 
@@ -170,10 +212,16 @@ class FillerAudioNucleus(AudioNucleus):
         qwen_url: str = _OLLAMA_URL,
         qwen_timeout: float = _QWEN_TIMEOUT,
         qwen_keep_alive: str = _QWEN_KEEP_ALIVE,
+        emotion_chan: str = _EMOTION_CHAN,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self._fillers = fillers if fillers is not None else DEFAULT_FILLERS
+        # emotion CTML 所在通道。空串 = 无机体 mode(如 show_moshi,main 里没有
+        # reachy_mini 通道)→ _render_logos 只发文本、不发 <…:emotion/> 标签,
+        # 否则未知通道命令会在 ignore_wrong_command=False 的 ghost 执行通路上
+        # 抛 InterpretError 打断反射发声。
+        self._emotion_chan = emotion_chan
         self._qwen_enabled = qwen_enabled
         self._qwen_model = qwen_model
         self._qwen_url = qwen_url
@@ -181,12 +229,30 @@ class FillerAudioNucleus(AudioNucleus):
         self._qwen_keep_alive = qwen_keep_alive
         # 已为哪个 impulse.id 排过 filler 任务,避免 beat loop 重复调度。
         self._filler_scheduled_id: Optional[str] = None
+        # 防连抽:记录各池(桶×emoji/phrase、兜底模板)最近一次的选择,下次抽取时排除,
+        # 避免连续两轮同桶蹦出一模一样的垫话/表情。只记 1 次:池子就 4~6 个,排除更多
+        # 会让"随机"退化成轮播。
+        self._last_picks: dict = {}
         # T2-4: ambient 信号的独立缓冲。不进 self._signals —— 主 buffer 会被
         # pop_impulse 整体清空,而 ghost 常在 primary SPEECH_STARTED(incomplete)
         # 时就 pop,若 ambient 混在主 buffer 里会被连带清掉,等 SPEECH_FINAL 重建
         # impulse 时观众内容已丢失(实测 2026-07-13:问"旁边有人说什么"答"没听到
         # 其他")。side-buffer 只在一条 **complete** impulse 被 pop 后才清。
         self._ambient_signals: List[Signal] = []
+        # 句中应和(bc)三状态 — 全部只在 mindflow 事件循环上读写,不需要锁:
+        # _held_incomplete_id: incomplete impulse(SPEECH_STARTED)被 pop 时记下的 id。
+        #   pop 即意味着 STARTED attention 已创建,在 wait_any_completed_impulse 上
+        #   空转等同 id complete impulse —— bc impulse 借这个 id 走无条件 absorb 通道。
+        #   complete pop 时清空:bc 只在"锁存在"时借 id。
+        # _bc_impulse: bc 侧槽(独立于主 buffer/_impulse_cache 的单槽 cache)。
+        #   绝不进主 buffer —— bc 的 pop/suppress 都不能动用户话所在的主 buffer。
+        # _bc_used_id: bc impulse 被 pop(=被 absorb 消费)过的 id。同一 attention 的
+        #   _buffered_impulse_ids 对同 id 去重,FINAL 若沿用原 id 会被静默丢弃 ——
+        #   _rebuild_impulse 见 complete impulse 撞上此 id 时改名 {id}::final 绕开去重、
+        #   走 preempt 通道(此时防守强度已被 bc 的 strength=1 拉平,必胜)。
+        self._held_incomplete_id: Optional[str] = None
+        self._bc_impulse: Optional[Impulse] = None
+        self._bc_used_id: Optional[str] = None
 
     async def __aenter__(self):
         await super().__aenter__()
@@ -221,7 +287,19 @@ class FillerAudioNucleus(AudioNucleus):
           impulse 合并进脑。
         - primary / 无标签 → 原有 AudioNucleus 行为不变。
         """
+        # 基3: fast_command(热词硬停)信号归 FastCommandNucleus 消费(同名信号
+        # 扇出到两个核), 这里必须丢弃 —— 混进语音 buffer 会抢唯一的 peek 槽位。
+        if (signal.metadata or {}).get("fast_command"):
+            return
+        # 句中应和: backchannel 标记信号不入 buffer, 折算成 bc impulse 走仲裁。
+        if (signal.metadata or {}).get("backchannel"):
+            self._add_backchannel(signal)
+            return
         if self._signal_channel(signal) != _AMBIENT_CHANNEL:
+            audio_meta = AudioSignal.from_signal(signal)
+            if audio_meta and audio_meta.action == AudioAction.SPEECH_FINAL:
+                # 句子结束,未消费的待发应和作废 —— 不能在 FINAL 之后才"嗯"一声。
+                self._bc_impulse = None
             await super()._process_signal(signal)
             return
         if not signal.complete:
@@ -243,18 +321,114 @@ class FillerAudioNucleus(AudioNucleus):
             )
 
     def pop_impulse(self, impulse: Impulse) -> None:
-        """complete impulse 被消费时才连带清 ambient side-buffer。
+        """pop 分流:bc 侧槽 / incomplete 记锁 id / complete 清 ambient+bc 状态。
 
-        incomplete pop(ghost 在 SPEECH_STARTED 就抢注意力)只清主 buffer,
-        ambient 内容留到 SPEECH_FINAL 重建的 complete impulse 里送达。
+        - bc impulse 被 pop(被 STARTED attention absorb, 或无 attention 时 initial)
+          → 只清侧槽 + 记 `_bc_used_id`,**不清主 buffer、不进 cooldown** —— 用户的话
+          还在主 buffer 里等 FINAL,清了就丢;stale pop 不记 used_id(应和没出声,
+          FINAL 保持原 id 走正常 absorb)。
+        - incomplete pop(SPEECH_STARTED 抢注意力) → 记 `_held_incomplete_id`,
+          bc 从此可借 id 穿 absorb 通道;只清主 buffer,ambient 留到 FINAL。
+        - complete pop → 本句终结,清 ambient side-buffer 与全部 bc 状态。
         """
-        if impulse is not None and impulse.complete and self.is_running():
-            self._event_loop.create_task(self._atomic_clear_ambient())
+        if impulse is not None and impulse is self._bc_impulse:
+            if not impulse.is_stale():
+                self._bc_used_id = impulse.id
+            self._bc_impulse = None
+            return
+        if impulse is not None:
+            if impulse.complete:
+                self._held_incomplete_id = None
+                self._bc_impulse = None
+                self._bc_used_id = None
+                if self.is_running():
+                    self._event_loop.create_task(self._atomic_clear_ambient())
+            else:
+                self._held_incomplete_id = impulse.id
         super().pop_impulse(impulse)
 
     async def _atomic_clear_ambient(self) -> None:
         async with self._lock:
             self._ambient_signals.clear()
+
+    # -- 句中应和:bc impulse 借同 id absorb 通道 --------------------------------
+
+    def _add_backchannel(self, signal: Signal) -> None:
+        """把 listener 的 backchannel cue 折算成 bc impulse 置入侧槽并派发。
+
+        机制:用户开口时 SPEECH_STARTED(incomplete)impulse 创建的 attention 在
+        wait_any_completed_impulse 上空转 —— 零 frame 的注意力锁,只认**同 id 的
+        complete impulse**(base_attention 同 id 无条件 absorb,不比强度)。bc impulse
+        借 `_held_incomplete_id` 当 id、complete=True、effort='none'、非空 logos:
+        被锁 absorb → 唤醒 frame loop → ghost 在任何 LLM 之前把 logos 发给 shell
+        (t0 出声) → effort='none' 帧即结束。用户句子的 FINAL 未到,主 buffer 不受
+        任何影响。无 attention 时(说话间隙)同一 impulse 走 initial 分支,行为等价。
+
+        参数硬约束(错一个就翻车,详见 workstream FEATURE.md):
+        - complete=True:incomplete 的 logos 是死字段,永不被读;
+        - logos 非空:空 logos + effort='none' 触发 wheel wait_ready None 预取死锁
+          (fast_command 真机踩过,整机变聋);
+        - strength=1 而非 0:strength=0 是协议保留语义"绝不竞争",在 absorb 判定
+          **之前**就被短路成 yielded 进不了门;1 让 bc 作为防守方时任何后来者
+          (尤其重 id 后的 FINAL,110 > 1.1)都能秒抢;
+        - interrupt=False:应和绝不清场。
+        """
+        if not self._held_incomplete_id:
+            return
+        if signal.is_stale():
+            return
+        if self._signal_channel(signal) == _AMBIENT_CHANNEL:
+            # 开放麦只感知永不响应,不给观众应和。
+            return
+        impulse = Impulse.from_signal(signal, source=self.name())
+        impulse.id = self._held_incomplete_id
+        impulse.complete = True
+        impulse.interrupt = False
+        impulse.strength = 1
+        ImpulsePrimitive.command_only(impulse, self._render_backchannel())
+        self._bc_impulse = impulse
+        self._logger.info(
+            "Backchannel impulse: id=%s logos=%r (signal=%s)",
+            impulse.id, impulse.logos, signal.id,
+        )
+        if self._notify_cb is not None:
+            self._notify_cb(impulse)
+
+    def _render_backchannel(self) -> str:
+        # 逐 batch 套软情感;__main__ channel 下 <say> 可省前缀,voice:dict 需 JSON 串。
+        # 词池独立 key 防与垫话池串抽。
+        word = self._pick_no_repeat("backchannel:word", BACKCHANNEL_WORDS)
+        emotion = random.choice(BACKCHANNEL_EMOTIONS)
+        return f"<say voice:dict=\"{{'emotion': '{emotion}'}}\">{word}</say>"
+
+    def peek(self, no_stale: bool = True) -> Optional[Impulse]:
+        # bc 侧槽优先:mindflow 的 rank 循环与 pop 守卫(impulse is nucleus.peek())
+        # 都走 peek,侧槽不露出来 bc impulse 就永远不会被仲裁/pop。
+        bc = self._bc_impulse
+        if bc is not None:
+            if no_stale and bc.is_stale():
+                self._bc_impulse = None
+            else:
+                return bc
+        return super().peek(no_stale)
+
+    def suppress(self, suppress_by: Impulse) -> None:
+        # bc 侧槽非空时被 suppress,输家必是刚派发的 bc impulse(用户说话期间
+        # 主 buffer 已被 STARTED pop 清空)—— 只吞侧槽,绝不动主 buffer:
+        # 异态 attention(如 FATAL 停下)压制应和时,用户的话不能陪葬。
+        if self._bc_impulse is not None:
+            self._bc_impulse = None
+            return
+        super().suppress(suppress_by)
+
+    def clear(self) -> None:
+        # 注意:BufferNucleus 每次 pop 后的 _atomic_clear_buffer 也走 clear(),
+        # 而 STARTED pop 正是 _held_incomplete_id 的写入时机 —— 在这里清它会把
+        # 刚记下的锁 id 抹掉,bc 永远借不到 id。held id 的生命周期完全由
+        # pop_impulse 管理(complete pop 清),这里只清侧槽相关状态。
+        super().clear()
+        self._bc_impulse = None
+        self._bc_used_id = None
 
     # -- 两段式打断:incomplete 也带 interrupt ----------------------------------
 
@@ -273,6 +447,17 @@ class FillerAudioNucleus(AudioNucleus):
             return None
         if not impulse.complete:
             impulse.interrupt = True
+            # 让位: 提强度让 STARTED 在防守 attention 的 3s 活跃保护窗内也能抢赢
+            # (见 _BARGE_IN_STRENGTH 注释)。只动 incomplete —— complete FINAL 保持
+            # 默认 100,慢脑回答态的防守强度与其它信号源的相对关系不变。
+            impulse.strength = _BARGE_IN_STRENGTH
+        elif self._bc_used_id and impulse.id == self._bc_used_id:
+            # FINAL 重 id 守卫:bc impulse 已借这个 id 被 absorb 过一次,attention 的
+            # _buffered_impulse_ids 去重会把同 id 的 FINAL 静默丢弃 —— 整句用户话
+            # 消失。改名绕开去重走 preempt 通道(防守强度已被 bc 的 strength=1 拉平,
+            # 110 > 1.1 必胜,顶多掐掉正在播的应和词)。trace_id 保留原 id 供溯源。
+            impulse.trace_id = impulse.trace_id or impulse.id
+            impulse.id = f"{impulse.id}::final"
 
         # T2-4 合并:把 ambient side-buffer 的消息按时间序织进 impulse。
         # 语义核心(id/description/hint/触发者)仍由 primary 决定 ——
@@ -329,6 +514,21 @@ class FillerAudioNucleus(AudioNucleus):
         ):
             self._notify_cb(impulse)
             self._last_notify_time = time.monotonic()
+        else:
+            # 冷静期/时序竞争挡住的派发不能一丢了之: STARTED 被 pop 时信号 buffer
+            # 已被清空,beat loop 无从重建同 id impulse,这条 FINAL 一丢就是永久 ——
+            # 由 STARTED 建的 attention 等不到 complete impulse,一帧不产直到 TTL
+            # 自尽,表现为 ghost 概率性不回应。所以等冷静期结束补投一次;届时
+            # impulse 已 stale 才放弃。无论结果都复位调度标记,把重试权还给 beat loop。
+            wait = self._suppress_until - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            if self._notify_cb is not None and not impulse.is_stale():
+                self._notify_cb(impulse)
+                self._last_notify_time = time.monotonic()
+            else:
+                self._logger.debug("Filler dispatch dropped: impulse %s stale after suppress window", impulse.id)
+            self._filler_scheduled_id = None
 
     # -- filler 生成 -----------------------------------------------------------
 
@@ -369,23 +569,36 @@ class FillerAudioNucleus(AudioNucleus):
             self._logger.debug("Filler classify error → 回退模板: %s", e)
         return self._pick_filler(impulse)
 
+    def _pick_no_repeat(self, key: str, pool: List[str]) -> str:
+        """从 pool 随机取一个,排除该 key 上一次取到的值(池仅剩它自己时不排除)。"""
+        if not pool:
+            return ""
+        last = self._last_picks.get(key)
+        candidates = [x for x in pool if x != last] or pool
+        choice = random.choice(candidates)
+        self._last_picks[key] = choice
+        return choice
+
     def _render_logos(self, bucket: str) -> str:
         """把命中的桶渲染成一条 CTML logos:emotion 自闭合标签在前,纯文本在后。
 
         顺序是硬约束:shell 先看到 ``<reachy_mini:emotion .../>`` 触发动作/表情,
-        紧接着把后面的纯文本当作"说"的内容发声。emoji 与 phrase 各自从桶里随机取一个,
-        让同一类不至于每次都一模一样。
+        紧接着把后面的纯文本当作"说"的内容发声。emoji 与 phrase 各自从桶里取一个 ——
+        用 _pick_no_repeat 排除该桶上一次的选择,避免连续两轮同桶蹦出一样的垫话。
+        无机体 mode(self._emotion_chan 为空)只发 phrase,不带 emotion 标签。
         """
         b = FILLER_BUCKETS[bucket]
-        emoji = random.choice(b["emojis"])
-        phrase = random.choice(b["phrases"])
-        return f'<{_EMOTION_CHAN}:emotion emoji="{emoji}"/>{phrase}'
+        phrase = self._pick_no_repeat(f"{bucket}:phrase", b["phrases"])
+        if not self._emotion_chan:
+            return phrase
+        emoji = self._pick_no_repeat(f"{bucket}:emoji", b["emojis"])
+        return f'<{self._emotion_chan}:emotion emoji="{emoji}"/>{phrase}'
 
     def _qwen_call(self, user_text: str, timeout: float) -> str:
         """同步阻塞调用 —— 必须在 run_in_executor 线程里跑,不能在事件循环上。
 
-        让小模型把用户话分到 W/E/N 之一,只输出一个字母。temperature=0 求稳定,
-        num_predict 很小够吐一个字母。
+        让小模型把用户话分到 FILLER_BUCKETS 的一个 CODE,只输出那个词。
+        temperature=0 求稳定,num_predict 很小够吐一个 CODE。
         """
         body = {
             "model": self._qwen_model,
@@ -427,9 +640,7 @@ class FillerAudioNucleus(AudioNucleus):
         return (impulse.description or "").strip()
 
     def _pick_filler(self, impulse: Impulse) -> str:
-        if not self._fillers:
-            return ""
-        return random.choice(self._fillers)
+        return self._pick_no_repeat("fallback", self._fillers)
 
 
 class FillerAudioNucleusMeta(NucleusMeta):
@@ -438,7 +649,14 @@ class FillerAudioNucleusMeta(NucleusMeta):
     name() 返回 "audio_nucleus",与系统默认 ``AudioNucleusMeta`` 同名 —— 利用
     mode manifests 的 dict.update 叠加(同 key 覆盖),替换掉默认音频核。
     factory 参数与默认 ``AudioNucleusMeta`` 对齐,仅多挂填充语。
+
+    ``emotion_chan`` 按 mode 传入(不走全局 .env):有机体的 mode(home)用默认
+    "reachy_mini";无机体的 mode(show_moshi,main 里没有 reachy_mini 通道)传 ""
+    关掉 emotion 标签,避免未知通道命令打断反射发声。
     """
+
+    def __init__(self, *, emotion_chan: str = _EMOTION_CHAN):
+        self._emotion_chan = emotion_chan
 
     def name(self) -> str:
         return "audio_nucleus"
@@ -459,5 +677,6 @@ class FillerAudioNucleusMeta(NucleusMeta):
             buffer_size=_BUFFER_SIZE,
             min_priority=Priority.WARNING,
             pulse_beat_interval=3.0,
+            emotion_chan=self._emotion_chan,
             logger=container.force_fetch(LoggerItf),
         )
