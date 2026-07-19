@@ -25,7 +25,7 @@ from ApplicationServices import (
 from Quartz import CGPoint, CGSize
 
 from framework.desktop.contract import DesktopUI
-from framework.desktop.models import ScreenInfo, WindowInfo
+from framework.desktop.models import DesktopAppsConfig, ScreenInfo, WindowInfo
 
 _PERMISSION_HINT = (
     "macOS「辅助功能」权限未授予,无法操作窗口。"
@@ -34,6 +34,9 @@ _PERMISSION_HINT = (
 
 
 class MacOSDesktopUI(DesktopUI):
+    def __init__(self, config: DesktopAppsConfig | None = None):
+        self._config = config or DesktopAppsConfig()
+
     def check_permission(self) -> str | None:
         return None if AXIsProcessTrusted() else _PERMISSION_HINT
 
@@ -189,7 +192,6 @@ class MacOSDesktopUI(DesktopUI):
     def _animate(
         self, window, current: WindowInfo,
         x: float, y: float, width: float, height: float,
-        speed: float = 1000.0,
     ) -> None:
         x0, y0, w0, h0 = current.x, current.y, current.width, current.height
         resizing = (w0 != width or h0 != height)
@@ -198,7 +200,7 @@ class MacOSDesktopUI(DesktopUI):
             abs(width - w0),
             abs(height - h0),
         )
-        duration = max(0.1, distance / speed)
+        duration = max(0.1, distance / self._config.animation_speed)
         start = time.monotonic()
         while True:
             t = min(1.0, (time.monotonic() - start) / duration)

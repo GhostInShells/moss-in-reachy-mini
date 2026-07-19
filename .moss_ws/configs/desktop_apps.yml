@@ -1,2 +1,8 @@
-# dump from `framework.desktop.models:DesktopAppsConfig` 
-apps: []
+# dump from `framework.desktop.models:DesktopAppsConfig`
+apps:
+  # 飞书 —— 仅演示和测试 desktop channel 用
+  - id: feishu
+    window_name: 飞书   # kCGWindowOwnerName 本地化名(中文系统)
+    bundle: Lark        # open -a 启动名(/Applications/Lark.app)
+    platform: darwin
+animation_speed: 1000.0  # 窗口平滑移动标称速度(px/s),越大越快

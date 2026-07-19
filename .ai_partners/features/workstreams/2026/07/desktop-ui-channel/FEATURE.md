@@ -5,9 +5,8 @@ description: 跨平台桌面窗口呈现层原生 channel：show/hide/focus/layo
   AppHub。
 milestone: null
 priority: P2
-status: in-progress
-status_note: 实现+接线+真链路测试完成;games/ai_eye+gomoku+sensors/vision 迁入并接 register_window
-  上报;待实机端到端测试
+status: completed
+status_note: 全量落地并实机验证通过:语义布局/多屏/move_back/动画调速/真链路测试 12 绿;Windows/Linux 实现留作后续
 title: Desktop UI Channel
 updated: '2026-07-19'
 ---
@@ -60,6 +59,7 @@ desktop channel 只管 UI 呈现，进程生死归 AppHub（AppStoreChannel + ci
 | `minimize` / `restore` | 单窗口收进 Dock / 恢复（AX kAXMinimizedAttribute，≠ hide） |
 | `layout` | 语义布局，移动+缩放（见决策 6） |
 | `set_frame` | 像素级移动+缩放 |
+| `move_back` | 移回上一次移动/缩放前的位置（一格记忆，连续调用来回切换） |
 
 ### 3. 第三方 app 启动：show 隐式拉起，不是进程管理
 
@@ -139,6 +139,28 @@ channel 层零改动。
 - 窗口匹配用 `CGWindowListCopyWindowInfo` layer==0 过滤普通窗口(排除菜单栏/Dock)。
 - mac_ui 原型验证过的坑:AX 调用本身慢,动画每帧按已流逝时间取进度而非固定步长,
   时长才准确。平台调用统一 asyncio.to_thread,不阻塞事件循环。
+- 动画速度配置化:`DesktopAppsConfig.animation_speed`(px/s,默认 1000)。
+  factory `new_desktop_ui(config)` 把整个 config 传给平台实现持有,默认值只留
+  models 一处;`duration = max(0.1, distance/speed)`,时长随距离缩放、平均速度
+  恒定,smoothstep 峰值约 1.5×。speed/duration 不 command 化——模型只决定
+  "去哪",不决定"多快";要调急缓改 desktop_apps.yml 一行。动画循环无 sleep,
+  帧间隔即 AX 写耗时,无独立帧率旋钮。
+- defocus 语义边界:是"激活 z-order 下一个 app,窗口留在原处",不是
+  send-to-back——macOS 无该 API,"压到最底层被全遮住"的语义不存在也暂不做
+  (硬要做只能把其他窗口逐个 raise,脏,否决)。
+- layout/set_frame 返回"旧 frame → 新 frame"变更记录:context_messages 是无
+  记忆的实时快照(应然),变更历史的归宿是命令返回值留在对话流。返回值只陈述
+  事实,不夹带"还原用 set_frame(...)"式说明书(试过,否决:数据混 prompt,不优雅)。
+- "移回去"语义命令化 = `move_back`:实机 case 证明模型有旧坐标也不会反推
+  set_frame 调用(语义聪明、像素笨,决策 6 的又一例),撤销必须给语义动词。
+  channel 内存一格记忆 {app: 上次移动前 frame},layout/set_frame/move_back
+  执行前都先记当前位置 → 连续 move_back 来回切换。会话级不落盘,"刚才"本来
+  就是会话语义。
+- 多屏:layout 加 `screen: int = -1` 参数,默认在窗口当前所在屏布局(中心点
+  判定,fallback 主屏),跨屏才显式传序号;非法序号报错列出有效范围。context
+  注入每屏带 `screen N` 序号 + 相对主屏方位词(screen_relation 中心点主导轴),
+  模型抄序号不做坐标推理。NSScreen 全局坐标系天然编码显示器排列(外接屏在
+  上方 → avail_y 为负),set_frame 跨屏本来就通。
 - 真链路测试(tests/desktop/,拉真计算器)揪出的新坑:
   - `NSWorkspace.runningApplications` 在无 NSRunLoop 的进程里是陈旧快照,
     launch 后查不到新进程 → running_pid 优先扫 CG 全量窗口列表,按 pid 取
@@ -146,9 +168,17 @@ channel 层零改动。
   - launch 后进程存在但 AX 窗口未建 → wait_for_window 先等进程再等 has_window。
   - CG 窗口列表对非当前 Space 的窗口报带 Space 偏移的坐标;AX 读写才是真坐标。
     on-screen 清单只反映用户当前 Space(感知语义上正确,断言时别依赖)。
+  - 前台判定用 `NSRunningApplication.isActive`(按 pid 构造)。活桌面两类
+    概率失败及修法:by-pid 构造偶发瞬时 None → 断言 helper None 安全化;
+    焦点是竞争资源,协作式激活可被拒(用户正在操作)→ 等前台的轮询里每次
+    重发 activate,而非一次请求后干等。
 - register_window 首批接入方:games/ai_eye、games/gomoku(自 MOSShell 迁入,
   main(matrix) 里上报;sensors/vision 一并迁入但 headless 无窗口不上报)。
   pygame 窗口 owner 名都是 "Python" 无碍——MOSS app 绑定判据是 pid,名字只是
   清单展示文本。注册表名字匹配不排除 moss pid(泛名注册条目才会撞,属配置
   错误,不为此加宽 running_pid 跨平台契约)。
-- 待办:实机端到端测试(show_moshi 跑起来让 ghost 真编排桌面)。
+- 飞书注册条目(desktop_apps.yml,仅演示/测试用)实机验证通过:
+  show 已运行分支置顶 + layout right-half 真实落位 + 感知注入标注 `[id:feishu]`。
+- 实机端到端验证通过(show_moshi + ghost 真编排):layout 语义布局、变更记录
+  返回、move_back 撤销均按预期工作。后续扩展项(非本期):Windows/Linux 平台
+  实现、send-to-back 类新语义(如需)。

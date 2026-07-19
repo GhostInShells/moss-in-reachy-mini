@@ -127,6 +127,46 @@ async def test_layout_side_by_side_requires_secondary(cache):
 
 
 @pytest.mark.asyncio
+async def test_layout_unknown_screen(cache):
+    chan = make_channel(cache, apps=[CALC])
+    with pytest.raises(RuntimeError, match="不存在"):
+        await chan.layout("calculator", "left-half", screen=99)
+
+
+def _screen(index, x, y, w, h, main=False):
+    from framework.desktop.models import ScreenInfo
+
+    return ScreenInfo(
+        index=index, width=w, height=h,
+        avail_x=x, avail_y=y, avail_width=w, avail_height=h, main=main,
+    )
+
+
+def test_screen_geometry_helpers():
+    # 纯几何用例,手工构造 ScreenInfo,不依赖实际接屏数;
+    # 数字抄自一组真实排列:外接 2560x1440 悬在内置屏上方、略偏左
+    from framework.desktop.models import screen_at, screen_relation
+
+    main = _screen(0, 0, 38, 1512, 864, main=True)
+    ext = _screen(1, -394, -1440, 2560, 1440)
+    assert screen_relation(ext, main) == "上方"
+    assert screen_at(700, 400, [main, ext]) is main
+    assert screen_at(700, -700, [main, ext]) is ext
+    assert screen_at(9999, 9999, [main, ext]) is None
+    # 左右排列
+    right = _screen(1, 1512, 0, 2560, 1440)
+    assert screen_relation(right, main) == "右侧"
+
+
+@pytest.mark.asyncio
+async def test_move_back_without_record(cache):
+    register_window("ui/reflex", matrix=fake_matrix(cache))
+    chan = make_channel(cache)
+    with pytest.raises(RuntimeError, match="没有移动记录"):
+        await chan.move_back("ui/reflex")
+
+
+@pytest.mark.asyncio
 async def test_show_unknown_target_rejected(cache):
     chan = make_channel(cache)
     with pytest.raises(RuntimeError):
@@ -174,11 +214,31 @@ def _is_minimized(pid: int) -> bool:
 
 
 def _is_hidden(pid: int) -> bool:
+    # 按 pid 构造偶发瞬时返回 None(观察到两次),当 False 让 _wait 继续轮询
     from AppKit import NSRunningApplication
 
-    return bool(
-        NSRunningApplication.runningApplicationWithProcessIdentifier_(pid).isHidden()
-    )
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    return bool(app is not None and app.isHidden())
+
+
+def _is_active(pid: int) -> bool:
+    # 按 pid 直接构造(避开无 NSRunLoop 时 runningApplications 的陈旧快照)
+    from AppKit import NSRunningApplication
+
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    return bool(app is not None and app.isActive())
+
+
+def _wait_active(pid: int) -> bool:
+    # 活桌面上焦点是竞争资源:协作式激活可被拒(用户正在操作),
+    # 轮询里每次重发 activate,而非一次请求后干等
+    def attempt():
+        if _is_active(pid):
+            return True
+        _ui.activate(pid)
+        return _is_active(pid)
+
+    return _wait(attempt)
 
 
 @pytest.mark.asyncio
@@ -202,16 +262,35 @@ async def test_calculator_full_lifecycle(cache):
         text = (await chan.context_messages())[0].to_content_string()
         assert "calculator" in text
 
-        # layout:平滑拖到左上角(计算器 size 固定,只断言位置)
-        await chan.layout("calculator", "top-left")
+        # defocus:让出前台(激活 z-order 下一个 app),窗口与进程留在原处。
+        # 注意这不是 send-to-back——macOS 无该 API,失焦后窗口仍可能可见。
+        assert _wait_active(pid), "show 后应为前台 app(10s 内持续争取焦点仍失败)"
+        await chan.defocus("calculator")
+        assert _wait(lambda: not _is_active(pid)), "defocus 没让出前台"
+        assert _ui.running_pid(CALC.window_name) == pid, "defocus 不该动进程"
+
+        # layout:平滑拖到主屏左上角(显式 screen=0,双屏机器上断言才确定;
+        # 计算器 size 固定,只断言位置)。返回值带 旧→新 变更记录,供"移回去"用
+        result = await chan.layout("calculator", "top-left", screen=0)
+        assert "→" in result and "top-left" in result
         screen = _ui.screens()[0]
         bounds = _calc_bounds(pid)
         assert bounds is not None
         assert abs(bounds[0] - screen.avail_x) <= 2
         assert abs(bounds[1] - screen.avail_y) <= 2
 
-        # set_frame:像素级移动
-        await chan.set_frame("calculator", 300, 200, bounds[2], bounds[3])
+        # set_frame:像素级移动,同样返回变更记录
+        result = await chan.set_frame("calculator", 300, 200, bounds[2], bounds[3])
+        assert "→ (300,200" in result
+        bounds = _calc_bounds(pid)
+        assert abs(bounds[0] - 300) <= 2 and abs(bounds[1] - 200) <= 2
+
+        # move_back:回到 set_frame 之前的位置(左上角);再来一次切回 (300,200)
+        await chan.move_back("calculator")
+        bounds = _calc_bounds(pid)
+        assert abs(bounds[0] - screen.avail_x) <= 2
+        assert abs(bounds[1] - screen.avail_y) <= 2
+        await chan.move_back("calculator")
         bounds = _calc_bounds(pid)
         assert abs(bounds[0] - 300) <= 2 and abs(bounds[1] - 200) <= 2
 

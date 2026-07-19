@@ -29,6 +29,8 @@ from framework.desktop.models import (
     Layout,
     RegisteredApp,
     compute_layout_frame,
+    screen_at,
+    screen_relation,
 )
 
 _SHOW_TIMEOUT = 15.0
@@ -40,6 +42,14 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def _fmt_frame(x: float, y: float, w: float, h: float) -> str:
+    return f"({x:.0f},{y:.0f} {w:.0f}x{h:.0f})"
+
+
+def _fmt_win(win) -> str:
+    return _fmt_frame(win.x, win.y, win.width, win.height) if win else "(原位置未知)"
 
 
 class DesktopChannel:
@@ -56,6 +66,8 @@ class DesktopChannel:
             app.id: app for app in config.apps if app.platform == sys.platform
         }
         self.logger = logger or logging.getLogger("Desktop")
+        # {app 标识: 上次移动前的 frame}——一格记忆,move_back 用;会话级,不落盘
+        self._last_frames: dict[str, tuple[float, float, float, float]] = {}
 
     # --- 窗口宇宙三分:MOSS app / 注册表 app / 未纳管 ------------------
 
@@ -150,13 +162,18 @@ class DesktopChannel:
         pid = await asyncio.to_thread(self._resolve, app)
         await asyncio.to_thread(self.ui.restore, pid)
 
-    async def layout(self, app: str, position: str, secondary: str = ""):
-        """语义布局:把窗口平滑拖到指定区域(主屏可用区,自动避开菜单栏/Dock)。
+    async def layout(self, app: str, position: str, secondary: str = "", screen: int = -1):
+        """语义布局:把窗口平滑拖到某块屏幕的指定区域(自动避开菜单栏/Dock)。
+
+        返回"旧 frame → 新 frame"的变更记录。撤销移动用 move_back。
 
         :param app: 目标(MOSS fullname 或注册表 id)。
         :param position: left-half / right-half / top-left / top-right /
             bottom-left / bottom-right / center / fullscreen / side-by-side。
         :param secondary: position 为 side-by-side 时必填,app 居左、secondary 居右。
+        :param screen: 目标屏幕序号,取桌面状态清单里的 `screen N`。
+            默认 -1 = 在窗口当前所在的那块屏上布局(日常"挪到左半边"不用传);
+            只有要把窗口挪去另一块屏(如"放到上方的外接屏")才指定序号。
         """
         try:
             lay = Layout(position)
@@ -166,24 +183,83 @@ class DesktopChannel:
             )
         if lay is Layout.SIDE_BY_SIDE and not secondary:
             raise RuntimeError("side-by-side 需要 secondary 参数(右侧 app)")
-        screen = (await asyncio.to_thread(self.ui.screens))[0]
+        screens = await asyncio.to_thread(self.ui.screens)
+        if screen >= len(screens):
+            raise RuntimeError(
+                f"屏幕 {screen} 不存在,当前共 {len(screens)} 块"
+                f"(序号 0..{len(screens) - 1},见桌面状态清单)"
+            )
         pid = await asyncio.to_thread(self._resolve, app)
+        win = await self._window_of(pid)
+        if screen >= 0:
+            target = screens[screen]
+        else:
+            target = (
+                screen_at(win.x + win.width / 2, win.y + win.height / 2, screens)
+                if win
+                else None
+            ) or screens[0]
         if lay is Layout.SIDE_BY_SIDE:
             pid2 = await asyncio.to_thread(self._resolve, secondary)
-            x, y, w, h = compute_layout_frame(Layout.LEFT_HALF, screen)
+            win2 = await self._window_of(pid2)
+            self._remember(app, win)
+            self._remember(secondary, win2)
+            x, y, w, h = compute_layout_frame(Layout.LEFT_HALF, target)
             await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
-            x, y, w, h = compute_layout_frame(Layout.RIGHT_HALF, screen)
+            left = _fmt_frame(x, y, w, h)
+            x, y, w, h = compute_layout_frame(Layout.RIGHT_HALF, target)
             await asyncio.to_thread(self.ui.set_frame, pid2, x, y, w, h)
-            return
-        x, y, w, h = compute_layout_frame(lay, screen)
+            return (
+                f"'{app}' {_fmt_win(win)} → {left};"
+                f"'{secondary}' {_fmt_win(win2)} → {_fmt_frame(x, y, w, h)}"
+            )
+        self._remember(app, win)
+        x, y, w, h = compute_layout_frame(lay, target)
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
+        return f"'{app}' {position}: {_fmt_win(win)} → {_fmt_frame(x, y, w, h)}"
 
     async def set_frame(self, app: str, x: float, y: float, width: float, height: float):
-        """像素级移动+缩放目标主窗口(平滑动画)。坐标系:主屏左上角为原点。"""
+        """像素级移动+缩放目标主窗口(平滑动画)。坐标系:主屏左上角为原点。
+
+        返回"旧 frame → 新 frame"的变更记录。撤销移动用 move_back。
+        """
         pid = await asyncio.to_thread(self._resolve, app)
+        win = await self._window_of(pid)
+        self._remember(app, win)
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, width, height)
+        return f"'{app}': {_fmt_win(win)} → {_fmt_frame(x, y, width, height)}"
+
+    async def move_back(self, app: str):
+        """把窗口移回上一次移动/缩放之前的位置(平滑动画)。
+
+        "移回去/还原位置"用这个,不要自己猜坐标。一格记忆:layout /
+        set_frame / move_back 都会先记下当前位置,连续 move_back 在两个
+        位置间来回切换。仅本会话有效,没有记录时报错。
+
+        :param app: 目标(MOSS fullname 或注册表 id)。
+        """
+        pid = await asyncio.to_thread(self._resolve, app)
+        prev = self._last_frames.get(app)
+        if prev is None:
+            raise RuntimeError(f"'{app}' 本会话内没有移动记录,无处可回")
+        win = await self._window_of(pid)
+        self._remember(app, win)
+        x, y, w, h = prev
+        await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
+        return f"'{app}': {_fmt_win(win)} → {_fmt_frame(x, y, w, h)}"
 
     # --- helpers -----------------------------------------------------
+
+    async def _window_of(self, pid: int):
+        # on-screen 清单只反映当前 Space;查不到返回 None,调用方自行兜底
+        return next(
+            (w for w in await asyncio.to_thread(self.ui.windows) if w.pid == pid),
+            None,
+        )
+
+    def _remember(self, app: str, win) -> None:
+        if win is not None:
+            self._last_frames[app] = (win.x, win.y, win.width, win.height)
 
     async def _reveal(self, pid: int) -> None:
         """unhide + 尽力 restore + activate:无论目标被 hide 还是 minimize 都能回来。"""
@@ -217,8 +293,14 @@ class DesktopChannel:
         if denied:
             lines.append(f"[WARN] {denied}")
 
-        for s in self.ui.screens():
-            tag = "主屏" if s.main else f"屏幕{s.index}"
+        screens = self.ui.screens()
+        main = screens[0]
+        for s in screens:
+            tag = (
+                f"screen {s.index}(主屏)"
+                if s.main
+                else f"screen {s.index}(位于主屏{screen_relation(s, main)})"
+            )
             lines.append(
                 f"{tag}: {s.width:.0f}x{s.height:.0f}"
                 f"(可用区 x={s.avail_x:.0f} y={s.avail_y:.0f} "
@@ -268,6 +350,7 @@ class DesktopChannel:
             self.restore,
             self.layout,
             self.set_frame,
+            self.move_back,
         ):
             build.command(always_observe=False)(func)
         build.context_messages(self.context_messages)
@@ -291,11 +374,11 @@ def _bootstrap_desktop(channel: PyChannel, container: IoCContainer) -> None:
 
     matrix = container.force_fetch(Matrix)
     logger = container.force_fetch(LoggerItf)
-    ui = new_desktop_ui()
+    config = matrix.query_config(DesktopAppsConfig)
+    ui = new_desktop_ui(config)
     denied = ui.check_permission()
     if denied:
         logger.warning("desktop channel: %s", denied)
-    config = matrix.query_config(DesktopAppsConfig)
     DesktopChannel(
         ui=ui, cache=matrix.session.cache, config=config, logger=logger
     ).as_channel(channel)

@@ -67,12 +67,15 @@ class DesktopAppsConfig(ConfigType):
         return "desktop_apps"
 
     apps: list[RegisteredApp] = Field(default_factory=list)
+    animation_speed: float = Field(
+        default=1000.0, description="窗口平滑移动的标称速度(px/s),越大越快"
+    )
 
 
 def compute_layout_frame(
     layout: Layout, screen: ScreenInfo
 ) -> tuple[float, float, float, float]:
-    """把语义布局换算为主屏可用区域内的 (x, y, w, h)。side-by-side 不在此处理。"""
+    """把语义布局换算为指定屏幕可用区域内的 (x, y, w, h)。side-by-side 不在此处理。"""
     ax, ay, aw, ah = screen.avail_x, screen.avail_y, screen.avail_width, screen.avail_height
     half_w, half_h = aw / 2, ah / 2
     match layout:
@@ -94,3 +97,23 @@ def compute_layout_frame(
             return ax, ay, aw, ah
         case _:
             raise ValueError(f"layout '{layout}' 不能直接换算单窗口 frame")
+
+
+def screen_at(x: float, y: float, screens: list[ScreenInfo]) -> ScreenInfo | None:
+    """点 (x, y) 落在哪块屏的可用区内(全局 top-left 坐标系),都不落返回 None。"""
+    for s in screens:
+        if (
+            s.avail_x <= x < s.avail_x + s.avail_width
+            and s.avail_y <= y < s.avail_y + s.avail_height
+        ):
+            return s
+    return None
+
+
+def screen_relation(screen: ScreenInfo, main: ScreenInfo) -> str:
+    """副屏相对主屏的方位词(上方/下方/左侧/右侧),取中心点偏移的主导轴。"""
+    dx = (screen.avail_x + screen.avail_width / 2) - (main.avail_x + main.avail_width / 2)
+    dy = (screen.avail_y + screen.avail_height / 2) - (main.avail_y + main.avail_height / 2)
+    if abs(dy) >= abs(dx):
+        return "上方" if dy < 0 else "下方"
+    return "左侧" if dx < 0 else "右侧"

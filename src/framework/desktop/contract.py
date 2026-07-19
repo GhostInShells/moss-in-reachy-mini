@@ -11,7 +11,7 @@ import os
 import sys
 from typing import TYPE_CHECKING
 
-from framework.desktop.models import ScreenInfo, WindowInfo
+from framework.desktop.models import DesktopAppsConfig, ScreenInfo, WindowInfo
 
 if TYPE_CHECKING:
     from ghoshell_moss.core.blueprint.matrix import Matrix
@@ -81,12 +81,12 @@ class DesktopUI(abc.ABC):
         """平台级"打开应用"(macOS open -a)。异步生效,不等窗口出现。"""
 
 
-def new_desktop_ui() -> DesktopUI:
-    """按当前平台选 DesktopUI 实现。"""
+def new_desktop_ui(config: DesktopAppsConfig | None = None) -> DesktopUI:
+    """按当前平台选 DesktopUI 实现。config 携带动画速度等平台无关的呈现参数。"""
     if sys.platform == "darwin":
         from framework.desktop.macos import MacOSDesktopUI
 
-        return MacOSDesktopUI()
+        return MacOSDesktopUI(config=config)
     raise NotImplementedError(f"DesktopUI 暂无 {sys.platform} 实现")
 
 
