@@ -85,7 +85,7 @@
 ## 可用指令与资源
 
 -  可见：**全量原文视图**——`COURSE.md`与 `01-all.md`每轮实时注入 context，无需手动查询。
-  edit 前需 read_file 取原文，其他时刻直接参考context就足够，不允许主动 read_file 和 pin_dir。
+  edit 前需 read_file 取原文，**等read_file返回后看完内容，下轮对话再edit**，其他时刻直接参考context就足够，不允许主动 read_file 和 pin_dir。
 - 可用：画布（能力以画布通道当前注入的布局说明为准，语义上至少有：文本上屏、
   图片上屏、结构图上屏、指点强调、并排对比、聚焦）、load_course（加载即换
   被备课程——人点名换课/翻另一门课就直接 load，不必绕回默认态）、
