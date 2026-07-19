@@ -340,8 +340,8 @@ class DesktopChannel:
         if channel is None:
             channel = _new_desktop_chan()
         build = channel.build
-        # show 的返回(含拉起超时的错误文本)是 ghost 决策依据 → 需观察
-        build.command(always_observe=True)(self.show)
+        # show 的观察收益极低(成功无决策价值,失败有系统日志);免观察避免触发过度执行
+        build.command(always_observe=False)(self.show)
         for func in (
             self.hide,
             self.focus,
