@@ -59,6 +59,14 @@ recognize → policy → adapter)只定了顺序,没定**每阶段的验收标�
 
 ## 5. 挂起项与不阻塞主线的尾巴
 
+- **【阶段3 必做,用户点名不得遗漏】删除 `VoiceSetupConfig` / `voice_setup.yml`**
+  (2026-07-19 阶段2 收口时裁决):阶段2 纯化后 audio_capture 已不读它,
+  它事实上退化为 listener 私有配置(reachy_present / asr_backend / tts_gate
+  三字段全部只影响 listener)。阶段3 listener 重写为 recognize 层时,三字段
+  整体迁入 recognize 私有配置(如 `hearing/recognize.yml`),`reachy_present`
+  顺带正名(语义 = "要不要跑 ambient 识别 pipeline",候选名 `ambient_channel`),
+  然后 **`src/framework/audio/voice_setup.py` 与 `.moss_ws/configs/voice_setup.yml`
+  一并删除**。阶段3 验收 grep `VoiceSetupConfig|voice_setup` 零引用。
 - **greeting_nucleus**:议题9 已裁决(见 design/lifecycle-nucleus.md)——
   重设计为 LifecycleNucleus 走正常 impulse,原文件退役。独立小改动,
   不阻塞五阶段。

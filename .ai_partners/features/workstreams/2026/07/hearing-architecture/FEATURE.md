@@ -1,14 +1,16 @@
 ---
-title: Hearing Architecture
-status: draft
-priority: P0
 created: 2026-07-19
-updated: 2026-07-19
 depends: []
-milestone:
-description: >-
-  听觉全链路重构:四层架构 + ArbitrationPort 防腐层,收敛三套依赖 wheel 内部实现的打断写法、
-  千行 listener main、三份话语契约;新增 macOS VPIO AEC 解锁纯电脑自由对话。
+description: 听觉全链路重构:四层架构 + ArbitrationPort 防腐层,收敛三套依赖 wheel 内部实现的打断写法、 千行 listener
+  main、三份话语契约;新增 macOS VPIO AEC 解锁纯电脑自由对话。
+milestone: null
+priority: P0
+status: in-progress
+status_note: '阶段2 完成+纯化收口: capture 恒只采 primary(议题2 落实, audio_capture 不再读 voice_setup/role
+  拓扑, reachy_present 明确为 listener 侧开关待阶段3 迁移); 部署默认切 VPIO(capture.yml source: vpio,
+  工具已预编译)。tests/hearing 50 绿。待真机: VPIO 自由对话冒烟 + 声纹劣化验证。'
+title: Hearing Architecture
+updated: '2026-07-19'
 ---
 
 # Hearing Architecture
@@ -96,8 +98,11 @@ description: >-
   裁决,"打脸"病根在池里混进有内容的句子,非桶太少);桶维度**倾向二维但未定稿**
   (类型维管垫话、情绪维管表情——两个产出各配一维,恰好二维;4+4 份池覆盖 16 组合,
   一次调用吐双标签延迟不变);对核接口 render(text)→opening_logos 稳定,换桶方案
-  =换 policy 内实现,核零感知。热改=文件 mtime 检查重读(改完保存下一句生效,
-  不建通知设施);eval 收编 filler_bucket_eval,两维准确率×延迟一条命令出报表。
+  =换 policy 内实现,核零感知。数据经 ConfigStore 读取并缓存(类型化 ConfigType
+  模型,首读入缓存、invalidate 或重启才重读——落地放弃了 mtime 热改,理由:
+  LocalConfigStore 缓存到 invalidate 为止、on_save 只对 store 中介的保存触发,
+  自建 mtime 通知设施与 ConfigStore 语义打架);eval 收编 filler_bucket_eval,
+  准确率×延迟一条命令出报表。
   详见 design/reaction-policy.md。**停止词与 ASR 热词分表**(场景完全不同不共名,
   stop_words.yml 硬停口令 / asr_hotwords.yml 识别提示;停止词运行时单向并入 ASR
   提示治同音误字);停止词匹配**首版子串、长期未定稿**——误报/漏报的候选方案与
@@ -168,6 +173,100 @@ description: >-
   守卫单测随退役。详见 design/lifecycle-nucleus.md。
 
 ## Implementation Notes
+
+### 阶段2 capture 平移 + VPIO 完成(2026-07-19,代码全绿,待真机验收)
+
+**落地物**(库代码 `src/framework/hearing/capture/`,装配 `.moss_ws/apps/sensors/audio_capture/main.py`):
+
+- `source.py` — AudioSource ABC(start(transport)/stop/format/device_explain;
+  format 可返回 None——VPIO 格式启动后才可知)。
+- `gate.py` — MicGate 三态机 + GatedRoleAudioTransport 自 app 平移;
+  MicGate 改 publish 回调解耦 Matrix(装配方传 matrix.session.topics.pub)。
+- `sources/miniaudio_source.py` — 平移 + 两分歧保留:get_captures() 选设备修复、
+  逐帧 pack_chunk_v2(格式三键,wheel 旧读端兼容)。
+- `sources/macos_vpio.py` + `vpio_tool/main.swift` — 议题5 定稿全兑现:
+  AVAudioEngine VPIO → 首行 JSON 自报格式 → 裸 PCM stdout;Python 侧
+  readexactly 逐帧 + EOF 带退避重启(跑稳>10s 重置退避);swiftc 编译缓存
+  ~/.cache/moss-hearing/(已预编译)。
+- `config.py` — CaptureConfig(configstore `hearing/capture.yml`:
+  source/device/mic_mode 三字段;vpio_tool_bin 与 hotkeys 开关曾设后删
+  (2026-07-19 用户裁决)——工具路径走自动编译默认(tool_cmd 参数仅测试注入),
+  热键无权限时已有 stdin 优雅降级、无需开关。常开/静音键位同日
+  ctrl+o/ctrl+p → F1/F2(page_up/page_down 无线小键盘绑定保留)。
+- `framework/audio/role_transport.py` — 新增 AudioRole(StrEnum),
+  RoleAudioTransport 接受 str | AudioRole。
+- 测试:`tests/hearing/test_capture_{gate,miniaudio,vpio}.py` 21 用例
+  (gate 真值表+边沿/turn_id 语义、v2 打包与 wheel unpack 本尊互通、
+  VPIO 真 python 假工具子进程走真管道协议验自报格式/EOF 重启/锁占用),
+  tests/hearing 共 78 绿(参数化展开后);全量回归仅既有失败
+  (AudioMixer/lynn 漂移,与本域无关)。
+- 删除:app 内旧 mic_gate.py、.env.example;`hearing/capture/app.py`(见下)。
+
+**实施期用户裁决**(设计文档之外新定的,均已回写相关文档):
+
+1. **进程装配不进 hearing 库**——原架子图的 capture/app.py 撤回,Matrix 入口/
+   配置读取/热键接线留在 .moss_ws app main.py,hearing 只放库代码。
+2. **采集开关全走 configstore,env 开关整体退役**——原 MIC_MODE /
+   MIC_KEY_HOTKEYS / AUDIO_CAPTURE_SOURCE / AUDIO_CAPTURE_DEVICE /
+   AUDIO_CAPTURE_ROLES / VPIO_TOOL_BIN / REACHY_AUDIO_DEVICE 全删,
+   改文件即切换(`.moss_ws/configs/hearing/capture.yml`)。
+3. **role 魔法字符串 → AudioRole StrEnum**。
+4. **audio_capture 纯化收口:恒只采 primary,不读 role 拓扑**——议题2
+   "reachy_present 分支整体消失"真正兑现;main.py 删 VoiceSetupConfig 依赖
+   与 ambient 警告分支。ambient 发布权归 host cell(机体连接唯一持有者,
+   不需要配置告知机器人在不在)。
+5. **部署默认切 VPIO**(capture.yml source: vpio;外接近讲麦场景切回 miniaudio)。
+6. **VoiceSetupConfig 退化为 listener 私有配置,阶段3 必删**——三字段
+   (reachy_present/asr_backend/tts_gate)现全部只影响 listener;阶段3 迁入
+   recognize 私有配置并正名 reachy_present(候选 ambient_channel),随后删
+   voice_setup.py + voice_setup.yml。**用户点名此项不得遗漏**,
+   已钉进 design/migration-plan.md §5 挂起项 + 阶段3 验收(grep 零引用)。
+
+**阶段2 验收余项(需用户在场真机,逐条待办)**——代码已全绿,以下是
+交给未来分身/接手人的待完成任务清单。观察端:`moss apps test sensors/listener`
+(无 waveform app);异常日志贴回即可诊断。
+
+- [ ] **Case 1 启动通路** ✅ 已过(2026-07-19 用户确认):`moss apps test
+      sensors/audio_capture` 日志出 `capture source=vpio` + `Audio capture
+      started (primary...)`,无 swiftc 编译等待(工具已预编译)。
+- [ ] **Case 2 闸门物理断流**:不按键时零 mic_open;按住右 Option 出
+      `mic_open`(新 turn_id),松开出 `mic_mute`(同 turn_id);F1 常开/
+      F2 静音各发一条边沿,不重发。
+- [ ] **Case 3 AEC 核心(TTS 回声不自触发)★**:audio_capture + listener
+      同起,F1 常开,扬声器放 `say`/真 TTS —— listener **不应识别出扬声器
+      播的内容**;你插话时正常出字(自由对话/打断前提)。VPIO 的存在意义。
+- [ ] **Case 4 A/B 对照**:capture.yml 临时改 `source: miniaudio` /
+      `device: macbook` 重跑 Case 3,预期 miniaudio 直采会把扬声器内容识别
+      出来;与 vpio 对照即 AEC 有效性实锤。测完改回 vpio。
+- [ ] **Case 5 EOF 退避重启**:app 跑着 `pkill -f vpio_tool`,日志应出
+      EOF + 退避重启,几秒恢复;连杀不雪崩,跑稳>10s 退避计数重置。
+- [ ] **Case 6 声纹劣化(ECAPA,晚测)**:同一人同句在 vpio / miniaudio
+      两源各采一段过 ECAPA 算 embedding —— 同人跨源相似度是否仍显著高于
+      异人、vpio 注册音 vs miniaudio 验证音跨源配对能否过阈值。**结论决定
+      阶段3 声纹注册要不要强制同源**;劣化→评估原始流双流方案(议题5 结论③)。
+
+### 阶段1 架子已立(2026-07-19)
+
+`src/framework/hearing/` 四层目录 + contracts/ 六契约文件 + `tests/hearing/`
+契约测试体系落地(29 用例绿)。**删死代码未动**——按议题8 等 PR#40 闸门。
+
+骨架落地期间的实现裁决(设计文档未覆盖的细节):
+
+- **StreamingASR 继承 wheel `ASR`,不另起 ABC**——"ASR 后端契约保留不动"的
+  直接兑现,现有后端迁入时零重写;is_final 语义在 docstring 降格为 segment。
+  热词注入 `update_context(hotwords)` 进契约,默认空实现(不支持的后端静默接受)。
+- **UtteranceTopic topic_type = `"hearing/utterance"`**(循 wheel `audio/runtime`
+  的域前缀命名式)。
+- **speaker 契约数据类型(UtteranceAudio/SpeakerAttribution)暂从
+  `framework.speaker.contracts` import**,不复制不搬家——阶段3 attribution
+  迁入时类型随迁至 contracts/speaker.py。拒绝的替代:现在就搬+旧处再导出,
+  对 framework/speaker 的无谓 churn。
+- **单测体系 = 面向抽象的契约套件**(用户要求):`tests/hearing/suites/` 四套
+  (TurnPolicy 5 不变式 / StreamingASR 3 / SpeakerAttributor 4 / ArbitrationPort 5),
+  套件基类不以 Test 开头不被收集,实现方子类化挂工厂方法即自动受测——
+  任何实现须让所属套件全绿才算满足契约。套件自身用最小参考实现自检
+  (`test_suites_selfcheck.py`);TurnPolicy 的防丢失兜底、拼接保序等承诺
+  已钉进套件,S0/S1/S2 落地即受同一组不变式把关。
 
 落地顺序(增量,每步系统可运行;1/2/4 可并行,3 依赖 1,5 最后):
 

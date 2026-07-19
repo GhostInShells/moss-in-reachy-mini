@@ -1,0 +1,81 @@
+"""打磨区数据守卫——校验随仓库发布的 configs/hearing/*.yml 本身。
+
+这些不变式每条有事故背书(见 design §6.1/§6.3),打磨者改盘时若踩线,
+测试即刻拦下。真链路:读实盘 yml,不 mock。
+"""
+from __future__ import annotations
+
+from framework.hearing.policy.config import (
+    AsrHotwordsConfig,
+    InterjectWordsConfig,
+    ReactionBucketsConfig,
+    StopWordsConfig,
+)
+from framework.hearing.policy.stop_words import normalize
+
+# 情感软档禁区:应和/垫话只取专注倾听者的柔和档,禁过火情绪。
+_FORBIDDEN_EMOTIONS = {"excited", "angry", "surprised", "fear", "hate", "tension"}
+
+
+def _stop_norms(configs) -> list[str]:
+    return [normalize(w) for w in configs.get(StopWordsConfig).words if w]
+
+
+class TestInterjectWordsData:
+    def test_word_pool_nonempty_and_no_stop_substring(self, configs):
+        """应和词非空,且归一化后不含任何停止词子串——TTS 回声漏进麦时,
+        机器人自己的应和命中停止词会自触发打断(§6.3 最易踩的坑:"等等")。"""
+        words = configs.get(InterjectWordsConfig).words
+        stop_norms = _stop_norms(configs)
+        assert words
+        assert stop_norms
+        for word in words:
+            assert word
+            norm = normalize(word)
+            for stop in stop_norms:
+                assert stop not in norm, f"应和词 {word!r} 含停止词 {stop!r}"
+
+    def test_emotion_pool_is_soft(self, configs):
+        emotions = configs.get(InterjectWordsConfig).emotions
+        assert emotions
+        assert not (set(emotions) & _FORBIDDEN_EMOTIONS)
+
+    def test_windows_are_ordered_pairs(self, configs):
+        conf = configs.get(InterjectWordsConfig)
+        for window in (conf.first_window, conf.repeat_window):
+            assert len(window) == 2
+            assert 0 < window[0] <= window[1]
+
+
+class TestReactionBucketsData:
+    def test_buckets_present_with_required_fields(self, configs):
+        buckets = configs.get(ReactionBucketsConfig).buckets
+        assert buckets
+        for code, b in buckets.items():
+            assert code == code.upper(), f"桶名须全大写(分类器按大写匹配):{code}"
+            assert b.get("desc"), f"{code} 缺 desc(分类 prompt 要用)"
+            assert b.get("phrases"), f"{code} 缺 phrases(垫话池不得空)"
+
+    def test_phrases_no_stop_substring(self, configs):
+        """垫话禁含停止词子串(防 TTS 回声自触发打断),兜底池同理。"""
+        conf = configs.get(ReactionBucketsConfig)
+        stop_norms = _stop_norms(configs)
+        pools = [b.get("phrases", []) for b in conf.buckets.values()]
+        pools.append(conf.fallback_fillers)
+        for pool in pools:
+            for phrase in pool:
+                norm = normalize(phrase)
+                for stop in stop_norms:
+                    assert stop not in norm, f"垫话 {phrase!r} 含停止词 {stop!r}"
+
+    def test_fallback_fillers_nonempty(self, configs):
+        """分类失败/超时必回退,兜底池空了就没话可说。"""
+        assert configs.get(ReactionBucketsConfig).fallback_fillers
+
+
+class TestStopAndHotwordData:
+    def test_stop_words_nonempty(self, configs):
+        assert configs.get(StopWordsConfig).words
+
+    def test_asr_hotwords_nonempty(self, configs):
+        assert configs.get(AsrHotwordsConfig).words

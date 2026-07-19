@@ -348,7 +348,7 @@ def _parse_roles(default: str = "primary,ambient") -> list[str]:
     LISTENER_ROLES(逗号分隔) > legacy LISTENER_ROLE(单 role) >
     default(来自 voice_setup.yml 的 reachy_present)。
     解析结果为空(显式设了空串)退回 [""] = 传统单实例(订阅 audio/pcm 无后缀)。
-    须与 audio_capture 侧的 AUDIO_CAPTURE_ROLES 对应。
+    须与 audio_capture 侧一致(采集侧 roles 纯由 voice_setup.yml 推导, 无 env)。
     """
     raw = os.environ.get("LISTENER_ROLES")
     if raw is None:
@@ -490,8 +490,8 @@ async def main(matrix: Matrix) -> None:
     env_gate = os.environ.get("LISTENER_DISABLE_TTS_GATE")
     _TTS_GATE_DISABLED = (env_gate == "1") if env_gate is not None else not _VOICE_SETUP.tts_gate
     base_logger.info(
-        "voice_setup: reachy_present=%s mic_device=%r asr_backend=%s tts_gate=%s",
-        _VOICE_SETUP.reachy_present, _VOICE_SETUP.mic_device,
+        "voice_setup: reachy_present=%s asr_backend=%s tts_gate=%s",
+        _VOICE_SETUP.reachy_present,
         _VOICE_SETUP.asr_backend, not _TTS_GATE_DISABLED,
     )
 

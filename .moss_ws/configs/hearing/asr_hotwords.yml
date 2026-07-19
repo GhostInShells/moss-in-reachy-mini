@@ -1,0 +1,10 @@
+# ASR 识别提示热词(议题7,design/reaction-policy.md §6.2)。
+# 送给 funasr/volcengine 后端降专名/术语误识别(防 "moss→mos/most"、"莫斯→陌生")。
+#
+# 与停止词分表(场景不同不共名):这里是识别提示,不是硬停口令。
+# 停止词表会在运行时单向并入本表提示(单一来源仍是 stop_words.yml)。
+#
+# 人名不进本表——PersonRegistry 有独立注册来源,抄进 yml 会出现两份真相;
+# 消费方启动时从 PersonRegistry 运行时合并。
+
+words: ["莫斯", "幽灵", "MOSS", "Ghost", "CTML", "Reachy", "Reachy Mini", "nucleus", "channel", "Matrix", "mindflow", "Cell"]

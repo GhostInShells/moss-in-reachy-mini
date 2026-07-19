@@ -39,8 +39,10 @@ src/framework/hearing/
 │   ├── sources/
 │   │   ├── miniaudio_source.py #   Mic Air / 内置麦
 │   │   └── macos_vpio.py       #   Swift 子进程封装, AEC 在这一格解决(议题5: stdout 管道+首行 JSON 自报格式)
-│   ├── gate.py                 #   现 mic_gate 平移(它是对的)
-│   └── app.py                  #   进程入口 ≤80 行: 装配 source×role + gate
+│   ├── gate.py                 #   现 mic_gate 平移(它是对的)+ GatedRoleAudioTransport
+│   │                           # 注: 进程装配(原架子图中的 app.py)不进 hearing —— 2026-07-19
+│   │                           #     阶段2 实施时用户裁决: Matrix 入口/env 解析/热键接线留在
+│   │                           #     .moss_ws/apps/sensors/audio_capture/main.py, hearing 只放库代码
 │                               # 注: 瑞奇板载麦(ambient)不在此 —— 发布权归 host cell
 │                               #     (机体连接唯一持有者), 走同一流契约, 见
 │                               #     design/audio-stream-contract.md

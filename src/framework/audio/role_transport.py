@@ -12,6 +12,7 @@ role 为空时与基类行为完全一致（单实例部署零影响）：
 
 生产者（audio_capture）与消费者（listener）必须用同一个 role 才对得上流。
 """
+import enum
 import logging
 from typing import Callable
 
@@ -19,20 +20,33 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.session import Sample, StreamSubscriber
 from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 
-__all__ = ["AUDIO_ROLES", "RoleAudioTransport"]
+__all__ = ["AudioRole", "AUDIO_ROLES", "RoleAudioTransport"]
 
-# "" = 传统单实例（不加后缀）。T2 契约①：primary 响应, ambient 只进感知。
-AUDIO_ROLES = ("", "primary", "ambient")
+
+class AudioRole(enum.StrEnum):
+    """音频通道 role。StrEnum:成员即其字符串值,与既有 str 比较/拼接兼容。
+
+    T2 契约①:PRIMARY 响应, AMBIENT 只进感知。DEFAULT="" 为传统单实例(流 key 无后缀)。
+    """
+
+    DEFAULT = ""
+    PRIMARY = "primary"
+    AMBIENT = "ambient"
+
+
+# 兼容旧 str 用法(listener 等, 阶段3 随重写退役)。
+AUDIO_ROLES = tuple(r.value for r in AudioRole)
 
 
 class RoleAudioTransport(MatrixAudioTransport):
     """MatrixAudioTransport with role-suffixed PCM stream key and capture lock."""
 
-    def __init__(self, *, matrix: Matrix, role: str = ""):
+    def __init__(self, *, matrix: Matrix, role: str | AudioRole = AudioRole.DEFAULT):
         super().__init__(matrix=matrix)
-        role = (role or "").strip().lower()
-        if role not in AUDIO_ROLES:
-            raise ValueError(f"unknown audio role {role!r}, expected one of {AUDIO_ROLES}")
+        try:
+            role = AudioRole((role or "").strip().lower())
+        except ValueError:
+            raise ValueError(f"unknown audio role {role!r}, expected one of {AUDIO_ROLES}") from None
         self.role = role
         self._stream_key = f"audio/pcm/{role}" if role else "audio/pcm"
         self._lock_key = f"audio_capture_{role}" if role else "audio_capture"

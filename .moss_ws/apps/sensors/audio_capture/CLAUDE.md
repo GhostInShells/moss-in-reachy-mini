@@ -3,26 +3,30 @@
 ## 关键文件
 
 - `APP.md` — App 元信息声明
-- `main.py` — 入口脚本。按 AUDIO_CAPTURE_ROLES 一进程跑多条采集 pipeline
-  (缺省由 `configs/voice_setup.yml` 的 reachy_present 推导: true=primary,ambient /
-  false=只 primary)：primary=本地 miniaudio 私有麦(缺省 force_local +
-  voice_setup.yml 的 mic_device), ambient=Reachy 板载 WebRTC → audio/pcm/{role}。
-  env (REACHY_AUDIO_{FORCE_LOCAL,DEVICE}[_ROLE]) 仅作临时覆盖。
-- `mic_gate.py` — 契约② 麦克风源头闸门(mic-gate-at-source, 从已删除的
-  sensors/mic_key 迁入): 进程内三态状态机(静音/常开/PTT), primary 的 PCM
-  发布经 `_GatedRoleAudioTransport` 过闸, 静音 = audio/pcm/primary 断流,
-  零跨进程消息依赖(原 listener 侧闸门/静音心跳/空窗口歧义一并废除)。
-  - 键位: ctrl+o / page_up = 常开; ctrl+p / page_down = 静音;
-    按住右 Option = PTT(松开必静音, 打穿常开 —— 有意设计, 顺带当快速关麦);
-    前台 stdin o/m 亦可。
-  - 初始态由 `voice_setup.yml mic_mode` 声明(ptt=静音 / always_open=开麦),
-    env MIC_MODE 临时覆盖; MIC_KEY_HOTKEYS=0 临时禁用热键。
-  - 契约② MicKeyTopic 只在闸门边沿发布(mic_open.ts 是 T2-5 onset 锚点,
-    不得重发), source 仍报 "stub", 启动不发初始事件。
-  - macOS: pynput 需宿主终端 App 的"输入监控"权限(系统设置→隐私与安全性→
-    输入监控)。权限随迁移从 mic_key 进程转到本进程, 需重新授权一次;
-    无权限时热键静默失效(日志有提示), stdin 仍可驱动闸门。
+- `main.py` — 进程装配:Matrix 入口、configstore 读取、热键/stdin 接线、
+  source×role+gate 组装。**库代码**(闸门状态机、采集源、AudioSource 契约、
+  CaptureConfig)于 hearing 阶段2 平移至 `src/framework/hearing/capture/`
+  (gate.py / config.py / sources/miniaudio_source.py / sources/macos_vpio.py
+  + vpio_tool)—— 装配留在 app 侧,Matrix 依赖不进 hearing 库(2026-07-19 用户裁决)。
 - `CLAUDE.md` — 这个文件
+
+## 行为要点(细节看 framework.hearing.capture 各模块 docstring)
+
+- 配置只有一处(2026-07-19 用户裁决: 采集开关全走 configstore, env 开关整体退役):
+  `configs/hearing/capture.yml`(source / device / mic_mode)。改文件即切换。
+- **议题2 纯化:本进程恒只采 primary 一路,不读 role 拓扑,不 import
+  reachy_mini**。ambient(瑞奇板载麦)发布权归 host cell(机体连接唯一
+  持有者);listener 订 audio/pcm/{role} 流,不关心发布者。
+- primary 源选择:`capture.yml source`(vpio=macOS 系统级回声消除,内置麦
+  自由对话,Mac 部署默认 / miniaudio=外设近讲麦按 device 选)。
+- 发包为 pack_chunk_v2 自描述格式(meta 三键 rate/channels/dtype,线上兼容旧读端)。
+- 契约② 麦克风源头闸门(三态: 静音/常开/PTT)不变:F1/page_up=常开,
+  F2/page_down=静音,按住右 Option=PTT,stdin o/m;初始态 `capture.yml
+  mic_mode`;MicKeyTopic 只在闸门边沿发布。
+  macOS 需给宿主终端"输入监控"权限,无权限时热键静默失效,stdin 仍可用;
+  无权限部署设 `hotkeys: false`。
+- VPIO 需要 swiftc(Xcode CLT)首次编译工具,缓存于 ~/.cache/moss-hearing/;
+  麦克风权限归宿主终端 App。
 
 ## 运行时
 
@@ -32,5 +36,4 @@ moss apps test sensors/audio_capture
 
 ## 消费者
 
-- waveform: `moss apps test sensors/waveform`
-- listener (ASR, 后续 feature)
+- listener (ASR, 阶段3 换 recognize)

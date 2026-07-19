@@ -1,4 +1,4 @@
-"""麦克风源头闸门 — 三态状态机 + 全局热键(从 sensors/mic_key 迁入)。
+"""麦克风源头闸门 — 三态状态机 + 全局热键(阶段2 自 audio_capture app 平移入 hearing/capture)。
 
 契约② 闸门前移(mic-gate-at-source): 按键与丢 PCM 同进程一个内存变量, 无跨进程
 消息依赖 —— listener 何时启动/重启无所谓, 静音心跳(手搓 retained message)与
@@ -11,7 +11,7 @@
       ^                     |                            |
       └── mute_key / ptt_release(打穿常开, 有意设计) ────┘
 
-初始态由 voice_setup.yml `mic_mode` 声明(ptt=MUTED / always_open=OPEN),
+初始态由 hearing/capture.yml `mic_mode` 声明(ptt=MUTED / always_open=OPEN),
 不做运行时推断。启动不发初始事件 —— always_open 等价于"未部署按键"场景,
 下游全部兼容空窗口; 也避免开机 ts 污染 T2-5 onset 锚点。
 
@@ -19,28 +19,33 @@
 (携当前 turn_id)。mic_open 的 ts 是 T2-5 onset 锚点, 只在边沿发一条, 不得重发。
 turn_id 是"开麦窗口"的属性: OPEN 态按下 PTT 闸门未变边, 不发事件不换 turn_id。
 
-键位(07-14 落定, 无线四键小键盘设快捷键即真机路径):
+键位(07-14 落定小键盘路径, 2026-07-19 用户改键 ctrl+o/p → F1/F2):
 
-    ctrl+o     -> 常开          page_up   -> 常开 (保留绑定)
-    ctrl+p     -> 静音          page_down -> 静音 (保留绑定)
+    F1         -> 常开          page_up   -> 常开 (无线小键盘绑定)
+    F2         -> 静音          page_down -> 静音 (无线小键盘绑定)
     右 Option  -> 长按说话 PTT (按下开, 松开必静音, 不管麦是谁打开的)
+
+    注: MacBook 内置键盘 F1/F2 默认是亮度键, 需按住 fn 或在系统设置开
+    "将 F1、F2 等键用作标准功能键"; 外接键盘无此问题。
+    PTT 特意选**右** Option: 左 Option 是高频修饰键(option+方向词跳/特殊
+    字符输入), 全局监听下会被日常打字误触, 反复开关麦污染 turn_id 与
+    T2-5 onset 锚点; 右 Option 几乎无人日常使用, 才配当专用 PTT 键。
 
 macOS 需给宿主终端 App "输入监控"权限(系统设置→隐私与安全性→输入监控)。
 权限随本次迁移从 mic_key 进程转到 audio_capture 进程, 需重新授权一次;
-无权限时热键静默失效, stdin o/m 仍可驱动闸门。
-MIC_KEY_HOTKEYS=0 临时禁用热键(部署级开关走 yml, env 只作临时覆盖)。
+无权限时热键静默失效, stdin o/m 仍可驱动闸门(优雅降级, 无需开关——
+原 hotkeys 配置开关 2026-07-19 用户裁决删除)。
 """
 import asyncio
-import os
 import sys
 from typing import Callable
 
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import unique_id
 
-from framework.audio import MicKeyTopic
+from framework.audio import MicKeyTopic, RoleAudioTransport
 
-__all__ = ["MicGate", "start_hotkeys", "run_stdin_reader"]
+__all__ = ["MicGate", "GatedRoleAudioTransport", "start_hotkeys", "run_stdin_reader"]
 
 # 状态常量。闸门开 ⟺ 状态 != MUTED。
 MUTED = "muted"
@@ -55,8 +60,10 @@ class MicGate:
     赋值/读取 GIL 原子, 无锁。状态迁移只发生在 asyncio 侧(apply), 无并发写。
     """
 
-    def __init__(self, matrix: Matrix, logger, *, initial_open: bool):
-        self._matrix = matrix
+    def __init__(self, publish: Callable[[MicKeyTopic], None], logger, *, initial_open: bool):
+        # publish = 总线发布回调(装配方传 matrix.session.topics.pub)——
+        # hearing 库代码不直接摸 Matrix, 进程装配留在 app 侧。
+        self._publish = publish
         self._logger = logger
         self._state = OPEN if initial_open else MUTED
         self._open = initial_open
@@ -109,10 +116,26 @@ class MicGate:
         else:
             topic = MicKeyTopic(event="mic_mute", source="stub", turn_id=self._turn_id)
             self._turn_id = ""
-        self._matrix.session.topics.pub(topic)
+        self._publish(topic)
         self._logger.info(
             "[mic_gate] published %s (turn_id=%s)", topic.event, topic.turn_id or "-"
         )
+
+
+class GatedRoleAudioTransport(RoleAudioTransport):
+    """primary 专用: PCM 发布前过麦克风闸门(原 audio_capture app 的 _GatedRoleAudioTransport)。
+
+    pub_pcm 在采集线程逐帧调用 —— gate.is_open 是 GIL 原子 bool 读, 无锁。
+    静音 = 帧在源头丢弃, 总线上零流量("静音态无音频进系统"是物理事实)。
+    """
+
+    def __init__(self, *, matrix: Matrix, role: str, gate: MicGate):
+        super().__init__(matrix=matrix, role=role)
+        self._gate = gate
+
+    def pub_pcm(self, chunk: bytes) -> None:
+        if self._gate.is_open:
+            super().pub_pcm(chunk)
 
 
 def start_hotkeys(emit: Callable[[str], None], logger) -> list:
@@ -121,15 +144,12 @@ def start_hotkeys(emit: Callable[[str], None], logger) -> list:
     两个监听并存: GlobalHotKeys 管切换键(只有 press 语义), 原生 Listener 管
     PTT(需要 press/release 成对)。同进程两个 event tap, 共享同一份输入监控权限。
     """
-    if os.environ.get("MIC_KEY_HOTKEYS", "1") == "0":
-        logger.info("[mic_gate] hotkeys disabled by MIC_KEY_HOTKEYS=0 (stdin only)")
-        return []
     try:
         from pynput import keyboard
 
         hotkeys = keyboard.GlobalHotKeys({
-            "<ctrl>+o": lambda: emit("open_key"),
-            "<ctrl>+p": lambda: emit("mute_key"),
+            "<f1>": lambda: emit("open_key"),
+            "<f2>": lambda: emit("mute_key"),
             "<page_up>": lambda: emit("open_key"),
             "<page_down>": lambda: emit("mute_key"),
         })
@@ -154,8 +174,8 @@ def start_hotkeys(emit: Callable[[str], None], logger) -> list:
         ptt = keyboard.Listener(on_press=_on_press, on_release=_on_release)
         ptt.start()
         logger.info(
-            "[mic_gate] global hotkeys active: ctrl+o/page_up=常开, "
-            "ctrl+p/page_down=静音, hold right-Option=PTT"
+            "[mic_gate] global hotkeys active: F1/page_up=常开, "
+            "F2/page_down=静音, hold right-Option=PTT"
         )
         return [hotkeys, ptt]
     except Exception:

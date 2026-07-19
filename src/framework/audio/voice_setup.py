@@ -1,26 +1,22 @@
 """语音链路部署开关 —— 改 .moss_ws/configs/voice_setup.yml 即切换, 不必动 env/代码。"""
-from typing import Literal
-
 from pydantic import Field
 
 from ghoshell_moss.contracts.configs import ConfigType
 
 
 class VoiceSetupConfig(ConfigType):
-    """语音链路部署开关: 有无机器人 / 用什么麦 / 用哪个 ASR / TTS 门控。
+    """语音链路部署开关: 有无机器人 / 用哪个 ASR / TTS 门控。
 
-    audio_capture 与 listener 两个 app 启动时都读它 (matrix.configs)。
-    同名 env (LISTENER_ROLES / AUDIO_CAPTURE_ROLES / REACHY_AUDIO_DEVICE_* /
-    LISTENER_ASR_BACKEND / LISTENER_DISABLE_TTS_GATE) 仍可临时覆盖, 优先于本文件。
+    现仅 listener 读它 (matrix.configs)。audio_capture 恒只采 primary
+    (议题2 纯化), 不再读本配置; 采集层私有开关在 hearing/capture.yml
+    (framework.hearing.capture.config:CaptureConfig, 阶段2)。
+    reachy_present 实质是 listener "要不要跑 ambient 识别 pipeline"的开关,
+    阶段3 listener 重写时随 asr_backend/tts_gate 一起迁入 recognize 私有配置。
     """
 
     reachy_present: bool = Field(
         default=False,
         description="有没有 Reachy Mini。true=双通道(primary 私有麦 + ambient 板载); false=只跑 primary。",
-    )
-    mic_device: str = Field(
-        default="insta360 mic air rx",
-        description="primary 私有麦设备名(子串匹配, 大小写不敏感)。电脑内置麦填 macbook。",
     )
     asr_backend: str = Field(
         default="funasr",
@@ -29,11 +25,6 @@ class VoiceSetupConfig(ConfigType):
     tts_gate: bool = Field(
         default=False,
         description="TTS 播放时是否屏蔽麦克风。false=播放中也听(能喊「停下」); 回声严重设 true。",
-    )
-    mic_mode: Literal["ptt", "always_open"] = Field(
-        default="ptt",
-        description="麦克风初始形态: ptt=启动静音按住说话(隐私安全默认); always_open=启动即开麦。"
-        "部署有无按键由本字段显式声明, 不做运行时推断。env MIC_MODE 可临时覆盖。",
     )
 
     @classmethod
