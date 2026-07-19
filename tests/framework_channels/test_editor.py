@@ -6,6 +6,10 @@ write_file/edit_file/create_file 全走真文件系统，无内部 mock。helper
 
 pin 模型：只有 pin / pin_dir 声明进可编辑集的文件才能读写改；context 只注入
 可编辑清单（文件名，不含正文），正文靠 read_file 按需拉取。
+
+写路径回报协议：成功静默（awaited 结果为 None，不产生 Observe）；失败 / post_write
+返回非空报告才有 Observe。断言口径：成功 → ``_run_silent`` + 磁盘状态；失败 → ``_run``
+文案。
 """
 
 from pathlib import Path
@@ -42,6 +46,13 @@ def _channel(tmp_path: Path, **kwargs):
 async def _run(chan, ctml: str) -> str:
     tasks = await run_channel(chan, ctml=ctml)
     return str(await tasks[0])
+
+
+async def _run_silent(chan, ctml: str) -> None:
+    """跑一条写命令并断言成功静默：awaited 结果必须是 None（无 Observe）。"""
+    tasks = await run_channel(chan, ctml=ctml)
+    result = await tasks[0]
+    assert result is None, f"写路径成功应静默，却拿到回报：{result}"
 
 
 # ── helper: parse_search_replace_block ──────────────────────────────────────
@@ -172,11 +183,10 @@ async def test_pin_then_write_lands_on_disk(tmp_path):
     _seed(tmp_path, {"01.md": "old"})
     chan = _channel(tmp_path)
     await _run(chan, '<editor:pin name="01.md"/>')
-    result = await _run(
+    # 成功静默：无 Observe 回报，落盘为准
+    await _run_silent(
         chan, '<editor:write_file name="01.md">## 新节\n全新内容</editor:write_file>'
     )
-    assert "已写入 01.md（覆盖）" in result
-    assert "新节" in result  # 节结构报告
     assert (tmp_path / "01.md").read_text(encoding="utf-8") == "## 新节\n全新内容"
 
 
@@ -189,10 +199,11 @@ async def test_pin_dir_makes_members_editable(tmp_path):
     result = await _run(chan, '<editor:pin_dir name="c" exclude="COURSE.md"/>')
     assert "已 pin 目录 c" in result
     assert "排除 1 个" in result
-    # 成员可写
-    assert "已写入" in await _run(
+    # 成员可写（成功静默）
+    await _run_silent(
         chan, '<editor:write_file name="c/01.md">改动</editor:write_file>'
     )
+    assert (tmp_path / "c/01.md").read_text(encoding="utf-8") == "改动"
     # 被 exclude 的不可写
     excluded = await _run(
         chan, '<editor:write_file name="c/COURSE.md">篡改</editor:write_file>'
@@ -207,8 +218,7 @@ async def test_pin_dir_covers_new_file(tmp_path):
     _seed(tmp_path, {"c/01.md": "a"})
     chan = _channel(tmp_path)
     await _run(chan, '<editor:pin_dir name="c"/>')
-    result = await _run(chan, '<editor:create_file name="c/02.md"/>')
-    assert "已建文件 c/02.md" in result
+    await _run_silent(chan, '<editor:create_file name="c/02.md"/>')
     assert (tmp_path / "c/02.md").exists()
 
 
@@ -298,16 +308,15 @@ async def test_read_file_reflects_latest_after_write(tmp_path):
 @pytest.mark.asyncio
 async def test_create_file_lands_and_auto_pins(tmp_path):
     chan = _channel(tmp_path)
-    result = await _run(
+    await _run_silent(
         chan, '<editor:create_file name="new/01.md">## 起始\n初稿</editor:create_file>'
     )
-    assert "已建文件 new/01.md" in result
     assert (tmp_path / "new/01.md").read_text(encoding="utf-8") == "## 起始\n初稿"
-    # 自动 pin：随后可写，无需再 pin
-    write = await _run(
+    # 自动 pin：随后可写（同样成功静默），无需再 pin
+    await _run_silent(
         chan, '<editor:write_file name="new/01.md">## 起始\n二稿</editor:write_file>'
     )
-    assert "已写入" in write
+    assert (tmp_path / "new/01.md").read_text(encoding="utf-8") == "## 起始\n二稿"
 
 
 # ── channel: edit_file（限 pinned）──────────────────────────────────────────
@@ -318,11 +327,10 @@ async def test_edit_file_search_replace_hit(tmp_path):
     chan = _channel(tmp_path)
     await _run(chan, '<editor:pin name="01.md"/>')
     body = "<<<<<<< SEARCH\nhello world\n=======\nhello moss\n>>>>>>> REPLACE"
-    result = await _run(
+    # 命中即改，成功静默；落盘为准
+    await _run_silent(
         chan, f'<editor:edit_file name="01.md"><![CDATA[{body}]]></editor:edit_file>'
     )
-    assert "已改 1 处" in result
-    assert "## A" in result  # 命中节坐标
     assert (tmp_path / "01.md").read_text(encoding="utf-8") == "## A\nhello moss\n## B\nbye"
 
 
@@ -367,6 +375,7 @@ async def test_edit_file_before_pin_refused(tmp_path):
 
 @pytest.mark.asyncio
 async def test_post_write_callback_invoked(tmp_path):
+    # post_write 返回非空报告：app 主动要说话，成功也走 Observe 回灌
     _seed(tmp_path, {"01.md": "x"})
     seen: list[str] = []
 
@@ -379,6 +388,23 @@ async def test_post_write_callback_invoked(tmp_path):
     result = await _run(chan, '<editor:write_file name="01.md">new</editor:write_file>')
     assert seen == ["01.md"]
     assert "[回调报告 01.md]" in result
+
+
+@pytest.mark.asyncio
+async def test_post_write_empty_report_stays_silent(tmp_path):
+    # post_write 返回空串：回调照常执行（side effect 生效），但不打破成功静默
+    _seed(tmp_path, {"01.md": "x"})
+    seen: list[str] = []
+
+    def post_write(name: str) -> str:
+        seen.append(name)
+        return ""
+
+    chan = _channel(tmp_path, post_write=post_write)
+    await _run(chan, '<editor:pin name="01.md"/>')
+    await _run_silent(chan, '<editor:write_file name="01.md">new</editor:write_file>')
+    assert seen == ["01.md"]
+    assert (tmp_path / "01.md").read_text(encoding="utf-8") == "new"
 
 
 @pytest.mark.asyncio

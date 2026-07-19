@@ -11,7 +11,11 @@
 - ``build_editor_channel``：工厂，产出带 pin/unpin/read_file/create_file/write_file/edit_file
   命令 +（可选）可编辑文件清单 context_messages 的 channel（正文按需 read_file，不常驻）。
 
-编辑机制（SEARCH/REPLACE 解析、0/多命中定位、节结构报告）全来自 text_edit，零领域语义。
+写路径（create/write/edit）回报协议：**成功静默**（返回 None，不产生 Observe、不打断
+CTML 脚本），失败才 Observe 报错；post_write 回调返回非空报告时例外——app 主动要说话，
+仍走 Observe。read_file / pin 家族始终 Observe（读取与范围声明的结果本身就是要观察的）。
+
+编辑机制（SEARCH/REPLACE 解析、0/多命中节坐标定位）全来自 text_edit，零领域语义。
 """
 
 import inspect
@@ -26,7 +30,6 @@ from framework.channels.text_edit import (
     FileEditError,
     match_sections,
     parse_search_replace_block,
-    section_titles,
 )
 
 __all__ = [
@@ -155,6 +158,7 @@ def build_editor_channel(
         "文件编辑器：pin 单文件 / pin_dir 整目录声明可编辑范围，随后 read_file 取原文、"
         "整写(write_file)、局部改(edit_file)。create_file 从零建文件并自动 pin。"
         "仅可编辑范围内文件可改，可编辑清单见 context（正文按需 read_file）。"
+        "写入/编辑/建文件成功时静默（无回报即已落盘），只有失败才有 Observe 报错。"
     ),
     post_write: PostWrite | None = None,
     inject_source: bool = True,
@@ -162,8 +166,9 @@ def build_editor_channel(
     """构建通用编辑器 channel（pin 模型）。
 
     :param resolver: 把逻辑 name 解析成可读写文件的解析器。
-    :param post_write: 可选写后回调，收刚写的文件 name，返回追加进 Observe 的报告串
-        （app 用它做 rescan/reload、领域结构报告等）。可 async。
+    :param post_write: 可选写后回调，收刚写的文件 name，返回报告串（app 用它做
+        rescan/reload、领域结构报告等）。可 async。返回非空报告时该次写入仍走 Observe
+        （报告回灌 ghost）；返回空串则维持成功静默。
     :param inject_source: 为 True 时 context_messages 注入可编辑文件清单（仅文件名，
         不含正文——正文靠 read_file 按需拉取，避免上下文膨胀）。
     """
@@ -274,8 +279,9 @@ def build_editor_channel(
         return Observe.new(f"───── {name} ─────\n{raw}")
 
     @channel.build.command()
-    async def create_file(name: str, *, text__: str = "") -> Observe:
-        """从零创建文件（text__ 为初始全文，默认空），建后自动 pin 自己。name 为文件逻辑名。"""
+    async def create_file(name: str, *, text__: str = "") -> Observe | None:
+        """从零创建文件（text__ 为初始全文，默认空），建后自动 pin 自己。name 为文件逻辑名。
+        成功静默——没有回报就是已落盘并 pin，勿等确认；失败才报错。"""
         try:
             f = resolver.resolve(name, create=True)
             f.write(text__)
@@ -283,14 +289,14 @@ def build_editor_channel(
             return Observe.new(f"未建文件：{e}")
         pinned_files[f.name] = f
         report = await _run_post_write(f.name)
-        titles = section_titles(text__)
-        struct = "，节结构：" + " → ".join(titles) if titles else ""
-        tail = report or f"已 pin{struct}。"
-        return Observe.new(f"已建文件 {f.name}。{tail}")
+        if report:
+            return Observe.new(f"已建文件 {f.name}。{report}")
+        return None
 
     @channel.build.command()
-    async def write_file(name: str, *, text__: str = "") -> Observe:
-        """整写文件，text__ 为磁盘全文（一个字节不差）。文件不存在或大半推翻用 write；改一处用 edit。"""
+    async def write_file(name: str, *, text__: str = "") -> Observe | None:
+        """整写文件，text__ 为磁盘全文（一个字节不差）。文件不存在或大半推翻用 write；改一处用 edit。
+        成功静默——没有回报就是已落盘，勿等确认；失败才报错。"""
         f = _editable(name)
         if f is None:
             return Observe.new(
@@ -300,17 +306,15 @@ def build_editor_channel(
             f.write(text__)
         except FileEditError as e:
             return Observe.new(f"未写入：{e}")
-        head = f"已写入 {name}（覆盖）。"
         report = await _run_post_write(name)
-        if not report:
-            titles = section_titles(text__)
-            struct = "，节结构：" + " → ".join(titles) if titles else ""
-            report = f"落盘成功{struct}。"
-        return Observe.new(f"{head}{report}")
+        if report:
+            return Observe.new(f"已写入 {name}（覆盖）。{report}")
+        return None
 
     @channel.build.command()
-    async def edit_file(name: str, *, text__: str = "") -> Observe:
+    async def edit_file(name: str, *, text__: str = "") -> Observe | None:
         """局部修改文件。text__ 内为 SEARCH/REPLACE 块（一次一处，不做批量）。
+        成功静默——没有回报就是已改好，勿等确认；失败（0/多命中、格式错）才报错。
         SEARCH/REPLACE 标记含 <，必须用 CDATA 包裹：:
 
           <![CDATA[
@@ -356,10 +360,11 @@ def build_editor_channel(
             f.write(text.replace(old_text, new_text, 1))
         except FileEditError as e:
             return Observe.new(f"未修改：{e}")
-        where = f"（## {hits[0]}）" if hits[0] != "文首" else ""
-        head = f"已改 1 处{where}。"
         report = await _run_post_write(name)
-        return Observe.new(f"{head}{report}" if report else head)
+        if report:
+            where = f"（## {hits[0]}）" if hits[0] != "文首" else ""
+            return Observe.new(f"已改 1 处{where}。{report}")
+        return None
 
     if inject_source:
 

@@ -87,9 +87,9 @@ async def _build_available(storage: CourseResourceStorage) -> dict[str, CourseMe
         if info.chapter_id:
             continue
         result[info.course_name] = CourseMeta(
-            title=info.title,
             chapter_count=info.chapter_count,
             duration=info.total_duration,
+            description=info.description,
         )
     return result
 
@@ -178,7 +178,7 @@ async def test_startup_is_default_state(tmp_path):
 async def test_default_commands_only_plot_axis(tmp_path):
     async with moshi_harness(tmp_path) as h:
         cmds = await h.commands()
-        assert {"load_course", "unload_course", "create_course", "switch_state"} <= cmds
+        assert {"load_course", "create_course", "switch_state"} <= cmds
         # 章节命令不在 default 态并入
         assert "next_chapter" not in cmds
         # stop_current_state 在 default 态被框架自动隐藏（封印靠此 + 纪律双保）
@@ -367,14 +367,15 @@ async def test_glyph_follows_state_switch(tmp_path):
 
 @pytest.mark.asyncio
 async def test_glyph_course_half_on_load_and_unload(tmp_path):
-    # 剧情轴变动不切态，load/unload 处刷新铭文内容半边；
-    # default 态挂内容只显内容标题（态名空），卸载后双空隐藏
+    # 剧情轴变动不切态，load 处刷新铭文内容半边；
+    # 回 default 自动卸载（硬地面态不变量），卸载后双空隐藏
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
         label, title = h.window.glyphs[-1]
         assert label == ""
         assert title  # 挂内容即缀标题
-        await h.run('<moshi:unload_course/>')
+        await h.run('<moshi:switch_state name="authoring"/>')  # 先切出 default
+        await h.run('<moshi:switch_state name="default"/>')    # 回 default → 自动卸载
         assert h.window.glyphs[-1] == ("", "")
 
 

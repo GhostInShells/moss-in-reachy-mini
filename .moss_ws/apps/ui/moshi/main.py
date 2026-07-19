@@ -133,9 +133,9 @@ async def _scan_from_storage(storage: CourseResourceStorage) -> dict[str, Course
         if info.chapter_id:
             continue  # 跳过章节级 meta，只看课程级
         result[info.course_name] = CourseMeta(
-            title=info.title,
             chapter_count=info.chapter_count,
             duration=info.total_duration,
+            description=info.description,
         )
     return result
 
@@ -192,11 +192,18 @@ def build_moshi_channel(
     course: Course | None = None
     current_id: str = ""  # 当前章节 id；加载即入章，无"已加载未进入"中间态
     authoring_active: bool = False  # authoring 态是否在场（决定 load 切课要不要重发 pin）
+    active_glyph: str = ""
+
+    _log = logging.getLogger("moshi")
 
     def _read_state(name: str) -> str:
-        if not states.exists(f"{name}.md"):
+        try:
+            if not states.exists(f"{name}.md"):
+                return ""
+            return states.get(f"{name}.md").decode("utf-8")
+        except Exception:
+            _log.exception("读取状态纪律 %s.md 失败", name)
             return ""
-        return states.get(f"{name}.md").decode("utf-8")
 
     channel = new_channel(
         name="moshi",
@@ -216,20 +223,20 @@ def build_moshi_channel(
     )
 
     authoring_state = new_channel_state(
-        "authoring", "全量原文视图，共创（大纲+详文），边改边讲/切态试讲"
+        "authoring", "备课状态，全量原文视图，ai和人类共创（大纲+详文），边改边讲/切态试讲"
     )
     narrating_state = new_channel_state(
-        "narrating", "AI 是节拍器，按大纲逐行讲＋渲染；含气闸条款"
+        "narrating", "AI按照剧本讲课，按大纲逐行讲＋渲染；含气闸条款"
     )
     following_state = new_channel_state(
-        "following", "人是节拍器，AI 零发声只渲染；含委托应答条款"
+        "following", "跟随状态，AI跟随人类，零发声只渲染；含委托应答条款"
     )
     discussing_state = new_channel_state(
-        "discussing", "课程暂停，答问展开，拓展内容唯此可见，防剧透"
+        "discussing", "讨论状态，课程暂停，答问展开，拓展内容唯此可见，防剧透"
     )
 
     def _course_name() -> str:
-        return _current_course_name(course, available) if course else ""
+        return course.name if course else ""
 
     async def _pin_course(name: str) -> None:
         # 发一条 pin_dir 信号：把课程目录整体声明为可编辑（含日后新建的章节文件）。
@@ -248,13 +255,12 @@ def build_moshi_channel(
     # 状态轴：五态各挂一个 startup 钩子（框架 switch_state 入场即触发，
     # default 启动自动切入也触发——初始铭文免特判；同名切换框架 no-op 天然幂等）。
     # 剧情轴：课程名变化不切态，load/unload 处另行刷新。
-    active_glyph: str = ""
 
     def _refresh_glyph() -> None:
         # default 不在 STATE_GLYPHS 中 → 空态名：无内容时整枚隐藏，挂内容时只显标题
         window.set_state_glyph(
             STATE_GLYPHS.get(active_glyph, ""),
-            course.title if course else "",
+            course.name if course else "",
         )
 
     def _glyph_hook(state_name: str):
@@ -291,8 +297,9 @@ def build_moshi_channel(
             lines = []
             for name, meta in available.items():
                 marker = " ◀ 当前" if (course and name == _course_name()) else ""
+                desc = f" — {meta.description}" if meta.description else ""
                 lines.append(
-                    f"  {name}: {meta.title}（{meta.chapter_count}章, {meta.duration}）{marker}"
+                    f"  {name}（{meta.chapter_count}章, {meta.duration}）{marker}{desc}"
                 )
             courses_str = "\n".join(lines)
         else:
@@ -308,41 +315,37 @@ def build_moshi_channel(
         return Message.new("moshi_state", name=name).with_content(_read_state(name))
 
     async def _overview() -> Message:
-        # 概况（渲染视图）：从 storage 读磁盘，保证与 editor 写入后的状态一致。
+        # 概况（渲染视图）：name 即展示名，knowledge 从 _load_course 加载。
         # 单章课不渲染章节索引（唯一章无索引价值）。
         if not course:
             return Message.new("moshi_overview").with_content("（未加载课程）")
-        # 从 storage 读 COURSE.md 磁盘原文——不走内存快照，避免 editor 写入后陈旧
-        item = await storage.get(f"{course.name}/_meta")
-        if item is not None:
-            raw = await item.get()
-            fm, knowledge = _split_frontmatter(raw)
-            title = fm.get("description") or course.title
-        else:
-            title = course.title
-            knowledge = course.knowledge
-        overview = f"【当前剧本】{title}\n"
+        overview = f"【当前剧本】{course.name}\n"
         if len(course.ordered_ids) > 1:
             chapters_summary = "\n".join(
                 f"  {course.chapters[i].order}. {course.chapters[i].title}"
                 for i in course.ordered_ids
             )
             overview += f"【章节索引】\n{chapters_summary}\n"
-        overview += f"\n{knowledge}"
+        overview += f"\n{course.knowledge}"
         return Message.new("moshi_overview").with_content(overview)
 
     async def _detail() -> Message | None:
         if not current_id:
             return None
         chap = course.chapters[current_id]
-        # 从 storage 读磁盘——与 _overview() 一致，避免 editor 写入后陈旧
         if chap.path:
-            item = await storage.get(chap.path)
-            if item is not None:
-                raw = await item.get()
-                _, body = _split_frontmatter(raw)
-            else:
-                body = chap.content
+            try:
+                item = await storage.get(chap.path)
+                if item is not None:
+                    raw = await item.get()
+                    _, body = _split_frontmatter(raw)
+                else:
+                    body = chap.content
+            except Exception:
+                _log.exception("_detail 读盘失败")
+                return Message.new("moshi_chapter").with_content(
+                    f"第{chap.order}章「{chap.title}」\n\n（磁盘读取失败，请检查 storage 状态）"
+                )
         else:
             body = chap.content
         if len(course.ordered_ids) == 1:
@@ -415,27 +418,30 @@ def build_moshi_channel(
         _refresh_glyph()  # 剧情轴变动不切态，铭文课程半边在此刷新
         chaps = " → ".join(course.ordered_ids)
         return Observe.new(
-            f"已加载「{course.title}」（{len(course.ordered_ids)}章：{chaps}）。"
+            f"已加载「{course.name}」（{len(course.ordered_ids)}章：{chaps}）。"
         )
 
     # authoring 态同样可 load（翻参照）——二次注册同一函数
     authoring_state.command()(load_course)
 
-    async def create_course(name: str, description: str) -> Observe:
-        """新建课程（脚手架建课：目录 + COURSE.md + 01-all.md）。
+    async def create_course(name: str, description: str = "") -> Observe:
+        """新建课程（脚手架建课：目录 + COURSE.md + 01-all.md），落盘即自动加载。
 
-        name 为课程名（磁盘目录名），description 为一句可区分的课程简介
-        （课程列表与反查靠它承重）。建课是 course 领域脚手架，与逐字编辑分离；
-        备课态在场时新课目录随即 pin，可直接编辑。
+        name 为课程名（磁盘目录名），description 为可选的课程简介（建课时不必硬造，
+        备完再补）。建课是 course 领域脚手架，与逐字编辑分离；
+        备课态在场时新课目录自动 pin，可直接编辑无需再 pin。
         """
-        nonlocal available
+        nonlocal course, current_id, available
         storage.create_course(name, description)
         available = await _scan_from_storage(storage)
+        # 新课自动进剧情槽（建后 load_course 编排消失）
+        course = await _load_course(storage, name)
+        current_id = course.ordered_ids[0] if course.ordered_ids else ""
         if authoring_active:
             await _pin_course(name)
         _refresh_glyph()
         return Observe.new(
-            f"已建课「{name}」：{description}。"
+            f"已建课「{name}」并加载（{len(course.ordered_ids)}章）。"
             f"进备课态后 write/edit 章节文件充实剧本。"
         )
 
@@ -443,17 +449,18 @@ def build_moshi_channel(
     default_state.command()(create_course)
     authoring_state.command()(create_course)
 
-    @default_state.command()
-    async def unload_course() -> Observe:
-        """卸载当前课程（课程文件在磁盘，不会丢失）。"""
+    @default_state.startup
+    async def _default_startup() -> None:
+        """进入默认态自动卸载课程（"硬地面态"不变量：default 不挂课）。
+
+        unpin 归 _authoring_close 负责（退出备课态即清理可编辑范围）；
+        此处只清剧情槽，不碰 pin——从非备课态进入 default 时本就没有 pin。
+        """
         nonlocal course, current_id
-        if course is None:
-            return Observe.new("剧情槽已空。")
-        title = course.title
-        course = None
-        current_id = ""
-        _refresh_glyph()
-        return Observe.new(f"已卸载「{title}」，剧情槽空。")
+        if course:
+            course = None
+            current_id = ""
+            _refresh_glyph()
 
     # ── 备课态可编辑范围（authoring 态生命周期钩子）────────────────────────
     #
@@ -523,13 +530,6 @@ def build_moshi_channel(
 
     return channel
 
-
-def _current_course_name(course: Course, available: dict[str, CourseMeta]) -> str:
-    """反向查找当前加载的课程名（从 available 中匹配 title）。"""
-    for name, meta in available.items():
-        if meta.title == course.title:
-            return name
-    return ""
 
 
 async def _run():
