@@ -1,0 +1,19 @@
+[project]
+name = "moss-sensor-vision"
+version = "0.1.0"
+description = "摄像头视觉 — cv2 持续采帧 + 本地人脸检测,发布 vision/face 流"
+requires-python = ">=3.12"
+dependencies = [
+    "opencv-python-headless>=4.8.0",
+    "python-dotenv>=1.0.0",
+    "ghoshell-moss",
+    "ghoshell-moss[host]",
+]
+
+[tool.uv.sources]
+ghoshell-moss = { path = "../../../../dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" }
+
+[[tool.uv.index]]
+name = "aliyun"
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
