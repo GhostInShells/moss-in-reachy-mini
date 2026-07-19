@@ -1,14 +1,17 @@
 ---
 title: Reminder App
-status: in-progress
+status: completed
 priority: P2
 created: 2026-06-08
-updated: '2026-07-17'
+updated: '2026-07-19'
 depends: []
 milestone:
 description: >-
   通用的定时提醒基础设施：Channel 提供提醒 CRUD 原语，到期发送独立 ReminderSignal，
   Ghost 自行决定场景、优先级、重复规则，不做硬编码分类。
+  
+  MVP 已全部完成并通过实机验收（reminder-panel-embed 2026-07-15）。
+  未完成的 P2 项（update、番茄钟、重启补问、微信公众号推送）挪到后续迭代。
 ---
 
 # Reminder App

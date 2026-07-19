@@ -7,11 +7,10 @@ description: 句中应和（backchannel）从"绕过仲裁直发 shell"的 Backc
   + logos 的 bc impulse 在用户说话中出短应和，全程走 mindflow 仲裁。
 milestone: M1
 priority: P1
-status: in-progress
-status_note: 'A/B/C 落地: bc 走 impulse 原生路径并入 FillerAudioNucleus, BackchannelNucleus
-  已删, 40 单测全绿; 待双进程真机验收'
+status: completed
+status_note: '真机验收通过: 长句23s应和2次+FINAL::final重ID不丢+单测40绿; suppress侧槽由单测覆盖(真实交互中停下在首partial即截获,不可达)'
 title: Backchannel Impulse Native
-updated: '2026-07-17'
+updated: '2026-07-19'
 ---
 
 # Backchannel Impulse Native
