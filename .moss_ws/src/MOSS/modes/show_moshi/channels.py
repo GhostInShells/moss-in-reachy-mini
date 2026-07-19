@@ -23,6 +23,7 @@ from framework.channels.editor import (
     WorkspaceFileResolver,
     build_editor_channel,
 )
+from framework.desktop import desktop_chan
 
 from MOSS.manifests.channels import main
 
@@ -43,6 +44,7 @@ editor_chan.on_bootstrap(_wire_editor)
 
 main.import_channels(
     editor_chan,
+    desktop_chan,
     # new_mac_control_channel(name='mac'),
     # new_mermaid_channel(name='mermaid'),
     # new_terminal_channel(name='bash'),

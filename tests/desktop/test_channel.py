@@ -1,0 +1,232 @@
+"""DesktopChannel 真链路测试:真 MacOSDesktopUI 操作真桌面,真 SqliteCache 走上报链路。
+
+窗口操作用「计算器」当靶子(无害、启动快),测试自己拉起、自己收尾 terminate
+(terminate 是测试收尾动作,不属于 desktop 呈现语义)。需要 macOS + 辅助功能权限,
+否则整个模块 skip。计算器窗口尺寸固定,layout 断言只验证位置。
+"""
+
+import json
+import os
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from framework.desktop.channel import DesktopChannel
+from framework.desktop.contract import DESKTOP_WINDOWS_CACHE_KEY, register_window
+from framework.desktop.models import DesktopAppsConfig, RegisteredApp
+from ghoshell_moss.core.cache import SqliteCache
+
+if sys.platform == "darwin":
+    from framework.desktop.macos import MacOSDesktopUI
+
+    _ui = MacOSDesktopUI()
+    _skip_reason = _ui.check_permission()
+else:
+    _ui = None
+    _skip_reason = "仅 macOS"
+
+pytestmark = pytest.mark.skipif(_skip_reason is not None, reason=str(_skip_reason))
+
+DEAD_PID = 999999
+CALC = RegisteredApp(id="calculator", window_name="计算器", bundle="Calculator")
+ABSENT = RegisteredApp(id="ghost_app", window_name="不存在的应用XYZ", bundle="NoSuchApp")
+
+
+def _wait(cond, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _terminate(pid: int) -> None:
+    from AppKit import NSRunningApplication
+
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if app is not None:
+        app.terminate()
+
+
+@pytest.fixture
+def cache(tmp_path):
+    return SqliteCache(str(tmp_path / "cache.db"))
+
+
+def make_channel(cache, apps=None):
+    return DesktopChannel(_ui, cache, DesktopAppsConfig(apps=apps or []))
+
+
+def fake_matrix(cache):
+    # register_window 的 matrix 只是取 session.cache 的参数容器;
+    # 真 Matrix.discover() 要连 host 运行时,不适合单测,cache 本身是真的
+    return SimpleNamespace(session=SimpleNamespace(cache=cache))
+
+
+# --- Cache 上报链路(真 cache,pid = 测试进程)-------------------------
+
+
+def test_register_window_roundtrip(cache):
+    register_window("ui/reflex", window_title="Reflex", matrix=fake_matrix(cache))
+    chan = make_channel(cache)
+    assert chan._moss_windows() == {"ui/reflex": os.getpid()}
+    assert chan._resolve("ui/reflex") == os.getpid()
+
+
+def test_moss_windows_drops_dead_pids(cache):
+    register_window("ui/alive", matrix=fake_matrix(cache))
+    data = json.loads(cache.get(DESKTOP_WINDOWS_CACHE_KEY))
+    data["ui/dead"] = {"pid": DEAD_PID, "window_title": ""}
+    cache.set(DESKTOP_WINDOWS_CACHE_KEY, json.dumps(data))
+
+    chan = make_channel(cache)
+    assert chan._moss_windows() == {"ui/alive": os.getpid()}
+    # 死条目被惰性清理,不再出现在 Cache
+    assert "ui/dead" not in (cache.get(DESKTOP_WINDOWS_CACHE_KEY) or "")
+
+
+# --- 三分法解析:错误分支(不动桌面)----------------------------------
+
+
+def test_resolve_registry_app_not_running_hints_show(cache):
+    chan = make_channel(cache, apps=[ABSENT])
+    with pytest.raises(RuntimeError, match="show"):
+        chan._resolve("ghost_app")
+
+
+def test_resolve_unmanaged_rejected(cache):
+    chan = make_channel(cache)
+    with pytest.raises(RuntimeError, match="不可操作"):
+        chan._resolve("PyCharm")
+
+
+def test_registry_filters_other_platform(cache):
+    apps = [
+        CALC,
+        RegisteredApp(id="notepad", window_name="记事本", bundle="notepad.exe", platform="win32"),
+    ]
+    chan = make_channel(cache, apps=apps)
+    assert set(chan.registry) == {"calculator"}
+
+
+@pytest.mark.asyncio
+async def test_layout_unknown_position(cache):
+    chan = make_channel(cache, apps=[CALC])
+    with pytest.raises(RuntimeError, match="未知布局"):
+        await chan.layout("calculator", "diagonal")
+
+
+@pytest.mark.asyncio
+async def test_layout_side_by_side_requires_secondary(cache):
+    chan = make_channel(cache, apps=[CALC])
+    with pytest.raises(RuntimeError, match="secondary"):
+        await chan.layout("calculator", "side-by-side")
+
+
+@pytest.mark.asyncio
+async def test_show_unknown_target_rejected(cache):
+    chan = make_channel(cache)
+    with pytest.raises(RuntimeError):
+        await chan.show("nope")
+
+
+# --- 真桌面完整生命周期:计算器 ---------------------------------------
+#
+# 断言走稳定观察通道(CG 全量窗口列表 / AX 属性 / NSRunningApplication),
+# 不用 on-screen 清单:它只反映用户当前 Space,后台跑测试时不可控。
+
+
+def _calc_bounds(pid: int):
+    # AX 读回是真坐标;CG 窗口列表对非当前 Space 的窗口报带偏移的坐标
+    from ApplicationServices import (
+        AXUIElementCopyAttributeValue,
+        AXValueGetValue,
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        kAXValueCGPointType,
+        kAXValueCGSizeType,
+    )
+
+    from framework.desktop.macos import MacOSDesktopUI
+
+    window = MacOSDesktopUI._ax_window(pid)
+    _, posv = AXUIElementCopyAttributeValue(window, kAXPositionAttribute, None)
+    _, sizev = AXUIElementCopyAttributeValue(window, kAXSizeAttribute, None)
+    _, pt = AXValueGetValue(posv, kAXValueCGPointType, None)
+    _, sz = AXValueGetValue(sizev, kAXValueCGSizeType, None)
+    return pt.x, pt.y, sz.width, sz.height
+
+
+def _is_minimized(pid: int) -> bool:
+    from ApplicationServices import (
+        AXUIElementCopyAttributeValue,
+        kAXMinimizedAttribute,
+    )
+
+    from framework.desktop.macos import MacOSDesktopUI
+
+    window = MacOSDesktopUI._ax_window(pid)
+    _, val = AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute, None)
+    return bool(val)
+
+
+def _is_hidden(pid: int) -> bool:
+    from AppKit import NSRunningApplication
+
+    return bool(
+        NSRunningApplication.runningApplicationWithProcessIdentifier_(pid).isHidden()
+    )
+
+
+@pytest.mark.asyncio
+async def test_calculator_full_lifecycle(cache):
+    chan = make_channel(cache, apps=[CALC])
+
+    # 保证从"未运行"开始,覆盖 show 的隐式拉起分支
+    pid0 = _ui.running_pid(CALC.window_name)
+    if pid0 is not None:
+        _terminate(pid0)
+        assert _wait(lambda: _ui.running_pid(CALC.window_name) is None), "旧计算器退不掉"
+
+    result = await chan.show("calculator")
+    assert "已启动并置顶" in result
+    pid = _ui.running_pid(CALC.window_name)
+    assert pid is not None
+
+    try:
+        # 感知:calculator 出现在桌面状态里(窗口清单标注 或 可拉起列表,
+        # 取决于其窗口是否在用户当前 Space)
+        text = (await chan.context_messages())[0].to_content_string()
+        assert "calculator" in text
+
+        # layout:平滑拖到左上角(计算器 size 固定,只断言位置)
+        await chan.layout("calculator", "top-left")
+        screen = _ui.screens()[0]
+        bounds = _calc_bounds(pid)
+        assert bounds is not None
+        assert abs(bounds[0] - screen.avail_x) <= 2
+        assert abs(bounds[1] - screen.avail_y) <= 2
+
+        # set_frame:像素级移动
+        await chan.set_frame("calculator", 300, 200, bounds[2], bounds[3])
+        bounds = _calc_bounds(pid)
+        assert abs(bounds[0] - 300) <= 2 and abs(bounds[1] - 200) <= 2
+
+        # minimize / restore:AX 属性读回
+        await chan.minimize("calculator")
+        assert _wait(lambda: _is_minimized(pid)), "minimize 没生效"
+        await chan.restore("calculator")
+        assert _wait(lambda: not _is_minimized(pid)), "restore 没生效"
+
+        # hide → 进程活着但 app 隐身;show → unhide 回来,且是置顶不是重新拉起
+        await chan.hide("calculator")
+        assert _wait(lambda: _is_hidden(pid)), "hide 没生效"
+        assert _ui.running_pid(CALC.window_name) == pid, "hide 不该杀进程"
+        result = await chan.show("calculator")
+        assert "已置顶" in result and str(pid) in result
+        assert _wait(lambda: not _is_hidden(pid)), "show 后仍处于 hidden"
+    finally:
+        _terminate(pid)

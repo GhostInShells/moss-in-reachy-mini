@@ -3,3 +3,5 @@
 # 如需运行时覆盖（仅内存），在此处实例化带值的 ConfigType：
 #   tts_override = TTSManagerConfig(default_speaker="大壹")  # is_override=True
 from MOSS.manifests.configs import *  # noqa: F403
+
+from framework.desktop import DesktopAppsConfig

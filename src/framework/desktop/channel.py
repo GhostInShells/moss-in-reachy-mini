@@ -1,0 +1,307 @@
+"""DesktopChannel:桌面窗口呈现层的 channel 体现。
+
+- 命令全部纯呈现语义(show/hide/focus/defocus/minimize/restore/layout/set_frame),
+  没有 quit——进程生死归 AppHub(apps channel)。
+- 感知全开、控制收窄:context_messages 每轮注入屏幕 + 全量窗口清单,但可操作面
+  = 注册表原生 app + Cache 上报的 MOSS GUI app,其余窗口只看不碰。
+- 平台调用(AX 慢、动画阻塞)统一 asyncio.to_thread,不阻塞事件循环。
+"""
+
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+
+from ghoshell_container import IoCContainer
+from ghoshell_moss import Message, PyChannel, Text
+from ghoshell_moss.contracts import LoggerItf
+from ghoshell_moss.contracts.cache import Cache
+
+from framework.desktop.contract import (
+    DESKTOP_WINDOWS_CACHE_KEY,
+    DesktopUI,
+    new_desktop_ui,
+)
+from framework.desktop.models import (
+    DesktopAppsConfig,
+    Layout,
+    RegisteredApp,
+    compute_layout_frame,
+)
+
+_SHOW_TIMEOUT = 15.0
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class DesktopChannel:
+    def __init__(
+        self,
+        ui: DesktopUI,
+        cache: Cache,
+        config: DesktopAppsConfig,
+        logger: LoggerItf = None,
+    ):
+        self.ui = ui
+        self.cache = cache
+        self.registry: dict[str, RegisteredApp] = {
+            app.id: app for app in config.apps if app.platform == sys.platform
+        }
+        self.logger = logger or logging.getLogger("Desktop")
+
+    # --- 窗口宇宙三分:MOSS app / 注册表 app / 未纳管 ------------------
+
+    def _moss_windows(self) -> dict[str, int]:
+        """Cache 上报的 {fullname: pid},剔除已死进程。"""
+        data = json.loads(self.cache.get(DESKTOP_WINDOWS_CACHE_KEY) or "{}")
+        alive = {name: v["pid"] for name, v in data.items() if _pid_alive(v["pid"])}
+        if len(alive) != len(data):
+            self.cache.set(
+                DESKTOP_WINDOWS_CACHE_KEY,
+                json.dumps(
+                    {k: v for k, v in data.items() if k in alive}, ensure_ascii=False
+                ),
+            )
+        return alive
+
+    def _resolve(self, target: str) -> int:
+        """target(MOSS fullname 或注册表 id)→ 运行中窗口的 pid。失败抛 RuntimeError。"""
+        moss = self._moss_windows()
+        if target in moss:
+            return moss[target]
+        app = self.registry.get(target)
+        if app is not None:
+            pid = self.ui.running_pid(app.window_name)
+            if pid is None:
+                raise RuntimeError(
+                    f"'{target}' 未在运行。可用 show('{target}') 拉起。"
+                )
+            return pid
+        raise RuntimeError(
+            f"'{target}' 不可操作。可操作对象 = MOSS 窗口 {sorted(moss)} "
+            f"+ 注册表 app {sorted(self.registry)}。未注册窗口只能感知不能控制,"
+            f"如需控制请让用户在 desktop_apps 配置里加一条注册表条目。"
+        )
+
+    # --- commands ----------------------------------------------------
+
+    async def show(self, app: str) -> str:
+        """把目标带到前台;已注册第三方 app 未运行时隐式拉起(open 应用并等窗口出现)。
+
+        幂等,无进程托管责任——MOSS app 的启动仍走 apps channel。
+
+        :param app: MOSS app fullname(如 'ui/reflex')或注册表 app id(如 'doubao')。
+        """
+        moss = await asyncio.to_thread(self._moss_windows)
+        if app in moss:
+            pid = moss[app]
+            await self._reveal(pid)
+            return f"'{app}' 已置顶 (pid={pid})"
+        entry = self.registry.get(app)
+        if entry is None:
+            raise RuntimeError(
+                f"'{app}' 不在可操作范围(MOSS 窗口 {sorted(moss)} / "
+                f"注册表 {sorted(self.registry)})。MOSS app 未启动请先 apps.start。"
+            )
+        pid = await asyncio.to_thread(self.ui.running_pid, entry.window_name)
+        if pid is not None:
+            await self._reveal(pid)
+            return f"'{app}' 已置顶 (pid={pid})"
+        await asyncio.to_thread(self.ui.launch, entry.bundle)
+        pid = await self._wait_for_window(entry.window_name)
+        if pid is None:
+            return (
+                f"'{app}' 已发起启动({entry.bundle}),但 {_SHOW_TIMEOUT:.0f}s 内"
+                f"未等到窗口出现。可稍后重试 show,或检查应用是否安装。"
+            )
+        await asyncio.to_thread(self.ui.activate, pid)
+        return f"'{app}' 已启动并置顶 (pid={pid})"
+
+    async def hide(self, app: str):
+        """app 级隐身:UI 从桌面消失,进程活着。用 show 恢复。"""
+        pid = await asyncio.to_thread(self._resolve, app)
+        await asyncio.to_thread(self.ui.hide, pid)
+
+    async def focus(self, app: str):
+        """置顶激活目标窗口。"""
+        pid = await asyncio.to_thread(self._resolve, app)
+        await asyncio.to_thread(self.ui.activate, pid)
+
+    async def defocus(self, app: str):
+        """让目标让出前台,窗口留在原处。"""
+        pid = await asyncio.to_thread(self._resolve, app)
+        await asyncio.to_thread(self.ui.deactivate, pid)
+
+    async def minimize(self, app: str):
+        """把目标主窗口收进 Dock(≠ hide)。"""
+        pid = await asyncio.to_thread(self._resolve, app)
+        await asyncio.to_thread(self.ui.minimize, pid)
+
+    async def restore(self, app: str):
+        """把目标主窗口从 Dock 恢复并激活。"""
+        pid = await asyncio.to_thread(self._resolve, app)
+        await asyncio.to_thread(self.ui.restore, pid)
+
+    async def layout(self, app: str, position: str, secondary: str = ""):
+        """语义布局:把窗口平滑拖到指定区域(主屏可用区,自动避开菜单栏/Dock)。
+
+        :param app: 目标(MOSS fullname 或注册表 id)。
+        :param position: left-half / right-half / top-left / top-right /
+            bottom-left / bottom-right / center / fullscreen / side-by-side。
+        :param secondary: position 为 side-by-side 时必填,app 居左、secondary 居右。
+        """
+        try:
+            lay = Layout(position)
+        except ValueError:
+            raise RuntimeError(
+                f"未知布局 '{position}',可选: {[m.value for m in Layout]}"
+            )
+        if lay is Layout.SIDE_BY_SIDE and not secondary:
+            raise RuntimeError("side-by-side 需要 secondary 参数(右侧 app)")
+        screen = (await asyncio.to_thread(self.ui.screens))[0]
+        pid = await asyncio.to_thread(self._resolve, app)
+        if lay is Layout.SIDE_BY_SIDE:
+            pid2 = await asyncio.to_thread(self._resolve, secondary)
+            x, y, w, h = compute_layout_frame(Layout.LEFT_HALF, screen)
+            await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
+            x, y, w, h = compute_layout_frame(Layout.RIGHT_HALF, screen)
+            await asyncio.to_thread(self.ui.set_frame, pid2, x, y, w, h)
+            return
+        x, y, w, h = compute_layout_frame(lay, screen)
+        await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
+
+    async def set_frame(self, app: str, x: float, y: float, width: float, height: float):
+        """像素级移动+缩放目标主窗口(平滑动画)。坐标系:主屏左上角为原点。"""
+        pid = await asyncio.to_thread(self._resolve, app)
+        await asyncio.to_thread(self.ui.set_frame, pid, x, y, width, height)
+
+    # --- helpers -----------------------------------------------------
+
+    async def _reveal(self, pid: int) -> None:
+        """unhide + 尽力 restore + activate:无论目标被 hide 还是 minimize 都能回来。"""
+        await asyncio.to_thread(self.ui.unhide, pid)
+        try:
+            await asyncio.to_thread(self.ui.restore, pid)
+        except RuntimeError:
+            pass
+        await asyncio.to_thread(self.ui.activate, pid)
+
+    async def _wait_for_window(self, window_name: str) -> int | None:
+        # 先等进程,再等窗口建好:刚 launch 的进程 AX 窗口列表可能还是空的。
+        # 不用 on-screen 窗口清单等——它只反映当前 Space,会误判超时
+        deadline = time.monotonic() + _SHOW_TIMEOUT
+        while time.monotonic() < deadline:
+            pid = await asyncio.to_thread(self.ui.running_pid, window_name)
+            if pid is not None and await asyncio.to_thread(self.ui.has_window, pid):
+                return pid
+            await asyncio.sleep(0.5)
+        return None
+
+    # --- context -----------------------------------------------------
+
+    async def context_messages(self) -> list[Message]:
+        text = await asyncio.to_thread(self._render_state)
+        return [Message.new(name="__desktop_state__").with_content(Text(text=text))]
+
+    def _render_state(self) -> str:
+        lines = ["### [Desktop 桌面状态]"]
+        denied = self.ui.check_permission()
+        if denied:
+            lines.append(f"[WARN] {denied}")
+
+        for s in self.ui.screens():
+            tag = "主屏" if s.main else f"屏幕{s.index}"
+            lines.append(
+                f"{tag}: {s.width:.0f}x{s.height:.0f}"
+                f"(可用区 x={s.avail_x:.0f} y={s.avail_y:.0f} "
+                f"{s.avail_width:.0f}x{s.avail_height:.0f})"
+            )
+
+        moss = self._moss_windows()
+        pid_to_fullname = {pid: name for name, pid in moss.items()}
+        lines.append("窗口(前→后):")
+        seen_registry: set[str] = set()
+        for w in self.ui.windows():
+            geo = f"({w.x:.0f},{w.y:.0f}) {w.width:.0f}x{w.height:.0f}"
+            if w.pid in pid_to_fullname:
+                lines.append(f"- [moss:{pid_to_fullname[w.pid]}] {w.owner} {geo}")
+                continue
+            entry = next(
+                (a for a in self.registry.values() if a.window_name in w.owner), None
+            )
+            if entry is not None:
+                seen_registry.add(entry.id)
+                lines.append(f"- [id:{entry.id}] {w.owner} {geo}")
+            else:
+                lines.append(f"- {w.owner} {geo} [未纳管,不可操作]")
+
+        launchable = [
+            f"{a.id}({a.window_name})"
+            for a in self.registry.values()
+            if a.id not in seen_registry
+        ]
+        if launchable:
+            lines.append("可 show 拉起的注册 app: " + ", ".join(launchable))
+        return "\n".join(lines)
+
+    # --- assembly ----------------------------------------------------
+
+    def as_channel(self, channel: PyChannel = None) -> PyChannel:
+        if channel is None:
+            channel = _new_desktop_chan()
+        build = channel.build
+        # show 的返回(含拉起超时的错误文本)是 ghost 决策依据 → 需观察
+        build.command(always_observe=True)(self.show)
+        for func in (
+            self.hide,
+            self.focus,
+            self.defocus,
+            self.minimize,
+            self.restore,
+            self.layout,
+            self.set_frame,
+        ):
+            build.command(always_observe=False)(func)
+        build.context_messages(self.context_messages)
+        return channel
+
+
+def _new_desktop_chan() -> PyChannel:
+    return PyChannel(
+        name="desktop",
+        description=(
+            "桌面窗口呈现层:移动/缩放/置顶/隐藏任意已纳管窗口,语义布局编排注意力舞台。"
+            "只管 UI 呈现,进程生死走 apps channel。"
+        ),
+        blocking=True,
+    )
+
+
+def _bootstrap_desktop(channel: PyChannel, container: IoCContainer) -> None:
+    """挂 main 的 desktop channel 构建钩子:factory 选平台实现,读注册表配置。"""
+    from ghoshell_moss.core.blueprint.matrix import Matrix
+
+    matrix = container.force_fetch(Matrix)
+    logger = container.force_fetch(LoggerItf)
+    ui = new_desktop_ui()
+    denied = ui.check_permission()
+    if denied:
+        logger.warning("desktop channel: %s", denied)
+    config = matrix.query_config(DesktopAppsConfig)
+    DesktopChannel(
+        ui=ui, cache=matrix.session.cache, config=config, logger=logger
+    ).as_channel(channel)
+
+
+# 模块级空壳 + 自己的 bootstrap(同 identity_chan 的路子):import 期只有名字/描述,
+# 运行期由 _bootstrap_desktop 填命令。main 直接 import_channels(desktop_chan) 即可。
+desktop_chan = _new_desktop_chan()
+desktop_chan.on_bootstrap(_bootstrap_desktop)
