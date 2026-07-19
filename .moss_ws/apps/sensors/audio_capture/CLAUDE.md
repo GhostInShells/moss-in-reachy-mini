@@ -23,8 +23,8 @@
 - 契约② 麦克风源头闸门(三态: 静音/常开/PTT)不变:F1/page_up=常开,
   F2/page_down=静音,按住右 Option=PTT,stdin o/m;初始态 `capture.yml
   mic_mode`;MicKeyTopic 只在闸门边沿发布。
-  macOS 需给宿主终端"输入监控"权限,无权限时热键静默失效,stdin 仍可用;
-  无权限部署设 `hotkeys: false`。
+  macOS 需给宿主终端"输入监控"权限,无权限时热键静默失效,stdin 仍可用
+  (优雅降级,无配置开关——原 `hotkeys` 开关 2026-07-19 用户裁决删除)。
 - VPIO 需要 swiftc(Xcode CLT)首次编译工具,缓存于 ~/.cache/moss-hearing/;
   麦克风权限归宿主终端 App。
 

@@ -8,6 +8,7 @@ from framework.hearing.policy.config import (
     AsrHotwordsConfig,
     InterjectWordsConfig,
     ReactionBucketsConfig,
+    ReactionClassifierConfig,
     StopWordsConfig,
 )
 from framework.hearing.policy.hotwords import MergedHotwordProvider
@@ -20,6 +21,7 @@ __all__ = [
     "InterjectWordsConfig",
     "StopWordsConfig",
     "AsrHotwordsConfig",
+    "ReactionClassifierConfig",
     "BucketReactionPolicy",
     "WordPoolInterjectPolicy",
     "SubstringStopWordMatcher",

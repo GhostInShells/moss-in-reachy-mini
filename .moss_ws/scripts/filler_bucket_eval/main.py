@@ -9,39 +9,34 @@
 只同步这里的映射。裁决标准 = 准确率 × p50/p90 延迟,改桶/换模型前先跑,别凭感觉。
 
 用法:moss script run filler_bucket_eval
-环境变量沿用 nucleus:FILLER_OLLAMA_URL / FILLER_QWEN_MODEL。
 """
 import asyncio
-import os
 import sys
 import time
 from collections import Counter, defaultdict
-from pathlib import Path
 
 from ghoshell_moss.contracts import LocalWorkspace
 from ghoshell_moss.contracts.configs import YamlConfigStore
+from ghoshell_moss.core.blueprint.environment import Environment
 
-from framework.hearing.policy.config import ReactionBucketsConfig
+from framework.hearing.policy.config import ReactionBucketsConfig, ReactionClassifierConfig
 from framework.hearing.policy.reaction.qwen_ollama import QwenReactionClassifier
 
 from dataset import C5_MAP, EVAL_SET, to_production_label
 
-# .moss_ws/scripts/filler_bucket_eval/main.py → 上溯 3 层到 .moss_ws。
-_MOSS_WS = Path(__file__).resolve().parents[2]
-MODEL = os.environ.get("FILLER_QWEN_MODEL", "qwen2.5:1.5b")
 # eval 要量的是分类器质量本身,不是 0.6s 生产超时闸;给足超时,延迟单独成轴报。
 _EVAL_TIMEOUT = 20.0
 
 
-def _live_buckets() -> dict:
-    """从实盘 reaction_buckets.yml 读当前生产桶(经 ConfigStore,评活数据)。"""
-    ws = LocalWorkspace(str(_MOSS_WS))
-    store = YamlConfigStore(ws.configs())
-    return store.get(ReactionBucketsConfig).buckets
+def _store() -> YamlConfigStore:
+    """共享 ConfigStore(经 Environment.find_workspace_path 发现,不硬编码路径)。"""
+    return YamlConfigStore(LocalWorkspace(Environment.find_workspace_path()).configs())
 
 
 async def main() -> int:
-    buckets = _live_buckets()
+    store = _store()
+    conf_clf = store.get(ReactionClassifierConfig)
+    buckets = store.get(ReactionBucketsConfig).buckets
     prod_labels = set(buckets.keys())
     # 归一映射的目标桶必须都在实盘桶里,否则期望标签永远判不中——早报错好过跑完困惑。
     mapped = {to_production_label(f) for f in {e for _, e in EVAL_SET}}
@@ -53,7 +48,7 @@ async def main() -> int:
             file=sys.stderr,
         )
 
-    clf = QwenReactionClassifier(model=MODEL, timeout=_EVAL_TIMEOUT)
+    clf = QwenReactionClassifier(store, timeout=_EVAL_TIMEOUT)
     await clf.warmup()
 
     per_bucket = defaultdict(lambda: [0, 0])  # expected -> [correct, total]
@@ -76,12 +71,12 @@ async def main() -> int:
             confusions[(expected, got or "<none>")] += 1
             errors.append((text, expected, got or "<none>"))
         mark = "  " if ok else "✗ "
-        print(f"{mark}{expected:<8} → {(got or '<none>'):<8} {latency*1000:6.0f}ms  {text}")
+        print(f"{mark}{expected:<8} -> {(got or '<none>'):<8} {latency*1000:6.0f}ms  {text}")
 
     total = len(EVAL_SET)
     correct = sum(c for c, _ in per_bucket.values())
     print("\n===== 总体 =====")
-    print(f"model={MODEL}  buckets={sorted(prod_labels)}")
+    print(f"model={conf_clf.model}  buckets={sorted(prod_labels)}")
     print(f"acc={correct}/{total} = {correct/total:.1%}")
     lat = sorted(latencies)
     print(
@@ -97,14 +92,14 @@ async def main() -> int:
             print(f"{code:<8} {c}/{t}")
 
     if confusions:
-        print("\n===== 混淆对 (期望→实际 ×次数) =====")
+        print("\n===== 混淆对 (期望->实际 x次数) =====")
         for (exp, got), n in confusions.most_common():
-            print(f"{exp:>8} → {got:<8} ×{n}")
+            print(f"{exp:>8} -> {got:<8} x{n}")
 
     if errors:
         print("\n===== 错例 =====")
         for text, exp, got in errors:
-            print(f"[{exp}→{got}] {text}")
+            print(f"[{exp}->{got}] {text}")
     return 0
 
 

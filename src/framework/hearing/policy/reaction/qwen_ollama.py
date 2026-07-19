@@ -12,21 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import urllib.request
 
+from ghoshell_moss.contracts.configs import ConfigStore
+
+from framework.hearing.policy.config import ReactionClassifierConfig
 from framework.hearing.policy.reaction.classifier import ReactionClassifier
 
 __all__ = ["QwenReactionClassifier", "build_classify_system"]
-
-# 全部 env 可覆盖,默认对齐现 filler_audio_nucleus。
-_OLLAMA_URL = os.environ.get("FILLER_OLLAMA_URL", "http://localhost:11434/api/chat")
-_QWEN_MODEL = os.environ.get("FILLER_QWEN_MODEL", "qwen2.5:1.5b")
-# 硬超时(秒):预热后 ~150ms,超时即回退模板。这条军令不许放松——垫话是来
-# 掩盖延迟的,自己变成延迟就本末倒置。
-_QWEN_TIMEOUT = float(os.environ.get("FILLER_QWEN_TIMEOUT", "0.6"))
-# keep_alive:模型常驻内存,冷启动正好砸在要掩盖的场景上。
-_QWEN_KEEP_ALIVE = os.environ.get("FILLER_QWEN_KEEP_ALIVE", "30m")
 
 
 def build_classify_system(buckets: dict) -> str:
@@ -47,18 +40,26 @@ def build_classify_system(buckets: dict) -> str:
 class QwenReactionClassifier(ReactionClassifier):
     def __init__(
         self,
+        configs: ConfigStore,
         *,
-        enabled: bool = True,
-        model: str = _QWEN_MODEL,
-        url: str = _OLLAMA_URL,
-        timeout: float = _QWEN_TIMEOUT,
-        keep_alive: str = _QWEN_KEEP_ALIVE,
+        timeout: float | None = None,
+        model: str | None = None,
+        keep_alive: str | None = None,
     ):
-        self._enabled = enabled
-        self._model = model
-        self._url = url
-        self._timeout = timeout
-        self._keep_alive = keep_alive
+        """包装本地 Qwen(Ollama)分类器。
+
+        :param configs: ConfigStore,从中读取 ReactionClassifierConfig
+            (2026-07-19 收编,原 FILLER_* env 退役)。
+        :param timeout: 可选的超时覆盖(eval 等场景需不同超时),不传则用 config。
+        :param model: 可选的模型覆盖,不传则用 config。
+        :param keep_alive: 可选的常驻时长覆盖,不传则用 config。
+        """
+        conf = configs.get(ReactionClassifierConfig)
+        self._enabled = conf.enabled
+        self._url = conf.url
+        self._model = model if model is not None else conf.model
+        self._timeout = timeout if timeout is not None else conf.timeout
+        self._keep_alive = keep_alive if keep_alive is not None else conf.keep_alive
 
     @property
     def enabled(self) -> bool:
@@ -80,7 +81,7 @@ class QwenReactionClassifier(ReactionClassifier):
                 loop.run_in_executor(None, self._call, text, buckets, self._timeout),
                 timeout=self._timeout,
             )
-        except (asyncio.TimeoutError, Exception):
+        except Exception:
             return None
         return self._parse_bucket(raw, buckets)
 

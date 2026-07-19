@@ -20,8 +20,8 @@ import numpy as np
 
 from ghoshell_moss.contracts.audio import AudioCaptureConfig, AudioChunk
 from ghoshell_moss.host.speech.capture.miniaudio_capture import (
-    MiniAudioCaptureSource,
-    _compute_frame_meta,
+    MiniAudioCaptureSource,  # 继承:覆写其 _find_device/_make_capture_generator,FEATURE 有记账
+    _compute_frame_meta,     # wheel 私有依赖,FEATURE 有记账
 )
 
 from framework.audio import RoleAudioTransport

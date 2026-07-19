@@ -6,9 +6,10 @@ description: 听觉全链路重构:四层架构 + ArbitrationPort 防腐层,收�
 milestone: null
 priority: P0
 status: in-progress
-status_note: '阶段4 policy 抽离完成: 四契约 ABC + reaction(分类器/桶策略)/interject/stop_words/hotwords
-  实现, 数据经 ConfigStore 类型化配置(放弃 mtime 热改); eval 收编 filler_bucket_eval 评活 policy 层。tests/hearing
-  78 绿。待: eval Ollama 实跑 + 阶段3 recognize 重写 + 阶段5 arbitration_adapter 收拢 + PR#40 后删死代码。'
+status_note: '阶段4 policy 抽离完成: 五契约 ABC(InterjectPolicy 增 reset())+
+  五 ConfigType(ReactionClassifierConfig 收编 FILLER_* env, eval 改用 Environment.
+  find_workspace_path 发现); tests/hearing 78 绿。待: eval Ollama 实跑 + 阶段3
+  recognize 重写 + 阶段5 arbitration_adapter 收拢 + PR#40 后删死代码。'
 title: Hearing Architecture
 updated: '2026-07-19'
 ---
@@ -178,18 +179,19 @@ updated: '2026-07-19'
 
 **落地物**(库代码 `src/framework/hearing/policy/`,数据 `.moss_ws/configs/hearing/`,eval `.moss_ws/scripts/filler_bucket_eval/`):
 
-- `contracts/policy.py` — 四契约 ABC(耳核-facing 稳定接口):StopWordMatcher.match /
-  InterjectPolicy.decide / ReactionPolicy.render / HotwordProvider.hotwords +
+- `contracts/policy.py` — 五契约 ABC:StopWordMatcher.match /
+  InterjectPolicy.decide + reset(2026-07-19 加,话轮结束清节奏状态) /
+  ReactionPolicy.render / HotwordProvider.hotwords +
   InterjectDecision NamedTuple。桶几维/换生成式核零感知,签名不变。
-- `policy/config.py` — 四个类型化 ConfigType 模型(ReactionBucketsConfig /
-  InterjectWordsConfig / StopWordsConfig / AsrHotwordsConfig),conf_name() 内部
-  解析路径,policy 代码零绝对路径。
+- `policy/config.py` — 五 ConfigType(ReactionBucketsConfig / InterjectWordsConfig /
+  StopWordsConfig / AsrHotwordsConfig + 新增 ReactionClassifierConfig 收编原
+  FILLER_* env 四参数),conf_name() 内部解析路径,policy 代码零绝对路径。
 - `policy/reaction/` — ReactionClassifier ABC(text→桶 CODE,永不生成文本=方案A
-  安全性质)、QwenReactionClassifier(本地 Qwen,0.6s 硬超时,与生产同实现)、
+  安全性质)、QwenReactionClassifier(取 ConfigStore + 可选覆盖,原 FILLER_* env 退役)、
   BucketReactionPolicy(分类→查桶→渲染 opening_logos CTML,speaker 前置 pin,
   无机体 mode 省 emotion 标签,失败回退中性池)。
-- `policy/interject/` — WordPoolInterjectPolicy(时长+ghost 状态→是否应和+词,
-  节奏窗+防连抽,非聆听态不触发)。
+- `policy/interject/` — WordPoolInterjectPolicy(decide + reset,话轮结束清节奏窗;
+  时长+ghost 状态→是否应和+词,节奏窗+防连抽,非聆听态不触发)。
 - `policy/stop_words.py` + `policy/hotwords.py` — SubstringStopWordMatcher
   (归一化去标点子串匹配)、MergedHotwordProvider(asr_hotwords + 停止词单向并入,
   去重保序)。
@@ -198,8 +200,9 @@ updated: '2026-07-19'
 - 测试:`tests/hearing/policy/` 走真 ConfigStore 读实盘 yml(真链路原则),
   分类器用 stub 不依赖 Ollama;tests/hearing 共 78 绿。
 - eval 收编:`.moss_ws/scripts/filler_bucket_eval/` 从死的 filler_audio_nucleus
-  转向评**活 policy 层**——ConfigStore 读实盘 reaction_buckets.yml + 生产同款
-  QwenReactionClassifier,23 细桶标注按 C5_MAP 归一到 5 生产桶再比对,20s eval
+  转向评**活 policy 层**——ConfigStore(经 Environment.find_workspace_path 发现)读
+  实盘 reaction_buckets.yml + 生产同款 QwenReactionClassifier,23 细桶标注按 C5_MAP
+  归一,20s eval
   超时(量分类器质量本身、延迟单独成轴),输出准确率/分桶/混淆对/p50p90max/错例,
   带 C5_MAP↔实盘桶漂移守卫。离线核对:5 桶零漂移、115 条数据集正常加载;
   端到端 classify 待本地 Ollama 实跑。
@@ -211,6 +214,12 @@ updated: '2026-07-19'
 2. **生产桶收敛到 5 桶(WORK/POS/NEG/WOW/SOCIAL)**;标注集保留 23 细桶语气
    分辨力,跑分时归一,生产桶改粒度只同步 dataset.py 的 C5_MAP。
 3. 议题7 定稿里的「mtime 热改」落地时放弃,四层 docstring + 本文档同步更正。
+4. **分类器连接参数收编进 ConfigStore**(2026-07-19 决议):新建
+   `ReactionClassifierConfig` + `configs/hearing/reaction_classifier.yml`,
+   `QwenReactionClassifier` 构造函数取 `ConfigStore` + 可选覆盖参数(eval
+   需不同超时)。原 `FILLER_OLLAMA_URL / FILLER_QWEN_MODEL / FILLER_QWEN_TIMEOUT /
+   FILLER_QWEN_KEEP_ALIVE` 四个 env 退役。eval 改为 `Environment.find_workspace_path()`
+   发现 workspace,不硬编码路径。
 
 ### 阶段2 capture 平移 + VPIO 完成(2026-07-19,代码全绿,待真机验收)
 
@@ -259,6 +268,15 @@ updated: '2026-07-19'
    recognize 私有配置并正名 reachy_present(候选 ambient_channel),随后删
    voice_setup.py + voice_setup.yml。**用户点名此项不得遗漏**,
    已钉进 design/migration-plan.md §5 挂起项 + 阶段3 验收(grep 零引用)。
+
+**已知 wheel 内部依赖债务**(终态随 wheel 官方 pack_chunk 加三键 PR 淘汰):
+
+- `_compute_frame_meta` 私有导入(macos_vpio.py / miniaudio_source.py)——23
+  行纯 DSP,与 wheel 内部状态无关,终态可本地搬入或等 wheel 公开。
+- `_DeviceSelectingCaptureSource` 覆写 `_find_device` / `_make_capture_generator`
+  (miniaudio_source.py)——wheel 基类的采集循环覆写。
+  退役条件:wheel 修复 `_find_device` 调 `capture()` bug + pack_chunk 官方收编
+  三键。合入后删此子类,直接用 `MiniAudioCaptureSource`。
 
 **阶段2 验收余项(需用户在场真机,逐条待办)**——代码已全绿,以下是
 交给未来分身/接手人的待完成任务清单。观察端:`moss apps test sensors/listener`

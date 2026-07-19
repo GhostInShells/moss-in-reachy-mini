@@ -18,6 +18,7 @@ __all__ = [
     "InterjectWordsConfig",
     "StopWordsConfig",
     "AsrHotwordsConfig",
+    "ReactionClassifierConfig",
 ]
 
 # configs 下的听觉打磨区子目录。改这里即整体挪窝,conf_name 随之走。
@@ -90,3 +91,32 @@ class AsrHotwordsConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
         return f"{_HEARING}/asr_hotwords"
+
+
+class ReactionClassifierConfig(ConfigType):
+    """分类器后端连接参数(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。"""
+
+    enabled: bool = Field(
+        default=True,
+        description="是否启用分类器;False 则 classify 恒返回 None(全回退中性模板)。",
+    )
+    url: str = Field(
+        default="http://localhost:11434/api/chat",
+        description="Ollama API 端点。",
+    )
+    model: str = Field(
+        default="qwen2.5:1.5b",
+        description="分类用模型名。改模型前先跑 eval,别凭感觉。",
+    )
+    timeout: float = Field(
+        default=0.6,
+        description="单次分类硬超时(秒)。垫话是来掩盖延迟的,自己不能变成延迟。",
+    )
+    keep_alive: str = Field(
+        default="30m",
+        description="模型常驻内存时长,冷启动 ~9s 会砸在首句垫话上。",
+    )
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return f"{_HEARING}/reaction_classifier"

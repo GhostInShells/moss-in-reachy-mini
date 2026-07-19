@@ -92,6 +92,16 @@ class InterjectPolicy(ABC):
         - "沉默不应和"的性质由 speaking_seconds 推导天然保证,不得绕开。
         """
 
+    @abstractmethod
+    def reset(self) -> None:
+        """话轮结束/作废时清节奏状态,下一轮从零起窗。
+
+        耳核在 UtteranceTopic(或 UtteranceSignal)进入 final/aborted
+        时调用此方法。实现必须重置话轮内累积的所有节奏状态,
+        使下次 decide() 对新话轮从零开始。"非聆听态不触发也不推进"
+        的隐含自清理在此场景不成立——两轮之间可能无人调 decide。
+        """
+
 
 class StopWordMatcher(ABC):
     """停止词匹配(§6.2)——硬停口令,对话控制,最高优先。

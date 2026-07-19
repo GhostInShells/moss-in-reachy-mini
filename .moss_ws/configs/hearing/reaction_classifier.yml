@@ -1,0 +1,13 @@
+# 第一反应分类器后端连接(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。
+# 改这里即改行为,改完需 invalidate ConfigStore 或重启。改模型前先跑 eval。
+
+# 分类器开关;false 则恒回退中性模板,不调后端。
+enabled: true
+# Ollama API 端点(默认本地 11434)。
+url: http://localhost:11434/api/chat
+# 分类模型。qwen2.5:1.5b 速度优先(p50 ~270ms),3b 更准(~500ms)但超预算。
+model: qwen2.5:1.5b
+# 单次分类硬超时(秒)。超过即回退中性模板,不得放松。
+timeout: 0.6
+# 模型常驻内存时长(冷启动 ~9s 会砸在垫话这个场景上)。
+keep_alive: 30m

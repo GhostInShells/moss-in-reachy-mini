@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from ghoshell_moss.contracts.audio import AudioChunk
-from ghoshell_moss.host.speech.capture.miniaudio_capture import _compute_frame_meta
+from ghoshell_moss.host.speech.capture.miniaudio_capture import _compute_frame_meta  # wheel 私有依赖,FEATURE 有记账
 from ghoshell_moss.topics.audio import AudioRuntimeTopic
 
 from framework.audio import RoleAudioTransport
