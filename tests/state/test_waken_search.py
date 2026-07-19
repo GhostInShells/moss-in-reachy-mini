@@ -32,9 +32,10 @@ def _signal_text(sig):
     return "".join(parts)
 
 
-def test_on_idle_person_left_emits_signal_without_search(monkeypatch):
-    """已知的人离开：on_idle 只发一条 <vision> 感知信号（内嵌找人手段引导），
-    不再由 shell 驱动扫视——找不找、怎么找交给 ghost 自主决定。"""
+def test_on_idle_person_left_emits_no_signal(monkeypatch):
+    """person_left 不再产 signal（e0a1aba 收敛视觉 signal：
+    _VISION_DESC 已注释掉 person_left，认识的人离开也不发）；
+    shell 也不驱动扫视——找不找、怎么找交给 ghost 自主决定。"""
     head = MagicMock()
     perceiver = MagicMock()
     tracker = MagicMock()
@@ -62,14 +63,8 @@ def test_on_idle_person_left_emits_signal_without_search(monkeypatch):
 
     asyncio.run(_inner())
 
-    # person_left 只发一条 <vision> 信号，且内嵌找人手段引导
-    assert len(captured) == 1
-    assert captured[0].messages[0].meta.tag == "vision"
-    text = _signal_text(captured[0])
-    assert "从视野中消失了" in text
-    assert "set_idle" in text
-    assert "head_move" in text
-    assert "start_tracking_face" in text
+    # person_left 被 _VISION_DESC 过滤，不发任何 signal
+    assert captured == []
     # Head 上已无扫视方法，shell 不驱动找人
     assert not hasattr(head, "search") or not head.search.called
 
@@ -86,27 +81,48 @@ def _gesture(track_id, name):
     )
 
 
-def _dedup_latest(events):
-    """复刻 on_idle 的按用户粒度取最新逻辑，供单测断言。"""
-    latest = {}
-    for e in events:
-        latest[e.track_id or e.name] = e
-    return list(latest.values())
+def test_on_idle_dedups_events_per_user(monkeypatch):
+    """走真 on_idle：同一 track 的 appeared+left 只保留最新的 left
+    （left 无文案被过滤，故 Alice 完全不出现——若 dedup 坏了 appeared 会存活并发文案），
+    不同 track 各留一条，最终压进同一条 <vision> 信号。"""
+    head = MagicMock()
+    perceiver = MagicMock()
+    tracker = MagicMock()
+    tracker.track_id = ""
+    ws = _make_state(head, perceiver, tracker)
 
+    captured = []
+    monkeypatch.setattr(waken_module.CommandUtil, "send_signal", lambda sig: captured.append(sig))
 
-def test_dedup_keeps_latest_event_per_user():
-    """同一 track 一批里 appeared 后又 left → 只保留最新的 left。"""
-    events = [_appeared("track_1", "Alice"), _left_event("track_1", "Alice")]
-    kept = _dedup_latest(events)
-    assert len(kept) == 1
-    assert kept[0].type == "person_left"
+    drained = [[
+        _appeared("track_1", "Alice"),
+        _left_event("track_1", "Alice"),
+        _gesture("track_2", "Bob"),
+    ]]
+    perceiver.drain_events.side_effect = lambda: drained.pop(0) if drained else []
 
+    async def _inner():
+        async def _idle():
+            await asyncio.sleep(0.05)
+        head.on_idle = _idle
+        task = asyncio.create_task(ws.on_idle())
+        await asyncio.sleep(0.15)
+        if not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
-def test_dedup_separates_distinct_users():
-    """不同 track 各保留一条。"""
-    events = [_appeared("track_1", "Alice"), _gesture("track_2", "Bob")]
-    kept = _dedup_latest(events)
-    assert {e.track_id for e in kept} == {"track_1", "track_2"}
+    asyncio.run(_inner())
+
+    assert len(captured) == 1
+    text = _signal_text(captured[0])
+    # track_1 真 dedup 只留最新的 left（left 无文案），appeared 被丢弃 → Alice 不出现。
+    # 若 dedup 坏了（appeared 存活），这里会出现 "视野中出现了 Alice" 而失败。
+    assert "Alice" not in text
+    # track_2 独立保留
+    assert "Bob 向你张开手掌" in text
 
 
 def test_emit_compresses_batch_into_single_signal(monkeypatch):
@@ -137,18 +153,13 @@ def test_emit_empty_sends_nothing(monkeypatch):
     assert captured == []
 
 
-def test_describe_left_carries_find_person_hint():
-    """已知的人离开：文案客观陈述 + 内嵌中性找人手段引导（非社交祈使）。"""
+def test_describe_left_returns_none():
+    """person_left 已从 _VISION_DESC 摘除（e0a1aba 收敛视觉 signal），
+    认识的人离开也不再产文案——找不找人由 ghost 自主决定。"""
     tracker = MagicMock()
     tracker.track_id = ""
     ws = _make_state(MagicMock(), MagicMock(), tracker)
-    desc = ws._describe(_left_event(name="Alice"))
-    assert desc is not None
-    assert "Alice 从视野中消失了" in desc
-    assert "set_idle" in desc and "head_move" in desc
-    assert "start_tracking_face" in desc and "head_reset" in desc
-    # 保持环境感知性质，不写成对机器人的社交祈使
-    assert "你可以" not in desc
+    assert ws._describe(_left_event(name="Alice")) is None
 
 
 def test_describe_filters_stranger_left_and_tracked_gesture():

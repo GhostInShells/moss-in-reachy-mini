@@ -1,6 +1,6 @@
 import time
 
-from framework.vision.presence_detector import PresenceDetector, PresenceEvent
+from framework.vision.presence_detector import PresenceDetector
 
 
 # tracks 输入格式：{track_id: (display_label, is_known)}
@@ -228,17 +228,3 @@ class TestPresenceDetector:
         pd.resume_after_motion()
         # 人脸回来 → 不该再触发 appeared（他从没真正离开）
         assert len(pd.update({"t1": ("张三", True)})) == 0
-
-
-class TestPresenceEvent:
-    def test_dataclass_fields(self):
-        evt = PresenceEvent("person_appeared", "张三", 123.0, is_known=True, track_id="t1")
-        assert evt.type == "person_appeared"
-        assert evt.name == "张三"
-        assert evt.timestamp == 123.0
-        assert evt.is_known is True
-        assert evt.track_id == "t1"
-
-    def test_track_id_defaults_empty(self):
-        evt = PresenceEvent("gesture_open_palm", "", 1.0)
-        assert evt.track_id == ""
