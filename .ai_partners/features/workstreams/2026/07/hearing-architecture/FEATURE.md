@@ -6,9 +6,9 @@ description: 听觉全链路重构:四层架构 + ArbitrationPort 防腐层,收�
 milestone: null
 priority: P0
 status: in-progress
-status_note: '阶段2 完成+纯化收口: capture 恒只采 primary(议题2 落实, audio_capture 不再读 voice_setup/role
-  拓扑, reachy_present 明确为 listener 侧开关待阶段3 迁移); 部署默认切 VPIO(capture.yml source: vpio,
-  工具已预编译)。tests/hearing 50 绿。待真机: VPIO 自由对话冒烟 + 声纹劣化验证。'
+status_note: '阶段4 policy 抽离完成: 四契约 ABC + reaction(分类器/桶策略)/interject/stop_words/hotwords
+  实现, 数据经 ConfigStore 类型化配置(放弃 mtime 热改); eval 收编 filler_bucket_eval 评活 policy 层。tests/hearing
+  78 绿。待: eval Ollama 实跑 + 阶段3 recognize 重写 + 阶段5 arbitration_adapter 收拢 + PR#40 后删死代码。'
 title: Hearing Architecture
 updated: '2026-07-19'
 ---
@@ -67,8 +67,8 @@ updated: '2026-07-19'
   听觉两核(filler/fast_command;greeting 经议题9 裁定不属听觉域,另行重设计)。机体相关源(reachy webrtc)留在机体层经
   AudioSource 契约接入。
 - **四层分层**:capture(纯 IO+AEC+闸门) / recognize(PCM→事实,零策略) /
-  nuclei(事实→仲裁意图,薄) / policy(意图桶、垫话、应和节奏、热词——数据驱动可热改,
-  ★打磨区★)。层间只经 contracts/ 通信,禁止跨层 import。
+  nuclei(事实→仲裁意图,薄) / policy(意图桶、垫话、应和节奏、热词——数据驱动,
+  经 ConfigStore 类型化配置,★打磨区★)。层间只经 contracts/ 通信,禁止跨层 import。
 - **ArbitrationPort 防腐层是方案支点**:wheel 没有打断原语是现实,所有依赖其内部实现的写法(强度魔法数、
   FATAL 绕死锁、absorb 改名)必须全部集中在 `arbitration_adapter.py` 一个文件,上层只说
   `port.declare_barge_in()`。wheel 出原语后整文件替换,四处内部依赖写法同时退役。
@@ -174,6 +174,44 @@ updated: '2026-07-19'
 
 ## Implementation Notes
 
+### 阶段4 policy 抽离完成(2026-07-19,代码全绿,eval 待 Ollama 实跑)
+
+**落地物**(库代码 `src/framework/hearing/policy/`,数据 `.moss_ws/configs/hearing/`,eval `.moss_ws/scripts/filler_bucket_eval/`):
+
+- `contracts/policy.py` — 四契约 ABC(耳核-facing 稳定接口):StopWordMatcher.match /
+  InterjectPolicy.decide / ReactionPolicy.render / HotwordProvider.hotwords +
+  InterjectDecision NamedTuple。桶几维/换生成式核零感知,签名不变。
+- `policy/config.py` — 四个类型化 ConfigType 模型(ReactionBucketsConfig /
+  InterjectWordsConfig / StopWordsConfig / AsrHotwordsConfig),conf_name() 内部
+  解析路径,policy 代码零绝对路径。
+- `policy/reaction/` — ReactionClassifier ABC(text→桶 CODE,永不生成文本=方案A
+  安全性质)、QwenReactionClassifier(本地 Qwen,0.6s 硬超时,与生产同实现)、
+  BucketReactionPolicy(分类→查桶→渲染 opening_logos CTML,speaker 前置 pin,
+  无机体 mode 省 emotion 标签,失败回退中性池)。
+- `policy/interject/` — WordPoolInterjectPolicy(时长+ghost 状态→是否应和+词,
+  节奏窗+防连抽,非聆听态不触发)。
+- `policy/stop_words.py` + `policy/hotwords.py` — SubstringStopWordMatcher
+  (归一化去标点子串匹配)、MergedHotwordProvider(asr_hotwords + 停止词单向并入,
+  去重保序)。
+- 数据经 ConfigStore 读取并缓存(**放弃 mtime 热改**:LocalConfigStore 缓存到
+  invalidate 为止,自建 mtime 通知与其语义打架)。
+- 测试:`tests/hearing/policy/` 走真 ConfigStore 读实盘 yml(真链路原则),
+  分类器用 stub 不依赖 Ollama;tests/hearing 共 78 绿。
+- eval 收编:`.moss_ws/scripts/filler_bucket_eval/` 从死的 filler_audio_nucleus
+  转向评**活 policy 层**——ConfigStore 读实盘 reaction_buckets.yml + 生产同款
+  QwenReactionClassifier,23 细桶标注按 C5_MAP 归一到 5 生产桶再比对,20s eval
+  超时(量分类器质量本身、延迟单独成轴),输出准确率/分桶/混淆对/p50p90max/错例,
+  带 C5_MAP↔实盘桶漂移守卫。离线核对:5 桶零漂移、115 条数据集正常加载;
+  端到端 classify 待本地 Ollama 实跑。
+
+**实施期裁决**:
+
+1. **eval 是运维资产,留 `.moss_ws/scripts/`,不进 framework 包**(用户纠正:
+   曾误建 src/framework/hearing/policy/reaction/eval/,已删)——运行时不 import。
+2. **生产桶收敛到 5 桶(WORK/POS/NEG/WOW/SOCIAL)**;标注集保留 23 细桶语气
+   分辨力,跑分时归一,生产桶改粒度只同步 dataset.py 的 C5_MAP。
+3. 议题7 定稿里的「mtime 热改」落地时放弃,四层 docstring + 本文档同步更正。
+
 ### 阶段2 capture 平移 + VPIO 完成(2026-07-19,代码全绿,待真机验收)
 
 **落地物**(库代码 `src/framework/hearing/capture/`,装配 `.moss_ws/apps/sensors/audio_capture/main.py`):
@@ -270,13 +308,14 @@ updated: '2026-07-19'
 
 落地顺序(增量,每步系统可运行;1/2/4 可并行,3 依赖 1,5 最后):
 
-1. 立 contracts/ + 删死代码(framework/listener 整包、sync 版协议;mic_hub 待
-   recorder_worker 改订 audio/pcm/{role} 流后删)
-2. capture/ 平移(gate、现有 source)+ macos_vpio 新增
-3. recognize/ 重写(唯一真正的重写)——用录音 fixture 直喂 pipeline 做迁移等价性验证,
+1. ✅ 立 contracts/ + 删死代码(framework/listener 整包、sync 版协议;mic_hub 待
+   recorder_worker 改订 audio/pcm/{role} 流后删——contracts 已立,删死代码待 PR#40 闸门)
+2. ✅ capture/ 平移(gate、现有 source)+ macos_vpio 新增(阶段2 完成,待真机验收)
+3. ⬜ recognize/ 重写(唯一真正的重写)——用录音 fixture 直喂 pipeline 做迁移等价性验证,
    遵循真链路测试原则,不 mock 框架内部
-4. policy/ 抽离——桶/垫话/词池进 yml,eval 收编 filler_bucket_eval,nuclei 变薄
-5. arbitration_adapter 收拢——四处 wheel 内部依赖写法搬进一个文件,行为不变纯位置收敛
+4. ✅ policy/ 抽离——桶/垫话/词池进 yml,eval 收编 filler_bucket_eval,nuclei 变薄
+   (阶段4 完成,四契约 ABC + 三实现 + ConfigStore 配置;eval 待 Ollama 实跑,nuclei 变薄随阶段3)
+5. ⬜ arbitration_adapter 收拢——四处 wheel 内部依赖写法搬进一个文件,行为不变纯位置收敛
 
 保留不动的正确决断:源头闸门 mic_gate(静音=物理断流)、role 后缀流隔离、
 ASR 后端契约、逐句 try + 静音超时合成 final(2026-07-17 故障学来,测试已钉住)、
