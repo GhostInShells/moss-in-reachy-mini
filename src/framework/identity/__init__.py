@@ -9,6 +9,7 @@ from framework.identity.recognizer import Recognizer
 from framework.identity.registry import PersonRef, PersonRegistry
 from framework.identity.service import IdentityService, IdentityServiceProvider
 from framework.identity.channel import IdentityChannel, identity_chan
+from framework.identity.voice_recognizer import VoiceRecognizer
 
 __all__ = [
     "Encounter",
@@ -25,4 +26,5 @@ __all__ = [
     "IdentityServiceProvider",
     "IdentityChannel",
     "identity_chan",
+    "VoiceRecognizer",
 ]

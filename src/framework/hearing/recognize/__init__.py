@@ -6,3 +6,12 @@
 落地于阶段3(唯一真正的重写,录音 fixture 做迁移等价性验证)。
 详见 design/recognize-pipeline.md。
 """
+from framework.hearing.recognize.pipeline import ChunkReader, UtterancePipeline
+from framework.hearing.recognize.turn_policy import AdaptiveThresholdPolicy, SilenceThresholdPolicy
+
+__all__ = [
+    "UtterancePipeline",
+    "ChunkReader",
+    "SilenceThresholdPolicy",
+    "AdaptiveThresholdPolicy",
+]

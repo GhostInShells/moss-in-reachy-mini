@@ -9,14 +9,17 @@ from typing import AsyncIterable
 
 import numpy as np
 
+from ghoshell_moss.contracts.asr import ASR, ASRResult
+
 from framework.hearing.contracts.arbitration import ArbitrationPort
-from framework.hearing.contracts.asr import ASRResult, StreamingASR, TurnDecision, TurnPolicy
+from framework.hearing.contracts.asr import TurnDecision, TurnPolicy
 from framework.hearing.contracts.speaker import (
     SpeakerAttribution,
     SpeakerAttributor,
     UtteranceAudio,
 )
 from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.hearing.recognize.turn_policy import SilenceThresholdPolicy
 
 from tests.hearing.suites.arbitration_port_suite import ArbitrationPortContractSuite
 from tests.hearing.suites.speaker_attributor_suite import SpeakerAttributorContractSuite
@@ -53,7 +56,7 @@ class TestTurnPolicySuiteSelfCheck(TurnPolicyContractSuite):
 
 # —— StreamingASR:脚本化后端替身 ——
 
-class _ScriptedASR(StreamingASR):
+class _ScriptedASR(ASR):
     async def recognize(self, audio_chunks) -> AsyncIterable[ASRResult]:
         async for _ in audio_chunks:
             pass
@@ -65,7 +68,7 @@ class _ScriptedASR(StreamingASR):
 
 
 class TestStreamingASRSuiteSelfCheck(StreamingASRContractSuite):
-    def make_asr(self) -> StreamingASR:
+    def make_asr(self) -> ASR:
         return _ScriptedASR()
 
     async def _chunks(self) -> AsyncIterable[np.ndarray]:
@@ -133,3 +136,15 @@ class _RecordingPort(ArbitrationPort):
 class TestArbitrationPortSuiteSelfCheck(ArbitrationPortContractSuite):
     def make_port(self) -> ArbitrationPort:
         return _RecordingPort()
+
+
+# -- 真 S0 实现过契约套件(非替身,是产品代码) --
+
+class TestSilenceThresholdPolicy(TurnPolicyContractSuite):
+    """S0 判停策略通过契约套件——证明基线实现满足全部不变式。"""
+
+    def make_policy(self) -> TurnPolicy:
+        return SilenceThresholdPolicy(silence_threshold=0.1)
+
+    def long_silence_seconds(self) -> float:
+        return 0.2  # 加速测试

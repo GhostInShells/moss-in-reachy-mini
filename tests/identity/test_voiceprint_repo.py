@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 
 from framework.identity.registry import PersonRef, PersonRegistry
-from framework.speaker.recognizer import VoiceRecognizer
-from framework.speaker.voiceprint_repo import (
+from framework.identity import VoiceRecognizer
+from framework.hearing.recognize.attribution.voiceprint_repo import (
     RecognizerVoiceprintRepository,
     VoiceprintProfile,
 )

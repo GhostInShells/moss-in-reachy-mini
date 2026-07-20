@@ -9,7 +9,8 @@ from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.speaker import (
+from framework.hearing.contracts.speaker import UtteranceAudio
+from framework.hearing.recognize.attribution import (
     MIN_VOICED_SEC,
     InMemoryVoiceprintRepository,
     NullEmbeddingBackend,
@@ -17,7 +18,6 @@ from framework.speaker import (
     SpeakerEmbeddingBackend,
     SpeakerIdentityService,
     SpeakerIndex,
-    UtteranceAudio,
     VoiceprintProfile,
     trim_to_voiced,
 )

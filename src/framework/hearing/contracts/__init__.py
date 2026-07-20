@@ -3,7 +3,7 @@
 层间只经本包通信(topic + abc.ABC),禁止跨层 import。
 """
 from framework.hearing.contracts.arbitration import ArbitrationPort
-from framework.hearing.contracts.asr import ASRResult, StreamingASR, TurnDecision, TurnPolicy
+from framework.hearing.contracts.asr import ASR, ASRResult, TurnDecision, TurnPolicy
 from framework.hearing.contracts.audio import PcmChunk, PcmFormat, pack_chunk_v2, unpack_chunk_v2
 from framework.hearing.contracts.policy import (
     HotwordProvider,
@@ -18,8 +18,8 @@ from framework.hearing.contracts.utterance import HearingSpeechTopic, UtteranceT
 
 __all__ = [
     "ArbitrationPort",
+    "ASR",
     "ASRResult",
-    "StreamingASR",
     "TurnDecision",
     "TurnPolicy",
     "PcmChunk",

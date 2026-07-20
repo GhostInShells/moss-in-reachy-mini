@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from framework.identity.registry import PersonRef, PersonRegistry
-from framework.speaker.recognizer import VoiceRecognizer
+from framework.identity.voice_recognizer import VoiceRecognizer
 
 
 @pytest.fixture

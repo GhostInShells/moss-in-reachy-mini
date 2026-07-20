@@ -3,7 +3,7 @@ import threading
 import time
 
 import main as listener_main
-from framework.speaker import UtteranceAudio
+from framework.hearing.contracts.speaker import UtteranceAudio
 
 import numpy as np
 import pytest

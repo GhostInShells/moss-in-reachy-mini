@@ -28,18 +28,13 @@ import numpy as np
 import pytest
 import websockets
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import volcengine_ctx_asr  # noqa: E402
-from volcengine_ctx_asr import (  # noqa: E402
+from framework.hearing.recognize.backends import volcengine_ctx_asr
+from framework.hearing.recognize.backends.volcengine_ctx_asr import (
     ContextualVolcengineASR,
     ContextualVolcengineASRConfig,
     _true_server_error,
 )
-from ghoshell_moss.host.speech.volcengine_asr.protocol import _Protocol  # noqa: E402
+from ghoshell_moss.host.speech.volcengine_asr.protocol import _Protocol
 
 pytestmark = pytest.mark.asyncio
 
@@ -118,10 +113,12 @@ async def _collect(asr, audio):
     return [r async for r in asr.recognize(audio)]
 
 
-def _make_asr(enable_context: bool = True) -> ContextualVolcengineASR:
+def _make_asr(with_context: bool = True) -> ContextualVolcengineASR:
+    cfg = ContextualVolcengineASRConfig(
+        hotwords=["莫斯"] if with_context else [],
+    )
     return ContextualVolcengineASR(
-        config=ContextualVolcengineASRConfig(hotwords=["莫斯"]),
-        enable_context=enable_context,
+        config=cfg,
         logger=logging.getLogger("test_vasr"),
     )
 
@@ -149,11 +146,11 @@ async def test_server_error_never_escapes_recognize(monkeypatch):
 
 
 async def test_server_error_without_context_yields_empty_final(monkeypatch):
-    """enable_context=False：一条连接失败即丢句，不降级、不抛异常。"""
+    """config 无上下文：一条连接失败即丢句，不降级、不抛异常。"""
     used = _patch_connect(
         monkeypatch, [_FakeWS([_error_frame(45000001, {"error": "x"})])]
     )
-    results = await _collect(_make_asr(enable_context=False), _audio())
+    results = await _collect(_make_asr(with_context=False), _audio())
 
     assert len(used) == 1
     assert results[-1].is_final and results[-1].text == ""

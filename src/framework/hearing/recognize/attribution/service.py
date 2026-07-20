@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import uuid
 
-from framework.speaker.contracts import SpeakerAttribution, UtteranceAudio
-from framework.speaker.embedding import SpeakerEmbeddingBackend
-from framework.speaker.speaker_index import SpeakerIndex
-from framework.speaker.voiceprint_repo import (
+from framework.hearing.contracts.speaker import SpeakerAttribution, UtteranceAudio
+from framework.hearing.recognize.attribution.embedding import SpeakerEmbeddingBackend
+from framework.hearing.recognize.attribution.speaker_index import SpeakerIndex
+from framework.hearing.recognize.attribution.voiceprint_repo import (
     NullVoiceprintRepository,
     VoiceprintRepository,
 )

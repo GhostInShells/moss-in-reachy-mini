@@ -1,0 +1,19 @@
+# FunASR WebSocket 连接配置(2026-07-20 收编,原 env FUNASR_WS_URI/FUNASR_STABLE_TICKS 等退役)。
+# 改这里即改行为,改完需 invalidate ConfigStore 或重启。
+
+# Fun-ASR-Nano realtime WS 服务地址。$FUNASR_WS_URI 从环境变量取值,也可写死。
+uri: $FUNASR_WS_URI
+# 强制语言(Chinese/English/Japanese/粤语等),空=自动。
+language: ""
+# 逗号分隔的热词,per-connection 下发。空=不设热词。
+hotwords: ""
+# partial 连续 N 个解码周期不变时提前定稿(~1s/周期);0 关掉,pure server-VAD(等 ~2s)。
+stable_ticks: 1
+# WebSocket 握手超时(秒)。
+connect_timeout: 5.0
+# START 后等 started 事件的超时(秒)。
+started_timeout: 5.0
+# STOP 后排空最终解码的超时(秒)。
+stop_drain_timeout: 3.0
+# 连接失败/丢句后的退避(秒),防重试循环热转。
+connect_fail_backoff: 1.0

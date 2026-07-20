@@ -1,8 +1,7 @@
 """声纹 embedding 抽象 + 静音门。
 
 本文件**不依赖 speechbrain/torch**——只放协议、空实现、纯 numpy 的静音/能量
-裁剪。真正的 ECAPA 实现隔离在 ``ecapa_backend.py``，这样 ``import
-framework.speaker`` 不会拉起 torch，核心逻辑也能脱离重依赖单测。
+裁剪。真正的 ECAPA 实现隔离在 ``ecapa_backend.py``。
 
 静音门是 Phase 0 的硬结论：真实 VAD 窗带首尾静音会把 embedding 拖向噪声，
 同人/异人余弦不可分(gap −0.156 → 裁剪后 +0.002)。必须先裁剪、再设最短
@@ -16,7 +15,7 @@ from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.speaker.contracts import UtteranceAudio
+from framework.hearing.contracts.speaker import UtteranceAudio
 
 # 静音裁剪 / 最短时长门参数(Phase 0 校准)。
 FRAME_MS = 20

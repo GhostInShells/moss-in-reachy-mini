@@ -1,9 +1,9 @@
-"""识别契约:流式 ASR 后端 + 判停 TurnPolicy(议题3 定稿,design/turn-policy.md)。
+"""识别契约:ASR 后端 + 判停 TurnPolicy(议题3 定稿,design/turn-policy.md)。
 
 架构支点:**后端 final 降格为 segment,TurnPolicy 拼装 turn**。
 
 现状病(对齐表 #11):判停语义长在每个后端里——volc 靠服务端 700ms 静音强切、
-funasr 靠 stable-ticks、qwen 靠能量 VAD。换后端 = 换对话节奏。
+funasr 靠 stable-ticks。换后端 = 换对话节奏。
 
 从此三个后端只是 segment 供应商,对话节奏完全由 TurnPolicy 决定:判"未完"
 则持住 segment 与下一段拼接(volc 强切从病变无害),判"完成"则拼接文本作为
@@ -11,33 +11,23 @@ funasr 靠 stable-ticks、qwen 靠能量 VAD。换后端 = 换对话节奏。
 
 策略三档可插拔:S0 统一静音阈值(基线/对照组)→ S1 语义自适应阈值(首选)
 → S2 音频原生 EOU 模型(二期)。评测指标:抢话率 × 尾延迟 p50/p90。
+
+后端直接使用 wheel ``ghoshell_moss.contracts.asr.ASR``,不额外包装。
+热词/上下文是构造时 config,不是运行时方法。
 """
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from typing import NamedTuple
 
-from ghoshell_moss.contracts.asr import ASR, ASRResult
+from ghoshell_moss.contracts.asr import ASR, ASRResult  # noqa: F401 — re-export
 
 __all__ = [
+    "ASR",
     "ASRResult",
-    "StreamingASR",
     "TurnDecision",
     "TurnPolicy",
 ]
-
-
-class StreamingASR(ASR, ABC):
-    """流式 ASR 后端契约——segment 供应商,不做判停。
-
-    继承 wheel ASR(保留不动的正确决断):音频流入,ASRResult 流出,
-    is_final=True 的尾包在本架构中语义为 **segment 结束**,不是轮次结束——
-    轮次(turn)由 TurnPolicy 拼装。后端不得内置任何"用户说完了"的策略参数。
-    """
-
-    def update_context(self, hotwords: list[str]) -> None:
-        """注入识别提示热词(专名/术语,来自 policy 层 asr_hotwords.yml +
-        PersonRegistry 人名运行时合并)。不支持热词的后端保持默认空实现。"""
 
 
 class TurnDecision(NamedTuple):

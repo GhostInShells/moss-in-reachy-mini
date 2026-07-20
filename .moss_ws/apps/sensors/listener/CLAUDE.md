@@ -87,8 +87,8 @@ startup by `voice_setup.yml asr_backend` (env `LISTENER_ASR_BACKEND` overrides):
   client promotes a partial unchanged for `FUNASR_STABLE_TICKS` consecutive
   decode replies (~1s apart) to the final — default 1, set 0 for pure
   server-VAD lock. Config: `FUNASR_WS_URI`
-  (default `ws://192.168.1.14:8000`), `LANGUAGE` (shared with qwen, mapped
-  Chinese→中文, unknown values pass through), `FUNASR_HOTWORDS` (comma-sep,
+  (default `ws://192.168.1.14:8000`), `LANGUAGE` (mapped Chinese→中文,
+  unknown values pass through), `FUNASR_HOTWORDS` (comma-sep,
   T2-6: merged with — not replacing — the default hotword list: registered
   person names + project terms 莫斯/MOSS/Ghost/CTML/Reachy/Reachy Mini/
   nucleus/channel/Matrix/mindflow/Cell +
@@ -98,10 +98,6 @@ startup by `voice_setup.yml asr_backend` (env `LISTENER_ASR_BACKEND` overrides):
 - `volcengine` — cloud streaming ASR (`VolcengineASR`; needs
   `VOLCENGINE_BM_ASR_APPID/TOKEN`, else 401). Server-side VAD splits
   utterances; partials carry text.
-- `qwen` — on-device Qwen3-ASR (`QwenASR` in `qwen_asr_engine.py`). No real
-  streaming on Mac (needs vLLM), so it does its own energy-VAD segmentation
-  inside `recognize()`; SPEECH_STARTED fires at VAD onset with **empty** text,
-  the transcript arrives with the final.
 
 All implement `ghoshell_moss.contracts.asr.ASR`, so `main.py` below the backend
 construction is backend-agnostic: TTS gating, ECAPA speaker attribution and
@@ -177,14 +173,13 @@ free.
   非空 logos) t0 说短应和 (嗯/对/是的, 词池禁含停止热词子串), 全程走
   mindflow 仲裁。`LISTENER_BACKCHANNEL_ENABLE=0`
   关闭。Pacer 单测: `tests/test_backchannel_pacer.py`。
-- `LANGUAGE=Chinese|English` forces the qwen/funasr backend's language (else auto).
-- qwen VAD knobs live at the top of `qwen_asr_engine.py`.
+- `LANGUAGE=Chinese|English` forces the funasr backend's language (else auto).
 
 ### volcengine 上下文注入
 
 wheel 里的 `VolcengineASR` 发给火山的初始化请求写死、不带任何上下文,人名/领域词/
-机器人名字经常识别错。本 app 用 `volcengine_ctx_asr.py::ContextualVolcengineASR` 替代它,
-在 `request.corpus` 下注入上下文(wheel 由 uv sync 管理,不在 app 里改它):
+机器人名字经常识别错。本 app 用 `ContextualVolcengineASR` (继承 wheel 的
+`VolcengineASR`)替代它,在 `request.corpus` 下注入上下文:
 
 - **热词/人名**:启动时从 PersonRegistry 已注册人名 + `LISTENER_ASR_HOTWORDS`(逗号分隔,
   机器人名字也放这里)收集,写入 `corpus.context` 的 `hotwords`。
@@ -194,12 +189,12 @@ wheel 里的 `VolcengineASR` 发给火山的初始化请求写死、不带任何
   只作用于未注册的 __content__ 路径),context 只有用户单侧发言。若要补 ghost 侧,可在
   `PatchedTTSSpeech` 挂发布钩子。
 - **纠错词/预建热词表**:`correct_words`(代码内配)与 `LISTENER_ASR_BOOSTING_TABLE_ID`。
-- `LISTENER_ASR_ENABLE_CONTEXT=0` 整体关闭,回退为不带 corpus 的原始请求。
+- 上下文注入由 config 内容驱动:设了 hotwords/boosting_table_id/recent_dialogue 就发,
+  不设就不发;不再需要独立开关。
 
 火山 `corpus.context` 的精确 schema 来自二手资料(官方域名不可达),故做了降级兜底:带
 context 的连接若在**产出任何文本前**收到 server error,会自动**用缓冲的音频不带 context
 重连一次**,识别不会因 context 格式问题整体挂掉。真机联调若见 server error,按火山真实
-响应微调 `volcengine_ctx_asr.py::_build_corpus` 的 JSON 结构即可。单测在 `tests/`,纯离线。
+响应微调 `_build_corpus` 的 JSON 结构即可。单测在 `tests/`,纯离线。
 
-Deps (torch / qwen-asr) come from the workspace `qwen_asr` extra — no per-app
-pyproject. See workstream `local-qwen-asr` for the design rationale.
+Deps (torch) come from the workspace extra — no per-app pyproject.

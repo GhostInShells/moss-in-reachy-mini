@@ -1,0 +1,13 @@
+# Listener 部署开关 (app sensors/listener 的 listener_config:ListenerConfig)
+# 原 voice_setup.yml 的三字段, 现只影响 listener, 迁入 hearing/ 目录。
+
+# 是否有 ambient 通道(原 reachy_present)。
+# true = 双通道识别(primary + ambient); false = 只跑 primary。
+ambient_channel: false
+
+# ASR 后端: funasr(5090 流式 WS, 团队标配) / volcengine(需 VOLCENGINE_BM_ASR_*)
+asr_backend: volcengine
+
+# TTS 播放时是否屏蔽麦克风。false = 播放中也听(基3 能喊「停下」);
+# 无私有麦、回声严重的部署设 true。
+tts_gate: false

@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.speaker.recognizer import VoiceRecognizer
+from framework.identity import VoiceRecognizer
 
 
 @dataclass

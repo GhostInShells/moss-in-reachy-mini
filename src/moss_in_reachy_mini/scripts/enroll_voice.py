@@ -33,10 +33,10 @@ from ghoshell_moss.contracts import LocalWorkspace, Storage
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
-from framework.speaker.contracts import UtteranceAudio
-from framework.speaker.ecapa_backend import EcapaEmbeddingBackend
-from framework.speaker.embedding import SpeakerEmbeddingBackend
-from framework.speaker.recognizer import VoiceRecognizer
+from framework.hearing.contracts.speaker import UtteranceAudio
+from framework.hearing.recognize.attribution.ecapa_backend import EcapaEmbeddingBackend
+from framework.hearing.recognize.attribution.embedding import SpeakerEmbeddingBackend
+from framework.identity import VoiceRecognizer
 
 # .moss_ws 在仓库根目录下；本文件路径为 src/moss_in_reachy_mini/scripts/enroll_voice.py
 _MOSS_WS = Path(__file__).resolve().parents[3] / ".moss_ws"

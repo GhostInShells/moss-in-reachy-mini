@@ -1,29 +1,18 @@
-"""带上下文的火山大模型 ASR（listener app 自包含实现）。
+"""带上下文的火山大模型 ASR——继承 wheel ``VolcengineASR``，注入上下文 + 错误韧性。
 
-wheel 里的 ``ghoshell_moss.host.speech.volcengine_asr`` 发给火山的初始化请求
-写死、不带任何上下文，人名/领域词/机器人名字经常识别错。本模块在 app 内实现一个
-``ContextualVolcengineASR``，在 ``request.corpus`` 下注入：
+在 ``request.corpus`` 下注入:
 
   - ``corpus.context`` —— 内联热词 / 纠错词 / 最近对话（JSON 字符串）
   - ``corpus.boosting_table_id`` —— 控制台预建热词表 ID（可选）
 
-除 init 请求组装外，其余协议逻辑（建连、发音频、收结果、解包）全部复用 wheel 的
-``volcengine_asr.protocol`` 公共函数，不改 wheel（wheel 由 uv sync 管理，改了会被覆盖）。
-
-火山 ``corpus.context`` 的精确 schema 来自二手资料、官方文档域名当前不可达，故：
-上下文可通过 ``LISTENER_ASR_ENABLE_CONTEXT`` 关闭；带 context 建连若在**尚未产出任何
-文本前**收到 server error，会自动**降级为不带 context 重连一次**，保证识别不因 context
-格式问题整体挂掉。
+上下文由 config 内容驱动（有则发，无则不发），不再需要独立开关。带 context 建连
+若在**尚未产出任何文本前**收到 server error，自动**降级为不带 context 重连一次**。
 
 错误契约对齐 funasr（volcengine-asr-resilience）：异常永不穿出 ``recognize()``——
-任何失败（建连失败 / server error / 降级重连仍失败）都在内部日志报错 + backoff
-~1s（防 main.py 重试热转）+ yield 空 final 收尾，丢这一句、pipeline 活着。
+任何失败都在内部日志报错 + backoff ~1s + yield 空 final 收尾。
 
-连接生命周期（第二阶段，真机错误码定案）：**懒建连**——等第一帧音频到手再
-connect + init。火山对不发音频的连接有 packet 等待超时（45000081，实测 ~10-15s），
-ptt 按键前 / 对话间隙的零 PCM 期不能挂着云端连接。收尾帧发**合法空 gzip**：wheel
-``gzip_compress(b"")`` 对空输入短路返回 ``b""``，帧头却标 GZIP，服务端 ungzip EOF
-报 45000000 拒帧。
+连接生命周期：**懒建连**——等第一帧音频到手再 connect + init（45000081 对策）。
+收尾帧发**合法空 gzip**（45000000 回归修复）。
 """
 import asyncio
 import gzip
@@ -36,8 +25,8 @@ import websockets
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_common.helpers import uuid
 
-from ghoshell_moss.contracts.asr import ASR, ASRResult
-from ghoshell_moss.host.speech.volcengine_asr import VolcengineASRConfig
+from ghoshell_moss.contracts.asr import ASRResult
+from ghoshell_moss.host.speech.volcengine_asr import VolcengineASR, VolcengineASRConfig
 from ghoshell_moss.host.speech.volcengine_asr.protocol import (
     ResponseMessageType,
     connect,
@@ -110,13 +99,11 @@ def _build_corpus(cfg: ContextualVolcengineASRConfig) -> dict:
     return corpus
 
 
-def create_init_request(
-    uid: str, config: ContextualVolcengineASRConfig, *, with_context: bool
-) -> bytes:
-    """构造带（或不带）corpus 的 full-client 初始化请求。
+def create_init_request(uid: str, config: ContextualVolcengineASRConfig) -> bytes:
+    """构造 full-client 初始化请求。
 
-    与 wheel ``protocol.create_init_request`` 等价，仅在 ``with_context`` 时于
-    ``request`` 下追加 ``corpus``。
+    与 wheel ``protocol.create_init_request`` 等价，仅当 config 有上下文内容
+    (热词/纠错词/对话/boosting_table_id)时在 ``request`` 下追加 ``corpus``。
     """
     request: dict = {
         "model_name": config.model_name,
@@ -125,10 +112,9 @@ def create_init_request(
         "force_to_speech_time": 1000,
         "show_utterances": True,
     }
-    if with_context:
-        corpus = _build_corpus(config)
-        if corpus:
-            request["corpus"] = corpus
+    corpus = _build_corpus(config)
+    if corpus:
+        request["corpus"] = corpus
 
     payload = {
         "user": {"uid": uid},
@@ -197,33 +183,17 @@ def _true_server_error(data: bytes) -> tuple[int, str]:
     return code, payload.decode("utf-8", errors="replace")
 
 
-class ContextualVolcengineASR(ASR):
-    """火山大模型 ASR + 上下文注入。每次 recognize 独立建立 WebSocket 连接。"""
+class ContextualVolcengineASR(VolcengineASR):
+    """火山大模型 ASR + 上下文注入 + 错误韧性。每次 recognize 独立建 WebSocket 连接。"""
 
     def __init__(
         self,
         config: ContextualVolcengineASRConfig,
         *,
-        enable_context: bool = True,
         logger: Optional[LoggerItf] = None,
     ):
-        self._config = config
-        self._enable_context = enable_context
-        self._logger = logger or logging.getLogger("moss")
+        super().__init__(config, logger=logger)
         self._log_prefix = "[ContextualVolcengineASR]"
-        self._closed = False
-
-    def update_context(
-        self,
-        *,
-        hotwords: Optional[list[str]] = None,
-        recent_dialogue: Optional[list[str]] = None,
-    ) -> None:
-        """刷新动态上下文。listener 每轮 recognize 前调用。"""
-        if hotwords is not None:
-            self._config.hotwords = hotwords
-        if recent_dialogue is not None:
-            self._config.recent_dialogue = recent_dialogue
 
     async def recognize(
         self,
@@ -231,8 +201,6 @@ class ContextualVolcengineASR(ASR):
     ) -> AsyncIterable[ASRResult]:
         if self._closed:
             raise RuntimeError("ASR is closed")
-
-        with_context = self._enable_context
 
         # audio_chunks 是一次性生成器；带 context 尝试若要降级重连，需要把音频重放，
         # 故边喂边缓冲这一句。缓冲只在真正触发降级时用到，识别结束即释放。
@@ -249,32 +217,48 @@ class ContextualVolcengineASR(ASR):
         # 服务端持续拒绝时会热转）+ 空 final 收尾，pipeline 活着。
         try:
             try:
-                async for result in self._recognize_once(_buffering(), with_context):
+                async for result in self._recognize_once(_buffering()):
                     yield result
                 return
             except _ServerError as e:
-                if not with_context:
+                if not _build_corpus(self._config):
                     raise
                 if e.code in _NO_CONTEXT_RETRY_CODES:
-                    # 超时/协议类错误与 context 无关，去 context 重试无意义
-                    # 且重放路径会放大故障——直接丢句。
                     raise
 
             # 带 context 失败且尚未产出文本：降级为不带 context 重连一次，
-            # 重放缓冲的音频。
+            # 重放缓冲的音频。临时清空 config 上下文字段，重试后恢复。
             self._logger.warning(
                 "%s server error with context — retrying once WITHOUT context (%d buffered chunks)",
                 self._log_prefix,
                 len(buffered),
             )
+            saved = (
+                self._config.hotwords,
+                self._config.correct_words,
+                self._config.recent_dialogue,
+                self._config.boosting_table_id,
+            )
+            self._config.hotwords = []
+            self._config.correct_words = {}
+            self._config.recent_dialogue = []
+            self._config.boosting_table_id = ""
 
             async def _replay() -> AsyncIterable[np.ndarray]:
                 for chunk in buffered:
                     yield chunk
 
-            async for result in self._recognize_once(_replay(), False):
-                yield result
-            return
+            try:
+                async for result in self._recognize_once(_replay()):
+                    yield result
+                return
+            finally:
+                (
+                    self._config.hotwords,
+                    self._config.correct_words,
+                    self._config.recent_dialogue,
+                    self._config.boosting_table_id,
+                ) = saved
         except _ServerError:
             # 真实错误码/错误 JSON 已由 _receive_loop 打过日志。
             self._logger.error(
@@ -290,7 +274,6 @@ class ContextualVolcengineASR(ASR):
     async def _recognize_once(
         self,
         audio_chunks: AsyncIterable[np.ndarray],
-        with_context: bool,
     ) -> AsyncIterable[ASRResult]:
         # 懒建连（45000081 对策）：火山对不发音频的连接有 packet 等待超时
         # （实测 ~10-15s），ptt 按键前 / 对话间隙的零 PCM 期不能挂着云端连接。
@@ -312,11 +295,12 @@ class ContextualVolcengineASR(ASR):
                 yield chunk
 
         connection_id = uuid()
+        has_context = bool(_build_corpus(self._config))
         self._logger.info(
             "%s starting recognition (first audio ready), connection=%s, context=%s",
             self._log_prefix,
             connection_id,
-            with_context,
+            has_context,
         )
 
         result_queue: asyncio.Queue[Optional[ASRResult]] = asyncio.Queue()
@@ -325,7 +309,7 @@ class ContextualVolcengineASR(ASR):
         yielded_text = False
 
         async with await connect(self._config, connection_id) as ws:
-            await ws.send(create_init_request(connection_id, self._config, with_context=with_context))
+            await ws.send(create_init_request(connection_id, self._config))
 
             send_task = asyncio.create_task(self._send_loop(ws, _chained(), connection_id))
             receive_task = asyncio.create_task(
@@ -438,23 +422,3 @@ class ContextualVolcengineASR(ASR):
             )
         finally:
             await result_queue.put(None)
-
-    def _parse_result(self, payload: str) -> Optional[ASRResult]:
-        try:
-            data = json.loads(payload)
-            text = data.get("result", {}).get("text", "")
-            utterances = data.get("result", {}).get("utterances", [])
-            is_final = any(bool(u.get("definite", False)) for u in utterances)
-            return ASRResult(text=text, is_final=is_final)
-        except Exception as e:
-            self._logger.warning(
-                "%s failed to parse result: %s, payload=%s",
-                self._log_prefix,
-                e,
-                payload[:200],
-            )
-            return None
-
-    async def close(self) -> None:
-        self._closed = True
-        self._logger.info("%s closed", self._log_prefix)

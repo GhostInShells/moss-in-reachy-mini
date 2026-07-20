@@ -35,8 +35,8 @@ _SPEAKER_ATTRIBUTION_TIMEOUT = float(
 
 # -- volcengine ASR 上下文注入(仅 volcengine 后端) --
 # 携带热词/人名/最近对话给火山大模型 ASR,降低人名、领域词、机器人名字的识别误差。
-# LISTENER_ASR_ENABLE_CONTEXT=0 关闭(回退为不带 corpus 的原始请求)。
-_ASR_ENABLE_CONTEXT = os.environ.get("LISTENER_ASR_ENABLE_CONTEXT", "1") != "0"
+# 上下文注入由 config 内容驱动:设了 hotwords/boosting_table_id/recent_dialogue 就发,
+# 不设(config 字段留空)就不发;不再需要独立的开关。
 # 逗号分隔的静态热词/领域词,机器人自己的名字也放这里。
 _ASR_STATIC_HOTWORDS = [
     w.strip() for w in os.environ.get("LISTENER_ASR_HOTWORDS", "").split(",") if w.strip()

@@ -2,7 +2,7 @@
 
 Streams 16 kHz int16 PCM to a self-hosted Fun-ASR-Nano realtime WS server
 (``serve_realtime_ws.py`` on the 5090 box) and yields true text-bearing
-partials — a drop-in peer of ``VolcengineASR`` / ``QwenASR``.
+partials — a drop-in peer of ``VolcengineASR``.
 
 Pure network client: no torch, no local model. Protocol (verified against the
 server source):
@@ -55,13 +55,13 @@ from collections.abc import AsyncIterable
 
 import numpy as np
 import websockets
+from pydantic import Field
 from websockets.asyncio.client import ClientConnection, connect
 
 from ghoshell_moss.contracts.asr import ASR, ASRResult
+from ghoshell_moss.contracts.configs import ConfigType
 
-DEFAULT_URI = "ws://192.168.1.14:8000"
-
-# LANGUAGE env values (shared with the qwen backend) → server-side values.
+# LANGUAGE env values → server-side values.
 # Unknown values pass through verbatim so rare languages can be written in
 # the server's own vocabulary directly (e.g. LANGUAGE=粤语).
 _LANGUAGE_MAP = {
@@ -70,17 +70,51 @@ _LANGUAGE_MAP = {
     "japanese": "日本語",
 }
 
-_CONNECT_TIMEOUT = 5.0    # ws open handshake
-_STARTED_TIMEOUT = 5.0    # waiting for {"event":"started"} after START
-_STOP_DRAIN_TIMEOUT = 3.0  # waiting for the final decode after STOP
-_CONNECT_FAIL_BACKOFF = 1.0  # keeps main.py's retry loop from spinning hot
 
-# Decode replies arrive roughly every ~1s from the 5090 server (0.48s
-# --decode-interval plus GPU decode time, measured via probe_real_server.py).
-# 1 unchanged tick ≈ 1s after the speech tail stabilizes — comparable to
-# volcengine's 700ms end_window_size. 2 would take ~2s, no better than the
-# server VAD lock itself. 0 disables promotion.
-DEFAULT_STABLE_TICKS = 1
+class FunASRConfig(ConfigType):
+    """FunASR WebSocket 连接配置——configs/hearing/funasr.yml,经 ConfigStore 读取。
+
+    URI 默认走环境变量 $FUNASR_WS_URI(与 VolcengineASRConfig 同姿势);
+    其余字段有合理默认值,不改 YAML 即可直接使用。
+    """
+
+    uri: str = Field(
+        default="$FUNASR_WS_URI",
+        description="Fun-ASR-Nano realtime WS 服务地址。",
+    )
+    language: str = Field(
+        default="",
+        description="语言提示(Chinese/English/Japanese/粤语等),空=自动。",
+    )
+    hotwords: str = Field(
+        default="",
+        description="逗号分隔的热词列表,per-connection 下发。",
+    )
+    stable_ticks: int = Field(
+        default=1,
+        ge=0,
+        description="partial 连续 N 个解码周期不变→提前定稿;0=关闭(pure server-VAD)。",
+    )
+    connect_timeout: float = Field(
+        default=5.0,
+        description="WebSocket 打开握手超时(秒)。",
+    )
+    started_timeout: float = Field(
+        default=5.0,
+        description='等待 {"event":"started"} 的超时(秒)。',
+    )
+    stop_drain_timeout: float = Field(
+        default=3.0,
+        description="STOP 后排空最终解码的超时(秒)。",
+    )
+    connect_fail_backoff: float = Field(
+        default=1.0,
+        description="连接失败后退避(秒),防 main.py 重试热转。",
+    )
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return "hearing/funasr"
 
 
 def _map_language(language: str | None) -> str | None:
@@ -110,18 +144,15 @@ class FunASRWebSocket(ASR):
 
     def __init__(
         self,
-        uri: str | None = None,
-        language: str | None = None,
-        hotwords: str | None = None,
-        stable_ticks: int | None = None,
+        config: FunASRConfig,
+        *,
         logger: logging.Logger | None = None,
     ) -> None:
-        self._uri = uri or DEFAULT_URI
-        self._language = _map_language(language)
-        self._hotwords = (hotwords or "").strip()
-        self._stable_ticks = (
-            stable_ticks if stable_ticks is not None else DEFAULT_STABLE_TICKS
-        )
+        self._config = config
+        self._uri = config.uri
+        self._language = _map_language(config.language or None)
+        self._hotwords = config.hotwords.strip()
+        self._stable_ticks = config.stable_ticks
         self._logger = logger or logging.getLogger("moss.listener.funasr")
         self._ws: ClientConnection | None = None
         self._unreachable_logged = False
@@ -129,7 +160,7 @@ class FunASRWebSocket(ASR):
     # -- connection lifecycle ---------------------------------------------
 
     async def _connect(self) -> ClientConnection:
-        ws = await connect(self._uri, open_timeout=_CONNECT_TIMEOUT, max_size=None)
+        ws = await connect(self._uri, open_timeout=self._config.connect_timeout, max_size=None)
         # Per-connection config: survives START (server resets audio state
         # only, not asr_kwargs). Acks are drained by the START handshake.
         if self._language:
@@ -164,7 +195,7 @@ class FunASRWebSocket(ASR):
                     self._ws = await self._connect()
                 ws = self._ws
                 await ws.send("START")
-                async with asyncio.timeout(_STARTED_TIMEOUT):
+                async with asyncio.timeout(self._config.started_timeout):
                     while True:
                         msg = _parse(await ws.recv())
                         if msg.get("event") == "started":
@@ -200,7 +231,7 @@ class FunASRWebSocket(ASR):
                 self._logger.exception("FunASR unreachable, dropping this utterance")
             else:
                 self._logger.warning("FunASR still unreachable (%s), dropping utterance", exc)
-            await asyncio.sleep(_CONNECT_FAIL_BACKOFF)
+            await asyncio.sleep(self._config.connect_fail_backoff)
             return
         self._unreachable_logged = False
 
@@ -227,7 +258,7 @@ class FunASRWebSocket(ASR):
         try:
             while True:
                 if stop_sent.is_set():
-                    raw = await asyncio.wait_for(ws.recv(), timeout=_STOP_DRAIN_TIMEOUT)
+                    raw = await asyncio.wait_for(ws.recv(), timeout=self._config.stop_drain_timeout)
                 else:
                     raw = await ws.recv()
                 msg = _parse(raw)

@@ -1,4 +1,4 @@
-"""StreamingASR 契约套件——任何后端(volc/funasr/qwen/VPIO 链路)必须满足的不变式。
+"""ASR 契约套件——任何后端(volc/funasr/VPIO 链路)必须满足的不变式。
 
 后端方子类化并提供 make_asr() 与 audio fixture(真实录音,真链路直喂,
 不 mock 网络协议之内的任何东西)。
@@ -10,13 +10,13 @@ from typing import AsyncIterable
 import numpy as np
 import pytest
 
-from framework.hearing.contracts.asr import StreamingASR
+from ghoshell_moss.contracts.asr import ASR
 
 
 class StreamingASRContractSuite:
     """子类实现 make_asr() 与 speech_chunks() 即挂上全部用例。"""
 
-    def make_asr(self) -> StreamingASR:
+    def make_asr(self) -> ASR:
         raise NotImplementedError
 
     def speech_chunks(self) -> AsyncIterable[np.ndarray]:
@@ -46,10 +46,3 @@ class StreamingASRContractSuite:
         assert text.strip(), "final 文本为空"
         for kw in self.expected_keywords():
             assert kw in text, f"期望关键词 {kw!r} 未出现在转写 {text!r}"
-
-    @pytest.mark.asyncio
-    async def test_update_context_never_breaks_backend(self):
-        """热词注入是可选能力:不支持的后端也必须静默接受,不得抛错。"""
-        async with self.make_asr() as asr:
-            asr.update_context(["瑞奇", "MOSS"])
-            asr.update_context([])

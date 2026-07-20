@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import websockets
 
-from funasr_asr_engine import FunASRWebSocket
+from framework.hearing.recognize.backends import FunASRConfig, FunASRWebSocket
 
 pytestmark = pytest.mark.asyncio
 
@@ -116,7 +116,7 @@ async def test_partials_then_locked_sentence_is_final():
         _decode(partial="never consumed"),
     ]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri))
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 
@@ -131,7 +131,7 @@ async def test_stale_messages_flushed_by_start_handshake():
     stale = _decode(partial="上一句的残留")
     script = [_decode(sentences=["新句子。"])]
     async with MockFunASRServer(script, stale_before_started=stale) as server:
-        asr = FunASRWebSocket(uri=server.uri)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri))
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 
@@ -146,7 +146,7 @@ async def test_persistent_connection_across_utterances():
         _decode(sentences=["第一句。", "第二句。"]),  # cumulative, as the real server
     ]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri))
         r1 = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         r2 = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
@@ -162,7 +162,7 @@ async def test_audio_eof_sends_stop_and_drains_final():
     """TTS gate cuts the feed → STOP → server's final decode is the fallback."""
     final = _decode(sentences=["被打断的话"], is_final=True)
     async with MockFunASRServer(script=[], final_reply=final) as server:
-        asr = FunASRWebSocket(uri=server.uri)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri))
         results = await asyncio.wait_for(_collect(asr, _finite_audio(3)), timeout=5)
         await asr.close()
 
@@ -173,7 +173,7 @@ async def test_audio_eof_sends_stop_and_drains_final():
 async def test_audio_eof_with_nothing_locked_yields_nothing():
     """STOP with an empty buffer: just the stopped event, no results."""
     async with MockFunASRServer(script=[], final_reply=None) as server:
-        asr = FunASRWebSocket(uri=server.uri)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri))
         results = await asyncio.wait_for(_collect(asr, _finite_audio(3)), timeout=5)
         await asr.close()
 
@@ -183,7 +183,7 @@ async def test_audio_eof_with_nothing_locked_yields_nothing():
 async def test_language_and_hotwords_sent_on_connect():
     script = [_decode(sentences=["好。"])]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri, language="Chinese", hotwords="莫斯,幽灵")
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, language="Chinese", hotwords="莫斯,幽灵"))
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 
@@ -196,7 +196,7 @@ async def test_language_and_hotwords_sent_on_connect():
 async def test_unknown_language_passes_through():
     script = [_decode(sentences=["ok"])]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri, language="粤语")
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, language="粤语"))
         await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 
@@ -208,7 +208,7 @@ async def test_reconnect_after_connection_lost():
     reconnects transparently."""
     script = [_decode(sentences=["重连后的句子。"])]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri))
 
         # Kill the live connection mid-utterance from the client side to
         # simulate a network drop.
@@ -225,7 +225,7 @@ async def test_reconnect_after_connection_lost():
 
 async def test_server_unreachable_drops_utterance_gracefully():
     """No server at all: recognize() must return empty, not raise/hang."""
-    asr = FunASRWebSocket(uri="ws://127.0.0.1:1")  # nothing listens here
+    asr = FunASRWebSocket(config=FunASRConfig(uri="ws://127.0.0.1:1"))  # nothing listens here
     results = await asyncio.wait_for(_collect(asr, _finite_audio(1)), timeout=15)
     await asr.close()
     assert results == []
@@ -241,7 +241,7 @@ async def test_stable_partial_promoted_to_final():
         _decode(sentences=["never consumed"]),
     ]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri, stable_ticks=2)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, stable_ticks=2))
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 
@@ -261,7 +261,7 @@ async def test_changing_partial_resets_stability_counter():
         _decode(sentences=["今天天气。"]),
     ]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri, stable_ticks=2)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, stable_ticks=2))
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 
@@ -282,7 +282,7 @@ async def test_punctuation_jitter_still_stabilizes():
         _decode(sentences=["never consumed"]),
     ]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri, stable_ticks=2)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, stable_ticks=2))
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 
@@ -302,7 +302,7 @@ async def test_stable_ticks_zero_disables_promotion():
         _decode(sentences=["你好。"]),
     ]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(uri=server.uri, stable_ticks=0)
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, stable_ticks=0))
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 

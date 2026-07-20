@@ -6,12 +6,12 @@ description: 听觉全链路重构:四层架构 + ArbitrationPort 防腐层,收�
 milestone: null
 priority: P0
 status: in-progress
-status_note: '阶段4 policy 抽离完成: 五契约 ABC(InterjectPolicy 增 reset())+
-  五 ConfigType(ReactionClassifierConfig 收编 FILLER_* env, eval 改用 Environment.
-  find_workspace_path 发现); tests/hearing 78 绿。待: eval Ollama 实跑 + 阶段3
-  recognize 重写 + 阶段5 arbitration_adapter 收拢 + PR#40 后删死代码。'
+status_note: '阶段3 收尾完成: VoiceSetupConfig 删除(reachy_present→ambient_channel)+
+  UtterancePipeline 装配进 listener main.py(560 行→~250 行)+ listener/framework
+  测试 285 绿。待: 阶段5 arbitration_adapter 收拢 + 阶段4 eval Ollama 实跑 +
+  PR#40 后删死代码。'
 title: Hearing Architecture
-updated: '2026-07-19'
+updated: '2026-07-20'
 ---
 
 # Hearing Architecture
@@ -220,6 +220,84 @@ updated: '2026-07-19'
    需不同超时)。原 `FILLER_OLLAMA_URL / FILLER_QWEN_MODEL / FILLER_QWEN_TIMEOUT /
    FILLER_QWEN_KEEP_ALIVE` 四个 env 退役。eval 改为 `Environment.find_workspace_path()`
    发现 workspace,不硬编码路径。
+
+### 阶段3 recognize 重写骨架落地(2026-07-20,代码全绿,待真机替换)
+
+**落地物**(库代码 `src/framework/hearing/recognize/`):
+
+- `pipeline.py` — UtterancePipeline 单状态机(224 行):空闲→听写中→收尾→空闲。
+  ChunkReader 回调式输入(peek-first 防忙等),支持多 ASR session 跨 segment 拼装
+  (TurnPolicy 判"未完"→自动启动新 session 读后续音频)。内置:声纹归因
+  (SpeakerAttributor,含超时降级)、停止词→ArbitrationPort.meta_command、
+  句中应和→ArbitrationPort.interject、中止(abort_event)→aborted。
+  双发 UtteranceTopic + UtteranceSignal(镜像)。
+- `turn_policy.py` — S0 SilenceThresholdPolicy(segment 总是 hold,静音超阈值拼接放行;
+  过 TurnPolicyContractSuite 5 不变式)+ S1 AdaptiveThresholdPolicy 骨架
+  (句末标点/尾接续词启发式调阈值 300ms/1500ms + 灰区 LLM 判完整 0.6s 硬超时)。
+- `backends/__init__.py` — 轻量文档层:现有 volc/funasr/qwen 后端均实现 ASR,
+  StreamingASR 继承自 ASR 加 update_context() 默认空实现,故自动满足契约,无需物理迁移。
+- `attribution/__init__.py` — 包结构立:framework/speaker 整包迁入 recognize 层
+  (按"实现归属能力域,契约归属被扩展方"原则),待阶段3 收尾时物理迁移。
+
+测试:`tests/hearing/test_pipeline.py` 13 用例(基本管道/仲裁交互/声纹归因/
+多 segment 拼装/等价性验证框架),tests/hearing 共 96 绿。
+
+**实施期裁决**:
+
+1. **ChunkReader 回调式输入**(`Callable[[], Awaitable[np.ndarray | None]]`),
+   不直接用 AsyncIterable:多 ASR session 跨 segment 拼接需要从同一数据源多次创建
+   迭代器,回调式允许 pipeline 反复调用 read 而不消费一次性迭代器。
+2. **peek-first 防忙等**:peek 到 None(流耗尽)则跳 sleep + continue,不回 Abort;
+   纯静音/噪声 segment(ASR 消费但无文本)同样 continue 等下一块——只有静音超时
+   或 abort_event 才能中止。作废原因只有三种:mute_flush/silence_timeout/no_text。
+3. **归因音频累积**:pipeline 内部 `held_audio` 列表逐块累积,不在 _iter_rest 外
+   单独开流——Tee 音频流成本高于直接引用。
+4. **user_turn_closed 不进 pipeline**:该调用需 opening_logos(ReactionPolicy 产出)
+   与 HearingSpeechTopic,属于 HearingNucleus 职责,非 recognize 层范围。
+5. **等价性验证分两层**:自动化层(本阶段,脚本 ASR→事件序列不变式)已落地;
+   全链路层(录音→新旧比对)需真机跑——基线由旧 listener 录,新 pipeline 同录音
+   比对事件顺序+final 文本+作废原因(不比时间戳),以 volc 为基准后端。
+
+### 阶段3 收尾完成(2026-07-20,代码全绿)
+
+**落地物**(listener app `.moss_ws/apps/sensors/listener/`):
+
+- `listener_config.py` — ListenerConfig(ConfigType)替代 VoiceSetupConfig:
+  `reachy_present` 正名 `ambient_channel`; 三字段(`ambient_channel`/`asr_backend`/`tts_gate`)
+  读 `configs/hearing/listener.yml`。`VoiceSetupConfig` + `voice_setup.yml` 已删,
+  `framework/audio/__init__.py` 移除导出。
+- `pipeline_assembly.py`(330 行) — UtterancePipeline 装配层:
+  - `_ChunkFeeder` — 音频消费封装(buffer+pump+TTS 检测+mute flush+重采样),暴露
+    `read() -> np.ndarray | None` 供 pipeline 的 ChunkReader 回调
+  - `ListenerArbitrationPort` — ArbitrationPort Phase 3 最小实现:
+    meta_command("stop")→旧 fast_command Signal / interject(logos)→旧 backchannel Signal;
+    user_turn_opened/closed/abandoned 空操作(Phase 5 HearingNucleus 收拢)
+  - `ListenerStopWordMatcher` — 包装旧 `_match_fast_command` 归一化子串匹配
+  - `ListenerInterjectPolicy` — 包装旧 `_BackchannelPacer` + 交互状态机门控
+  - `create_pipeline()` — 组装 UtterancePipeline + 注入全部组件
+- `main.py` `run_pipeline` 重写(560 行 → ~250 行):
+  - setup(transport/source/windows/状态机/ASR backend)保留不动
+  - `_on_topic` 回调处理 SPEECH_STARTED/SpeakingStateTopic/TranscriptTopic(partial);
+    fast_command/应和经 ArbitrationPort/InterjectPolicy 移入 pipeline 内部
+  - 主循环: `_ChunkFeeder` → `pipeline.run_once(read_chunk, abort_event, turn_id)`
+    → 后处理(T2-5 压制/ambient 匿名命名/SpeechTopic/SPEECH_FINAL/TranscriptTopic final/
+    交互状态机/cooldown)
+  - 删除死代码: `_audio_generator`、`_iter_with_silence_timeout`
+- 测试: listener 65 绿 + framework(hearing/speaker/identity) 220 绿
+
+**实施期裁决**:
+
+1. **Phase 3 过渡态:后处理仍在外层**。T2-5 压制/匿名命名/SpeechTopic/SPEECH_FINAL
+   等后处理逻辑暂留在 `run_pipeline` 主循环中(~100 行),不拆入 UtterancePipeline——
+   这些属于 HearingNucleus 职责(Phase 5),届时 listener 只发 UtteranceTopic/Signal,
+   不再自己拼 SpeechTopic/AudioSignal。
+2. **SPEECH_STARTED/SpeakingStateTopic/TranscriptTopic(partial)进 `_on_topic` 回调**,
+   pipeline 在 started/partial 时调回调,外层据此发射旧格式 Signal。TRANscript_seq
+   与 `last_speaking_ended_ts` 经 nonlocal closure 与外层共享。
+3. **mute_flush 保留原有语义**:`_ChunkFeeder` 的 buffer+pump+flush_task 三件套与旧
+   `_audio_generator` 行为一致——mic_mute 边沿先排空在途帧喂 ASR,再 EOF 强制锁 final。
+4. **ChunkReader 回调式输入验证通过**。`pipeline.run_once()` 反复调 `feeder.read()`,
+   多 ASR session(TurnPolicy 判未完)共享同一条 consumer 源,chunk 不丢。
 
 ### 阶段2 capture 平移 + VPIO 完成(2026-07-19,代码全绿,待真机验收)
 
