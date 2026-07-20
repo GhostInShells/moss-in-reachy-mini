@@ -25,7 +25,6 @@ Usage:
 import asyncio
 import logging
 import threading
-import time
 
 import dotenv
 dotenv.load_dotenv()
@@ -34,7 +33,6 @@ from ghoshell_moss.contracts.asr import ASR
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.host.speech.capture.audio_transport import AudioTransport
-from ghoshell_moss.topics.audio import SpeechTopic
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
 from ghoshell_moss.core.blueprint.mindflow import unique_id
@@ -61,22 +59,17 @@ from framework.identity.attribution import (
     UtteranceAudio,
 )
 from framework.mindflow.hearing_nucleus import UtteranceSignal
-from framework.topics.utterance import UtteranceTopic
 from framework.identity import VoiceRecognizer
 
 from policy.asr_hotwords import AsrHotwordsConfig
 
 from pipeline_assembly import _ChunkFeeder, create_pipeline
+from sinks import create_sink
 
 
 class _RolePrefixLogger(logging.LoggerAdapter):
     def process(self, msg, kwargs):
         return f"[{self.extra['role']}] {msg}", kwargs
-
-
-# listener.yml (cell_workspace configs) 在 main() 启动时载入并覆盖模块级缺省;
-# 模块级只是兜底, 让单测/离线调用函数时无需 Matrix。
-_LISTENER_CFG = ListenerConfig()
 
 
 class _SerializedEmbeddingBackend(SpeakerEmbeddingBackend):
@@ -135,15 +128,14 @@ async def main(matrix: Matrix) -> None:
     cfg_store = YamlConfigStore(matrix.cell_workspace.configs())
 
     # -- listener.yml: 部署级开关(有无 ambient 通道/ASR 后端) --
-    global _LISTENER_CFG
-    _LISTENER_CFG = cfg_store.get_or_create(ListenerConfig())
+    listener_cfg = cfg_store.get_or_create(ListenerConfig())
     base_logger.info(
         "listener config: ambient_channel=%s asr_backend=%s",
-        _LISTENER_CFG.ambient_channel,
-        _LISTENER_CFG.asr_backend,
+        listener_cfg.ambient_channel,
+        listener_cfg.asr_backend,
     )
 
-    roles = _LISTENER_CFG.roles()
+    roles = listener_cfg.roles()
 
     # -- identity(人名解析), 各 pipeline 只读共享 --
     # 持久声纹识别(person:)：从 identity 库只读加载离线录入的声纹。
@@ -195,7 +187,7 @@ async def main(matrix: Matrix) -> None:
     # 每 role 一个 SpeakerIdentityService(各自 session_id): 匿名 cluster 按通道
     # 独立聚类, 与合并前双进程语义一致; embedding backend 共享同一份。
     # 一条 pipeline 崩溃只结束自己(pipeline 内已兜 Exception), 不拖死其他。
-    attr_timeout = _LISTENER_CFG.attribution_timeout
+    attr_timeout = listener_cfg.attribution_timeout
 
     # -- mic gate (primary only, mic-key-retirement: audio_capture 闸门已删) --
     # listener 自持三态闸门(软件静音): gate close 边沿直接 set abort_event,
@@ -210,7 +202,7 @@ async def main(matrix: Matrix) -> None:
     if "primary" in roles:
         gate = MicGate(
             logger=base_logger,
-            initial_open=(_LISTENER_CFG.mic_mode == "always_open"),
+            initial_open=(listener_cfg.mic_mode == "always_open"),
         )
         loop = asyncio.get_running_loop()
         gate_events: asyncio.Queue[str] = asyncio.Queue()
@@ -246,7 +238,7 @@ async def main(matrix: Matrix) -> None:
         base_logger.info(
             "Mic gate (listener): mode=%s, initial state=%s — "
             "F1/page_up=常开, F2/page_down=静音, hold right-Option=PTT, stdin o/m",
-            _LISTENER_CFG.mic_mode, gate.state,
+            listener_cfg.mic_mode, gate.state,
         )
 
     try:
@@ -255,6 +247,8 @@ async def main(matrix: Matrix) -> None:
                 run_pipeline(
                     matrix=matrix,
                     role=role,
+                    listener_cfg=listener_cfg,
+                    cfg_store=cfg_store,
                     logger=(_RolePrefixLogger(base_logger, {"role": role}) if role else base_logger),
                     stale_seconds=3.0 if role == "primary" else 300.0,
                     attribution_timeout=attr_timeout,
@@ -278,44 +272,12 @@ async def main(matrix: Matrix) -> None:
     base_logger.info("Listener app stopped")
 
 
-def _handle_final_utterance(
-    topic: UtteranceTopic,
-    *,
-    transport,
-    role: str,
-    logger,
-) -> None:
-    """Post-final: ambient 匿名命名 + 发布 SpeechTopic。"""
-    # Ambient anonymous naming
-    speaker_id = topic.speaker_id or "unknown"
-    speaker_name = topic.speaker_name or ""
-    if role == "ambient" and not speaker_name:
-        if speaker_id.startswith("cluster:"):
-            idx = speaker_id.rsplit(":", 1)[-1]
-            speaker_name = (
-                f"现场观众{int(idx) + 1}" if idx.isdigit() else "现场观众"
-            )
-        else:
-            speaker_name = "现场旁人"
-
-    # Publish SpeechTopic
-    speech_topic = SpeechTopic(
-        text=topic.text,
-        speaker_id=speaker_id,
-        speaker_name=speaker_name,
-        role="human",
-        timestamp=time.monotonic(),
-    )
-    if role:
-        speech_topic.meta.creator = f"listener/{role}"
-    transport.pub_topic(speech_topic)
-    logger.info("Published SpeechTopic: %s", topic.text)
-
-
 async def run_pipeline(
     *,
     matrix: Matrix,
     role: str,
+    listener_cfg: ListenerConfig,
+    cfg_store: YamlConfigStore,
     logger,
     stale_seconds: float,
     attribution_timeout: float,
@@ -344,7 +306,7 @@ async def run_pipeline(
     logger.info("Audio sequential consumer started")
 
     # -- ASR backend selection (all implement the ASR contract) --
-    backend = _LISTENER_CFG.asr_backend.strip().lower()
+    backend = listener_cfg.asr_backend.strip().lower()
     asr = _create_asr_backend(
         backend=backend, cfg_store=cfg_store, logger=logger, static_hotwords=static_hotwords,
     )
@@ -355,11 +317,14 @@ async def run_pipeline(
         signal = sig.to_signal(stale_timeout=stale_seconds)
         matrix.session.add_signal(signal)
 
+    sink = create_sink(role=role, transport=transport, logger=logger)
+
     pipeline = create_pipeline(
         asr=asr,
         role=role,
         speaker_service=speaker_service,
         attribution_timeout=attribution_timeout,
+        on_topic=sink.on_topic,
         on_signal=_on_signal,
     )
 
@@ -400,9 +365,11 @@ async def run_pipeline(
             await feeder.start()
 
             # 逐句 try（volcengine-asr-resilience，纯防御）
+            # run_once 期间所有 kind(started/partial/final/aborted)已通过
+            # on_topic 回调喂给 sink; 返回值仅用于判断 continue。
             utterance_failed = False
             try:
-                topic = await pipeline.run_once(
+                await pipeline.run_once(
                     feeder.read,
                     abort_event=abort_event,
                 )
@@ -413,7 +380,6 @@ async def run_pipeline(
                     "Recognition failed for this utterance, dropping (pipeline stays up)"
                 )
                 utterance_failed = True
-                topic = None
             finally:
                 if close_watcher is not None:
                     close_watcher.cancel()
@@ -421,21 +387,6 @@ async def run_pipeline(
 
             if utterance_failed:
                 await asyncio.sleep(1.0)
-                continue
-
-            if topic is None or topic.kind not in ("final", "aborted"):
-                continue
-
-            if topic.kind == "aborted":
-                logger.info("Utterance aborted: reason=%s", topic.abort_reason)
-                continue
-
-            _handle_final_utterance(
-                topic,
-                transport=transport,
-                role=role,
-                logger=logger,
-            )
 
     except asyncio.CancelledError:
         logger.info("Listener pipeline cancelled")
