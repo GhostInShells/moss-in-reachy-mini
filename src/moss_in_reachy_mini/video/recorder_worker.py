@@ -153,6 +153,7 @@ class VideoRecorderWorker:
         # the exact same moment instead of video starting before the mic
         # subscription is ready.
         self._mic_ready = threading.Event()
+        self._ffmpeg_started_at: float = 0.0  # timestamp for mic-ready timeout
 
         # Start requests are executed in the worker loop to avoid blocking the agent thread.
         self._start_q: queue.Queue[_StartRequest] = queue.Queue(maxsize=1)
@@ -420,6 +421,7 @@ class VideoRecorderWorker:
         if not self._mic_enabled:
             self._av_start_mono = time.monotonic()
             self._mic_ready.set()
+        self._ffmpeg_started_at = time.monotonic()  # for mic-ready timeout fallback
         self._logger.info("recording started: %s (mic=%s)", os.path.join(self._storage.abspath(), file_name), self._mic_enabled)
 
     def _ensure_audio_in_writer(self) -> None:
@@ -819,7 +821,16 @@ class VideoRecorderWorker:
                 last_heartbeat_at = now
 
             # ---- Video (gated on mic-ready when mic is enabled) ----
-            if self._mic_ready.is_set() and now - last_frame_at >= frame_interval:
+            # On real hardware the first mic chunk arrives <1s and the gate
+            # opens normally, ensuring A/V share the same _av_start_mono.
+            # When mic is unavailable (e.g. macOS dev without Zenoh), bypass
+            # the gate after a 3s timeout so pure-video recording still works.
+            # We do NOT set _mic_ready here — if mic arrives late, it can
+            # still latch _av_start_mono properly.
+            _video_ok = not self._mic_enabled or self._mic_ready.is_set()
+            if not _video_ok and time.monotonic() - self._ffmpeg_started_at > 3.0:
+                _video_ok = True
+            if _video_ok and now - last_frame_at >= frame_interval:
                 frame = self._get_latest_video_frame()
                 if frame is not None and self._video_stdin is not None:
                     try:
