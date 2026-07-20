@@ -104,7 +104,7 @@ class AudioMixer:
         mini: ReachyMini,
         *,
         logger: LoggerItf | None = None,
-        chunk_ms: int = 20,
+        chunk_ms: int = 30,
     ) -> None:
         self._mini = mini
         self._logger = logger or logging.getLogger("AudioMixer")
@@ -113,12 +113,16 @@ class AudioMixer:
         # Keep the underlying SoundDevice buffer short; otherwise "pause" will
         # appear ineffective because a lot of audio is already queued.
         try:
-            self._max_output_buffers = max(1, int(os.getenv("REACHY_MINI_MIXER_MAX_OUTPUT_BUFFERS", "3")))
+            self._max_output_buffers = max(1, int(os.getenv("REACHY_MINI_MIXER_MAX_OUTPUT_BUFFERS", "8")))
         except Exception:
             self._max_output_buffers = 3
 
         self._lock = threading.Lock()
         self._sources: dict[str, _Source] = {}
+
+        # Output subscribers — e.g. VideoRecorder subscribes here to capture
+        # the fully-mixed output audio.
+        self._output_subs: dict[str, _OutputSubscriber] = {}
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -242,8 +246,86 @@ class AudioMixer:
                 self._sources[source_id] = src
             src.buffers.append(arr)
 
+    def subscribe_output(
+        self,
+        name: str,
+        *,
+        max_queue: int = 200,
+        drop_policy: str = "drop_oldest",
+    ) -> OutputSubscription:
+        """Subscribe to the fully-mixed output audio stream.
+
+        Returns an :class:`OutputSubscription` handle.  Call ``.close()`` on
+        the handle to unsubscribe.
+
+        The subscriber receives every mixed chunk (including silence) at the
+        mixer's loop rate, so consumers never need to fill gaps themselves.
+        """
+        with self._lock:
+            if name in self._output_subs:
+                self._logger.warning(
+                    "Output subscriber '%s' already exists; replacing it.", name
+                )
+                old = self._output_subs[name]
+                old.closed.set()
+            q: queue.Queue[np.ndarray] = queue.Queue(maxsize=int(max_queue))
+            sub = _OutputSubscriber(
+                name=name,
+                q=q,
+                drop_policy=drop_policy,
+                closed=threading.Event(),
+            )
+            self._output_subs[name] = sub
+        return OutputSubscription(self, sub)
+
+    def _unsubscribe_output(self, subscription: OutputSubscription) -> None:
+        """Remove an output subscriber (called by ``OutputSubscription.close()``)."""
+        with self._lock:
+            sub = self._output_subs.pop(subscription._sub.name, None)
+        if sub is not None:
+            sub.closed.set()
+            sub.q.put_nowait(np.zeros((0, 0), dtype=np.float32))  # wake blocked get()
+
+    def _fanout_to_subscribers(self, mixed: np.ndarray) -> None:
+        """Push one mixed chunk to every active output subscriber."""
+        with self._lock:
+            subs = list(self._output_subs.values())
+        if not subs:
+            return
+        arr = np.ascontiguousarray(mixed)
+        for sub in subs:
+            if sub.closed.is_set():
+                continue
+            try:
+                if sub.drop_policy == "drop_new":
+                    try:
+                        sub.q.put_nowait(arr)
+                    except queue.Full:
+                        pass
+                else:  # drop_oldest
+                    while True:
+                        try:
+                            sub.q.put(arr, timeout=0.001)
+                            break
+                        except queue.Full:
+                            try:
+                                sub.q.get_nowait()
+                                sub.q.task_done()
+                            except queue.Empty:
+                                pass
+            except Exception:
+                self._logger.warning(
+                    "Output subscriber '%s' fanout error — auto-unsubscribing.", sub.name
+                )
+                sub.closed.set()
+
+    def _output_to_hardware(self, mixed: np.ndarray) -> None:
+        """Push the mixed chunk to the physical speaker."""
+        if self._audio_backend() is not None:
+            self._mini.media.push_audio_sample(mixed)
+
     def _audio_backend(self):  # type: ignore[no-untyped-def]
-        return getattr(self._mini.media, "audio", None)
+        return self._mini.media.audio
 
     def _output_buffer_len(self) -> int:
         audio = self._audio_backend()
@@ -314,7 +396,7 @@ class AudioMixer:
     def _ensure_output_open(self) -> None:
         audio = self._audio_backend()
         if audio is None:
-            raise RuntimeError("ReachyMini media audio backend is not initialized")
+            return  # Lite 版无 GStreamer backend，用构造函数默认的 sr/ch
 
         if getattr(audio, "_output_stream", None) is None:
             if self._force_output_sr and self._open_sounddevice_output_stream(audio, samplerate=self._force_output_sr):
@@ -335,6 +417,31 @@ class AudioMixer:
             ch = 2
         self._sr = sr
         self._ch = ch
+
+    @staticmethod
+    def _mix_chunks(
+        chunks: list[np.ndarray],
+        *,
+        frames: int,
+        ch: int,
+        gain: float = 1.0,
+    ) -> np.ndarray:
+        """Pure static method: sum *chunks* → gain → clip → return.
+
+        All chunks must already be padded to *frames* × *ch*.
+        """
+        if not chunks:
+            return np.zeros((frames, ch), dtype=np.float32)
+        mixed = np.zeros((frames, ch), dtype=np.float32)
+        for c in chunks:
+            if c.shape != (frames, ch):
+                raise ValueError(
+                    f"All chunks must have shape ({frames}, {ch}); got {c.shape}"
+                )
+            mixed += c
+        if gain < 1.0:
+            mixed *= gain
+        return np.clip(mixed, -1.0, 1.0)
 
     def _take_frames(self, src: _Source, frames: int, *, ch_out: int) -> np.ndarray:
         if frames <= 0:
@@ -401,7 +508,8 @@ class AudioMixer:
                     if self._gain < 1.0:
                         mixed *= self._gain
                     mixed = np.clip(mixed, -1.0, 1.0)
-                    self._mini.media.push_audio_sample(mixed)
+                    self._output_to_hardware(mixed)
+                    self._fanout_to_subscribers(mixed)
 
                 # Pace output.
                 next_ts += float(frames) / float(sr)

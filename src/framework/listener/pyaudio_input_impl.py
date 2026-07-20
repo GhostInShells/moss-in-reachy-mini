@@ -224,7 +224,12 @@ class PyAudioInput(AudioInput):
             frames_to_read = int(self.rate * read_interval)
 
             # 直接读取数据
-            data = self._stream.read(frames_to_read, exception_on_overflow=False)
+            try:
+                data = self._stream.read(frames_to_read)
+            except OSError as e:
+                # Input overflowed / buffer too small — 丢弃当前帧，返回零向量
+                self.logger.debug(f"Audio input overflow: {e}")
+                return self._return_zero(read_interval)
 
             # 转换为numpy数组
             np_data = np.frombuffer(data, dtype=self.dtype)
@@ -238,7 +243,7 @@ class PyAudioInput(AudioInput):
 
             # 调用降噪函数，使用实时优化参数
             denoised_data = mse_denoise_advanced(
-                np_data, 
+                np_data,
                 sample_rate=self.rate,
                 neighbor_check_range=2,  # 实时模式：仅2帧延时约23ms
                 min_voice_length_ms=30   # 减少语音保护长度，提高响应速度

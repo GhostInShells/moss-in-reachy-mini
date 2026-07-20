@@ -16,8 +16,7 @@ class ReachyFrameSource:
         self._logger = logger or logging.getLogger(__name__)
 
     def get_frame(self) -> NDArray:
-        frame = self._mini.media.get_frame()
-        return frame
+        return self._mini.media.get_frame()
 
     def close(self) -> None:
         pass

@@ -13,10 +13,10 @@ from typing import Optional
 
 import numpy as np
 from ghoshell_moss.contracts import Workspace, Storage
-from ghoshell_container import Container, IoCContainer, Provider
+from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_container import Container, IoCContainer
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.audio.mic_hub import MicHub, MicSubscription
 from moss_in_reachy_mini.audio.mixer import OutputSubscription
 from framework.vision.frame_source import FrameSource
 from moss_in_reachy_mini.video.recorder_debug_logger import get_video_recorder_logger
@@ -63,7 +63,8 @@ class VideoRecorderWorker:
 
     - Video: from FrameSource (single camera capture source)
     - Audio output: subscribed from AudioMixer via OutputSubscription
-    - Audio input: subscribed from MicHub (optional)
+    - Audio input: subscribed from Matrix Zenoh ``audio/pcm`` stream
+      (same source used by ASR / waveform).
     - Mux/encode: ffmpeg subprocess
     """
 
@@ -77,6 +78,7 @@ class VideoRecorderWorker:
         mic_enabled: bool = True,
         mic_rate: int = 48000,
         mic_channels: int = 1,
+        mic_delay_ms: int = 0,
         x264_crf: int = 18,
         x264_preset: str = "fast",
         audio_bitrate_kbps: int = 256,
@@ -86,12 +88,14 @@ class VideoRecorderWorker:
         keep_tmp: bool = False,
         output_audio_sub: OutputSubscription | None = None,
         container: IoCContainer | None = None,
+        matrix: Matrix | None = None,
     ):
         self._mini = mini
         self._frame_source = frame_source
         self._storage = storage
         self._fps = max(1, int(fps))
         self._mic_enabled = mic_enabled
+        self._mic_delay_s = max(0, int(mic_delay_ms)) / 1000.0
         self._x264_crf = int(x264_crf)
         self._x264_preset = (x264_preset or "fast").strip()
         self._audio_bitrate_kbps = int(audio_bitrate_kbps)
@@ -128,12 +132,28 @@ class VideoRecorderWorker:
         # Mic audio is timestamped for A/V alignment (only pushed when sound is present).
         self._audio_in_q: queue.Queue[tuple[float, bytes]] = queue.Queue(maxsize=400)
         self._mic_thread: threading.Thread | None = None
-        self._mic_sub: MicSubscription | None = None
+        self._zenoh_unsub: callable | None = None
+
+        # Matrix session for subscribing to audio/pcm Zenoh stream
+        # (same mic source used by ASR / waveform).
+        self._matrix = matrix
+
+        # Cached frame dimensions to skip camera probe on subsequent recordings.
+        self._last_width: int = 0
+        self._last_height: int = 0
 
         # Monotonic start time for A/V timeline alignment.
         self._av_start_mono: float | None = None
         self._audio_in_cursor_s: float = 0.0
+        self._audio_out_cursor_s: float = 0.0
         self._audio_in_format_locked: bool = False
+
+        # Set when the first mic chunk arrives. When mic is enabled, video
+        # frames are not written until this fires — ensures A/V start from
+        # the exact same moment instead of video starting before the mic
+        # subscription is ready.
+        self._mic_ready = threading.Event()
+        self._ffmpeg_started_at: float = 0.0  # timestamp for mic-ready timeout
 
         # Start requests are executed in the worker loop to avoid blocking the agent thread.
         self._start_q: queue.Queue[_StartRequest] = queue.Queue(maxsize=1)
@@ -226,8 +246,16 @@ class VideoRecorderWorker:
             started_at = self._info.started_at
             self._info = RecordingInfo(recording=False)
 
-        # If start hasn't actually completed yet, cancel pending request and exit.
+        # Wait for the worker thread to finish opening ffmpeg (up to 6s).
+        # Otherwise short recordings (start→stop < ~1s) silently fail because
+        # _open_ffmpeg blocks on the first camera frame.
+        waited = 0.0
+        while self._ffmpeg is None and self._rec_dir is None and waited < 6.0:
+            time.sleep(0.1)
+            waited += 0.1
+
         if self._ffmpeg is None and self._rec_dir is None:
+            # Worker never started ffmpeg — drain the pending start request.
             try:
                 while not self._start_q.empty():
                     self._start_q.get_nowait()
@@ -249,18 +277,8 @@ class VideoRecorderWorker:
         return self._start_failed
 
     def _mic_supported(self) -> bool:
-        try:
-            _ = self._container.force_fetch(MicHub)
-            return True
-        except Exception:
-            # Fallback: PyAudio direct capture if MicHub not available
-            try:
-                import pyaudio  # type: ignore
-
-                _ = pyaudio
-                return True
-            except Exception:
-                return False
+        # Mic audio comes from Zenoh audio/pcm stream (same source as ASR)
+        return self._matrix is not None
 
     def _get_latest_video_frame(self) -> Optional[np.ndarray]:
         """Return frame in BGR format from FrameSource (zero-copy)."""
@@ -287,30 +305,35 @@ class VideoRecorderWorker:
             self._audio_out_wav = None
 
         if include_mic:
-            # Delay opening until we know the actual mic format (rate/channels).
-            # Otherwise ffmpeg will interpret bytes with wrong sample rate and drift.
             self._audio_in_wav_path = os.path.join(rec_dir, "audio_in.wav")
             self._audio_in_wav = None
         else:
             self._audio_in_wav = None
             self._audio_in_wav_path = None
 
-        # Wait for first frame to know width/height.
-        # IMPORTANT: do NOT call `mini.media.get_frame()` here, as the camera capture
-        # should go through FrameSource to avoid concurrent camera access.
-        start_at = time.time()
-        frame = None
-        while frame is None and time.time() - start_at < 5.0:
-            frame = self._get_latest_video_frame()
+        # Get frame dimensions — use cached size from last recording if available,
+        # otherwise wait for first frame (up to 2s, not 5s).
+        width = self._last_width
+        height = self._last_height
+        if width <= 0 or height <= 0:
+            # Wait for first frame (shorter timeout — most cameras respond fast).
+            start_at = time.time()
+            frame = None
+            while frame is None and time.time() - start_at < 2.0:
+                frame = self._get_latest_video_frame()
+                if frame is None:
+                    time.sleep(0.05)
             if frame is None:
-                time.sleep(0.05)
-        if frame is None:
-            raise RuntimeError("no camera frame available for recording")
+                raise RuntimeError("no camera frame available for recording")
+            height, width = frame.shape[0], frame.shape[1]
+            waited_s = time.time() - start_at
+            self._logger.info("got first frame after %.2fs", waited_s)
+        else:
+            waited_s = 0.0
+            self._logger.info("reusing cached frame size: %dx%d", width, height)
 
-        waited_s = time.time() - start_at
-        self._logger.info("got first frame after %.2fs", waited_s)
-
-        height, width = frame.shape[0], frame.shape[1]
+        self._last_width = width
+        self._last_height = height
         self._logger.info("frame size: %dx%d fps=%s", width, height, self._fps)
 
         cmd = [
@@ -326,6 +349,8 @@ class VideoRecorderWorker:
             f"{width}x{height}",
             "-r",
             str(self._fps),
+            "-use_wallclock_as_timestamps",
+            "1",
             "-i",
             "pipe:0",
         ]
@@ -386,11 +411,18 @@ class VideoRecorderWorker:
         self._ffmpeg_err_thread.start()
 
         self._video_stdin = self._ffmpeg.stdin
-        # Define A/V timebase at the moment the encoder pipeline is ready.
-        self._av_start_mono = time.monotonic()
         self._audio_in_cursor_s = 0.0
+        self._audio_out_cursor_s = 0.0
         self._audio_in_format_locked = False
-        self._logger.info("recording started: %s", os.path.join(self._storage.abspath(), file_name))
+        self._mic_ready.clear()
+
+        # When mic is enabled, defer _av_start_mono until the first mic chunk
+        # lands so video & audio share the same time-zero.
+        if not self._mic_enabled:
+            self._av_start_mono = time.monotonic()
+            self._mic_ready.set()
+        self._ffmpeg_started_at = time.monotonic()  # for mic-ready timeout fallback
+        self._logger.info("recording started: %s (mic=%s)", os.path.join(self._storage.abspath(), file_name), self._mic_enabled)
 
     def _ensure_audio_in_writer(self) -> None:
         if self._audio_in_wav is not None:
@@ -454,11 +486,30 @@ class VideoRecorderWorker:
         frames = len(pcm) // max(1, bytes_per_frame)
         self._audio_in_cursor_s += frames / float(max(1, int(self._audio_in_rate)))
 
-    def _write_output_audio_chunk(self, chunk: np.ndarray) -> None:
-        """Write a float32 audio chunk from Mixer subscription to the output WAV."""
+    def _write_output_audio_chunk(self, chunk: np.ndarray, ts_mono: float) -> None:
+        """Write a float32 audio chunk, cursor-aligned to _av_start_mono like mic."""
         if self._audio_out_wav is None:
             return
-        self._audio_out_wav.writeframes(float32_to_int16_bytes(chunk))
+        pcm = float32_to_int16_bytes(chunk)
+        start = self._av_start_mono
+        if start is None:
+            self._audio_out_wav.writeframes(pcm)
+            return
+        out_rate = max(1, int(self._audio_out_rate or 44100))
+        rel_s = max(0.0, ts_mono - start)
+        if rel_s > self._audio_out_cursor_s:
+            # Pad silence to fill the gap between cursor and chunk arrival time
+            gap_s = rel_s - self._audio_out_cursor_s
+            gap_frames = int(gap_s * out_rate)
+            if gap_frames > 0:
+                self._audio_out_wav.writeframes(
+                    b"\x00\x00" * (gap_frames * self._audio_out_channels)
+                )
+            self._audio_out_cursor_s = rel_s
+        self._audio_out_wav.writeframes(pcm)
+        bytes_per_frame = 2 * max(1, int(self._audio_out_channels))
+        frames = len(pcm) // max(1, bytes_per_frame)
+        self._audio_out_cursor_s += frames / float(out_rate)
 
     def _close_ffmpeg(self) -> None:
         try:
@@ -644,96 +695,71 @@ class VideoRecorderWorker:
         self._mic_thread.start()
 
     def _stop_mic(self) -> None:
+        # Unsubscribe Zenoh callback
+        if self._zenoh_unsub is not None:
+            try:
+                self._zenoh_unsub()
+            except Exception:
+                pass
+            self._zenoh_unsub = None
         if self._mic_thread is None:
             return
         self._mic_thread.join(timeout=1.0)
         self._mic_thread = None
-        if self._mic_sub is not None:
-            try:
-                self._mic_sub.close()
-            except Exception:
-                pass
-        self._mic_sub = None
 
     def _mic_loop(self) -> None:
-        # Prefer shared MicHub to avoid multi-stream conflicts with ASR/PTT.
+        """Subscribe to Zenoh audio/pcm stream — the single mic source for the system."""
         try:
-            hub = self._container.force_fetch(MicHub)
-        except Exception:
-            hub = None
+            from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
+            from ghoshell_moss.host.speech.capture.miniaudio_capture import unpack_chunk
 
-        if hub is not None:
-            try:
-                # Recorder subscription can drop oldest frames to avoid blocking capture.
-                sub = hub.subscribe(name="video_recorder", max_queue=1200, drop_policy="drop_oldest")
-                self._mic_sub = sub
-                # Align recorder wav metadata to hub format.
-                # IMPORTANT: once wav header is written, do not change rate/channels.
-                if not self._audio_in_format_locked:
-                    self._audio_in_rate = sub.rate
-                    self._audio_in_channels = sub.channels
-                sub.drain()
-            except Exception as e:
-                self._logger.warning("failed to subscribe MicHub: %s", e)
-                self._mic_sub = None
+            transport = MatrixAudioTransport(matrix=self._matrix)
+            zenoh_q: queue.Queue[tuple[float, bytes]] = queue.Queue(maxsize=1200)
 
-        if self._mic_sub is not None:
+            _chunk_count = 0
+
+            def _on_pcm_chunk(raw: bytes) -> None:
+                nonlocal _chunk_count
+                try:
+                    chunk = unpack_chunk(raw)
+                    import numpy as np
+                    gained = (chunk.samples.astype(np.float64) * 9.0).clip(-32767, 32767).astype(np.int16)
+                    # Latch A/V time-zero on first mic chunk so video and mic
+                    # audio share the exact same starting point.
+                    if not self._mic_ready.is_set():
+                        self._av_start_mono = time.monotonic()
+                        # Flush stale mixer-output chunks that arrived before the
+                        # mic was ready, otherwise they pile up at position 0.
+                        if self._output_audio_sub is not None:
+                            self._output_audio_sub.drain()
+                        self._mic_ready.set()
+                        self._logger.info("mic ready: A/V time-zero latched at %s", self._av_start_mono)
+                    ts = time.monotonic() - self._mic_delay_s
+                    zenoh_q.put_nowait((ts, gained.tobytes()))
+                    _chunk_count += 1
+                    if _chunk_count % 50 == 1:
+                        self._logger.debug("zenoh mic: %d chunks, last pcm=%d bytes", _chunk_count, len(chunk.samples))
+                except Exception as e:
+                    self._logger.warning("zenoh mic unpack failed: %s", e)
+
+            self._zenoh_unsub = transport.sub_pcm_callback(_on_pcm_chunk)
+            self._logger.info("mic capture: subscribed to audio/pcm Zenoh stream")
+
+            if not self._audio_in_format_locked:
+                self._audio_in_rate = 44100
+                self._audio_in_channels = 1
+
             while self.status().recording and not self._stop_event.is_set():
                 try:
-                    data = self._mic_sub.get(timeout=0.2)
-                    self._mic_sub.task_done()
+                    ts_mono, pcm = zenoh_q.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                except Exception:
-                    break
                 try:
-                    self._audio_in_q.put_nowait((time.monotonic(), data))
+                    self._audio_in_q.put_nowait((ts_mono, pcm))
                 except queue.Full:
                     pass
-            return
-
-        # Fallback: direct PyAudio capture (may conflict with other users of mic).
-        try:
-            import pyaudio  # type: ignore
         except Exception as e:
-            self._logger.warning("PyAudio not available for mic recording: %s", e)
-            return
-
-        pa = pyaudio.PyAudio()
-        stream = None
-        for rate in (self._audio_in_rate, 44100, 16000):
-            try:
-                stream = pa.open(
-                    format=pyaudio.paInt16,
-                    channels=self._audio_in_channels,
-                    rate=rate,
-                    input=True,
-                    frames_per_buffer=1024,
-                )
-                if not self._audio_in_format_locked:
-                    self._audio_in_rate = rate
-                break
-            except Exception:
-                stream = None
-        if stream is None:
-            self._logger.warning("failed to open microphone input")
-            pa.terminate()
-            return
-
-        try:
-            while self.status().recording and not self._stop_event.is_set():
-                data = stream.read(1024, exception_on_overflow=False)
-                try:
-                    self._audio_in_q.put_nowait((time.monotonic(), data))
-                except queue.Full:
-                    pass
-        finally:
-            try:
-                stream.stop_stream()
-                stream.close()
-            except Exception as e:
-                self._logger.warning("failed to close mic stream: %s", e)
-            pa.terminate()
+            self._logger.warning("Zenoh mic subscription failed: %s", e)
 
     def _loop(self) -> None:
         last_frame_at = 0.0
@@ -794,8 +820,17 @@ class VideoRecorderWorker:
                     pass
                 last_heartbeat_at = now
 
-            # ---- Video ----
-            if now - last_frame_at >= frame_interval:
+            # ---- Video (gated on mic-ready when mic is enabled) ----
+            # On real hardware the first mic chunk arrives <1s and the gate
+            # opens normally, ensuring A/V share the same _av_start_mono.
+            # When mic is unavailable (e.g. macOS dev without Zenoh), bypass
+            # the gate after a 3s timeout so pure-video recording still works.
+            # We do NOT set _mic_ready here — if mic arrives late, it can
+            # still latch _av_start_mono properly.
+            _video_ok = not self._mic_enabled or self._mic_ready.is_set()
+            if not _video_ok and time.monotonic() - self._ffmpeg_started_at > 3.0:
+                _video_ok = True
+            if _video_ok and now - last_frame_at >= frame_interval:
                 frame = self._get_latest_video_frame()
                 if frame is not None and self._video_stdin is not None:
                     try:
@@ -804,71 +839,60 @@ class VideoRecorderWorker:
                         pass
                     except Exception as e:
                         self._logger.warning("video write failed: %s", e)
-                last_frame_at = now
+                # Advance by frame_interval to keep PTS aligned — otherwise GIL
+                # jitter accumulates and ffmpeg -r produces stuttery video.
+                last_frame_at += frame_interval
+                # Snap forward when we fell behind (e.g. long GIL pause).
+                if now - last_frame_at > frame_interval:
+                    last_frame_at = now
 
-            # ---- Audio output (Mixer subscription) ----
-            if self._audio_out_wav is not None and self._output_audio_sub is not None:
+            # ---- Audio output (Mixer subscription, gated like video) ----
+            if self._mic_ready.is_set() and self._audio_out_wav is not None and self._output_audio_sub is not None:
                 try:
                     chunk = self._output_audio_sub.get_nowait()
                     self._output_audio_sub.task_done()
-                    self._write_output_audio_chunk(chunk)
+                    self._write_output_audio_chunk(chunk, time.monotonic())
                 except queue.Empty:
                     pass
                 except Exception as e:
                     self._logger.warning("audio-out write failed: %s", e)
 
             # ---- Audio input (mic) ----
+            # Drain ALL available chunks per iteration — processing only one
+            # causes queue buildup when the loop is busy encoding video frames.
             if self._audio_in_wav_path is not None:
-                try:
-                    ts_mono, pcm = self._audio_in_q.get_nowait()
-                    self._audio_in_q.task_done()
-                    self._write_input_audio_event(ts_mono, pcm)
-                except queue.Empty:
-                    pass
-                except Exception as e:
-                    self._logger.warning("audio-in write failed: %s", e)
+                drained = 0
+                while True:
+                    try:
+                        ts_mono, pcm = self._audio_in_q.get_nowait()
+                        self._audio_in_q.task_done()
+                        self._write_input_audio_event(ts_mono, pcm)
+                        drained += 1
+                    except queue.Empty:
+                        break
+                    except Exception as e:
+                        self._logger.warning("audio-in write failed: %s", e)
+                        break
+                if drained > 2:
+                    self._logger.debug("audio-in drained %d chunks in one tick", drained)
 
             time.sleep(0.005)
 
 
-class VideoRecorderWorkerProvider(Provider[VideoRecorderWorker]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> VideoRecorderWorker:
-        mini = con.force_fetch(ReachyMini)
-        frame_source = con.force_fetch(FrameSource)
-        ws = con.force_fetch(Workspace)
-        storage = ws.runtime().sub_storage("video_records")
-        if not hasattr(storage, "abspath"):
-            raise TypeError("workspace runtime storage does not support abspath()")
-
-        # Subscribe to mixer output audio instead of having Player push directly.
-        from moss_in_reachy_mini.audio.mixer import AudioMixer
-
-        try:
-            mixer = con.force_fetch(AudioMixer)
-            output_audio_sub = mixer.subscribe_output("video_recorder")
-        except Exception:
-            output_audio_sub = None
-
-        cfg = VideoRecordSettings()
-
-        return VideoRecorderWorker(
-            mini=mini,
-            frame_source=frame_source,
-            storage=storage,
-            fps=cfg.video_record_fps,
-            mic_enabled=cfg.video_record_mic_enabled,
-            mic_rate=cfg.video_record_mic_rate,
-            mic_channels=cfg.video_record_mic_channels,
-            x264_crf=cfg.video_record_x264_crf,
-            x264_preset=cfg.video_record_x264_preset,
-            audio_bitrate_kbps=cfg.video_record_audio_bitrate_kbps,
-            scale=cfg.video_record_scale,
-            max_width=cfg.video_record_max_width,
-            max_height=cfg.video_record_max_height,
-            keep_tmp=cfg.video_record_keep_tmp,
-            output_audio_sub=output_audio_sub,
-            container=con,
-        )
+# ══════════════════════════════════════════════════════════════════════════════
+# VideoRecorderWorkerProvider REMOVED (2026-06-29, feat/recording-arch).
+#
+# VideoRecorderWorker is now constructed directly in
+#   src/moss_in_reachy_mini/channel.py : _bootstrap_reachy_mini()
+# alongside the vision backends (same pattern: direct construction, no IoC).
+#
+# If your mode's providers.py imports VideoRecorderWorkerProvider:
+#   1. Remove the import + instance from your providers.py
+#   2. If your mode imports reachy_mini_chan → no further changes needed,
+#      the worker is created inside _bootstrap_reachy_mini.
+#   3. If your mode does NOT import reachy_mini_chan, construct the
+#      worker directly using the same pattern as channel.py L220-258.
+#
+# Affected modes (still referencing the deleted class):
+#   beloved, admirer, neg, show, live_stream, aff
+# ══════════════════════════════════════════════════════════════════════════════
