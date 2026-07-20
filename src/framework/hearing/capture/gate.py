@@ -13,10 +13,10 @@
 
 初始态由 hearing/capture.yml `mic_mode` 声明(ptt=MUTED / always_open=OPEN),
 不做运行时推断。启动不发初始事件 —— always_open 等价于"未部署按键"场景,
-下游全部兼容空窗口; 也避免开机 ts 污染 T2-5 onset 锚点。
+下游全部兼容空窗口; 也避免开机 ts 污染 turn_id 起始锚点。
 
 发布规则 = 闸门布尔边沿: 闭→开发 mic_open(新 turn_id), 开→闭发 mic_mute
-(携当前 turn_id)。mic_open 的 ts 是 T2-5 onset 锚点, 只在边沿发一条, 不得重发。
+(携当前 turn_id)。mic_open 的 ts 是 turn_id 起始锚点, 只在边沿发一条, 不得重发。
 turn_id 是"开麦窗口"的属性: OPEN 态按下 PTT 闸门未变边, 不发事件不换 turn_id。
 
 键位(07-14 落定小键盘路径, 2026-07-19 用户改键 ctrl+o/p → F1/F2):
@@ -28,8 +28,8 @@ turn_id 是"开麦窗口"的属性: OPEN 态按下 PTT 闸门未变边, 不发�
     注: MacBook 内置键盘 F1/F2 默认是亮度键, 需按住 fn 或在系统设置开
     "将 F1、F2 等键用作标准功能键"; 外接键盘无此问题。
     PTT 特意选**右** Option: 左 Option 是高频修饰键(option+方向词跳/特殊
-    字符输入), 全局监听下会被日常打字误触, 反复开关麦污染 turn_id 与
-    T2-5 onset 锚点; 右 Option 几乎无人日常使用, 才配当专用 PTT 键。
+    字符输入), 全局监听下会被日常打字误触, 反复开关麦污染 turn_id; 右 Option
+    几乎无人日常使用, 才配当专用 PTT 键。
 
 macOS 需给宿主终端 App "输入监控"权限(系统设置→隐私与安全性→输入监控)。
 权限随本次迁移从 mic_key 进程转到 audio_capture 进程, 需重新授权一次;

@@ -94,7 +94,7 @@ def test_turn_id_rotates_per_window():
 
 
 def test_open_key_while_open_does_not_republish():
-    """mic_open 是 T2-5 onset 锚点, 只在边沿发一条, 不得重发。"""
+    """mic_open 是 turn_id 起始锚点, 只在边沿发一条, 不得重发。"""
     gate, published = _gate()
     gate.apply("open_key")
     gate.apply("open_key")

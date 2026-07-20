@@ -1,7 +1,7 @@
 # 感知核声明 — Mindflow 输入信号源的声明。
 from MOSS.manifests.nuclei import *
-from framework.mindflow.filler_audio_nucleus import FillerAudioNucleusMeta
+from framework.hearing.nuclei import HearingNucleusMeta
 
-# 填充语音频核 — 在大模型思考前先发一句中性 filler 盖住 LLM 延迟。
+# 听觉感知核(Phase 5)——消费 listener 发布的 UtteranceSignal,翻译为 wheel Impulse。
 # name()="audio_nucleus",覆盖系统默认 AudioNucleusMeta。
-audio_nucleus_factory = FillerAudioNucleusMeta()
+audio_nucleus_factory = HearingNucleusMeta()

@@ -52,6 +52,7 @@ class ContextualVolcengineASRConfig(VolcengineASRConfig):
     correct_words: dict[str, str] = {}
     boosting_table_id: str = ""
     recent_dialogue: list[str] = []
+    context_turns: int = 4
     # 上限，防 payload 膨胀。热词去重后截断到该数量；context JSON 超长则丢最近对话。
     context_max_hotwords: int = 100
     context_max_chars: int = 2000

@@ -183,7 +183,7 @@ async def test_audio_eof_with_nothing_locked_yields_nothing():
 async def test_language_and_hotwords_sent_on_connect():
     script = [_decode(sentences=["好。"])]
     async with MockFunASRServer(script) as server:
-        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, language="Chinese", hotwords="莫斯,幽灵"))
+        asr = FunASRWebSocket(config=FunASRConfig(uri=server.uri, language="Chinese"), hotwords=["莫斯", "幽灵"])
         results = await asyncio.wait_for(_collect(asr, _endless_audio()), timeout=5)
         await asr.close()
 

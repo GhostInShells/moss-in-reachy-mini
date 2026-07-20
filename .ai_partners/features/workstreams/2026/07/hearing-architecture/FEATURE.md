@@ -6,10 +6,14 @@ description: 听觉全链路重构:四层架构 + ArbitrationPort 防腐层,收�
 milestone: null
 priority: P0
 status: in-progress
-status_note: '阶段3 收尾完成: VoiceSetupConfig 删除(reachy_present→ambient_channel)+
-  UtterancePipeline 装配进 listener main.py(560 行→~250 行)+ listener/framework
-  测试 285 绿。待: 阶段5 arbitration_adapter 收拢 + 阶段4 eval Ollama 实跑 +
-  PR#40 后删死代码。'
+status_note: '阶段5 收尾: listener app 零 env(LISTENER_ROLES/ASR_BACKEND/ASR_HOTWORDS +
+  FUNASR_HOTWORDS + SUPPRESS_PRIMARY + PUBLISH_PARTIALS 全删,改 yml 即改行为);
+  热词单源(asr_hotwords.yml + PersonRegistry,两后端共用同一份 static_hotwords);
+  话语契约收编——TranscriptTopic + SpeakingStateTopic 删除(议题1 兑现,UtteranceTopic
+  字段全覆盖);T2-5 区间重叠去重删除(双麦同收不去重,佩戴者说话双发由 ghost 侧处理,
+  根治方案是声纹预筛,见 §Unresolved);FunASRConfig.hotwords 死字段删,hotwords 走
+  构造器注入,协议边界 join。listener 30 绿 + hearing/mindflow 147 绿。待: 阶段5 真机
+  复测 + 阶段4 eval Ollama 实跑 + PR#40 后删死代码。'
 title: Hearing Architecture
 updated: '2026-07-20'
 ---
@@ -174,6 +178,32 @@ updated: '2026-07-20'
   守卫单测随退役。详见 design/lifecycle-nucleus.md。
 
 ## Implementation Notes
+
+### 阶段5 listener 清理完成(2026-07-20,代码全绿,待真机复测)
+
+- `_create_asr_backend` 简化:只返回 `ASR`,不再泄漏 volcengine 内部变量到 `run_pipeline` 主循环。
+  hotwords 在构造 `ContextualVolcengineASRConfig` 时一次性注入。
+- 删除 `_make_context_refresher`——主循环不再感知"逐句刷新上下文"。
+- 删除死代码:`config.py`、`interaction_state.py`、TTS gate 全部设施(含 `ListenerConfig.tts_gate`
+  字段、`listener.yml tts_gate`、`.env.example LISTENER_DISABLE_TTS_GATE`、`_speaker_running`)、
+  旧 nuclei(`filler_audio_nucleus.py`/`fast_command_nucleus.py`)及测试、
+  `utterance_chunks` 死变量、`import numpy as np`(listener main.py 不再依赖 numpy)。
+- `_ChunkFeeder` 简化:删 `target_sr`/`runtime_window`/`on_chunk`/`utterance_chunks` 死参数;
+  `_resample` 的 `target_sr` 参数内联(恒为 16000)。
+- `ListenerConfig` 新增 `attribution_timeout`,删 `tts_gate`;`AsrHotwordsConfig`(ConfigType)
+  替代旧 env 热词常量。
+- `listener/CLAUDE.md` 重写——旧版整段描述 Phase 5 之前的架构(voice_setup/TTS gate/
+  interaction_state/fast_command/backchannel/MicLevelTopic 全是已删物)。
+- 上下文注入(recent_dialogue)功能放弃——hotwords 已足,且触发了一个未解决的架构问题(见下)。
+
+**TODO 回头评估:耳朵如何拿到脑子的回复**
+
+listener(耳朵)产出的 `SpeechTopic`(人类语音)本地可得;但 ghost(脑子)的 TTS logos(回应文本)
+在 mindflow 信号总线跨进程——listener 目前没有拿到 ghost logos 的路径。若将来恢复
+对话上下文注入给 ASR,需要双侧文本(人说了什么 + ghost 回应了什么),只靠 listener 自己的
+SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通信只经 Zenoh。
+
+标记时间:2026-07-20,阶段5 收尾。
 
 ### 阶段4 policy 抽离完成(2026-07-19,代码全绿,eval 待 Ollama 实跑)
 

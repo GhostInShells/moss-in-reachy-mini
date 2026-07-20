@@ -86,10 +86,6 @@ class FunASRConfig(ConfigType):
         default="",
         description="语言提示(Chinese/English/Japanese/粤语等),空=自动。",
     )
-    hotwords: str = Field(
-        default="",
-        description="逗号分隔的热词列表,per-connection 下发。",
-    )
     stable_ticks: int = Field(
         default=1,
         ge=0,
@@ -146,12 +142,13 @@ class FunASRWebSocket(ASR):
         self,
         config: FunASRConfig,
         *,
+        hotwords: list[str] | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self._config = config
         self._uri = config.uri
         self._language = _map_language(config.language or None)
-        self._hotwords = config.hotwords.strip()
+        self._hotwords = [w.strip() for w in (hotwords or []) if w.strip()]
         self._stable_ticks = config.stable_ticks
         self._logger = logger or logging.getLogger("moss.listener.funasr")
         self._ws: ClientConnection | None = None
@@ -166,10 +163,10 @@ class FunASRWebSocket(ASR):
         if self._language:
             await ws.send(f"LANGUAGE:{self._language}")
         if self._hotwords:
-            await ws.send(f"HOTWORDS:{self._hotwords}")
+            await ws.send(f"HOTWORDS:{','.join(self._hotwords)}")
         self._logger.info(
-            "FunASR connected: %s (language=%s, hotwords=%s)",
-            self._uri, self._language or "auto", self._hotwords or "none",
+            "FunASR connected: %s (language=%s, hotwords=%d)",
+            self._uri, self._language or "auto", len(self._hotwords),
         )
         return ws
 

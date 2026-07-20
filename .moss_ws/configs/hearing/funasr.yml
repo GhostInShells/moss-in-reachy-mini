@@ -5,8 +5,6 @@
 uri: $FUNASR_WS_URI
 # 强制语言(Chinese/English/Japanese/粤语等),空=自动。
 language: ""
-# 逗号分隔的热词,per-connection 下发。空=不设热词。
-hotwords: ""
 # partial 连续 N 个解码周期不变时提前定稿(~1s/周期);0 关掉,pure server-VAD(等 ~2s)。
 stable_ticks: 1
 # WebSocket 握手超时(秒)。

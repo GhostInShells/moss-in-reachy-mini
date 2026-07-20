@@ -10,9 +10,9 @@
 - ``mic_mute``  = "我去对观众说了" / 对话态出口, 关闭 turn_id;
   primary listener 收到后 flush 在途 utterance(强制锁 final、照常派发)
 
-消费方: T3 姿态(open)、GUI 聆听态(open)、T2 压制开放麦(open=首句压制起点)、
-primary flush(mute)、基5 日志(全部)。丢 PCM 不再依赖本事件 —— 闸门与状态同
-进程, 事件仅作下游通知, 只在闸门边沿发布(mic_open.ts 是 T2-5 onset 锚点)。
+消费方: T3 姿态(open)、GUI 聆听态(open)、primary listener(turn_id + mute flush)、
+基5 日志(全部)。丢 PCM 不再依赖本事件 —— 闸门与状态同进程, 事件仅作下游通知,
+只在闸门边沿发布(mic_open.ts 是 turn_id 起始锚点)。
 turn_id 串联三份契约(语音事件携带、状态迁移引用), 是段落分组的天然单位。
 
 发布者: ``sensors/audio_capture`` 的 mic_gate(pynput 全局热键 + stdin)。
