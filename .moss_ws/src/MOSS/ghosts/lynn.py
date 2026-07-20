@@ -35,7 +35,7 @@ from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from framework.apps.conversation import LocalConversationStore
-from framework.apps.lynn_thinking import (
+from framework.apps.memory.lynn_thinking import (
     DEFAULT_THINKING_ENV,
     FLASH_MODEL_ENV,
     INTERLEAVED_ENV,

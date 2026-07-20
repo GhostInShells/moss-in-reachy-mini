@@ -27,7 +27,7 @@ from ghoshell_moss.contracts.logger import get_moss_logger
 from ghoshell_moss.core import CommandUtil
 from ghoshell_moss.core.blueprint.session import Session
 
-from framework.apps.lynn_thinking import default_model_settings, default_thinking
+from framework.apps.memory.lynn_thinking import default_model_settings, default_thinking
 
 from .lynn_memory import LynnMemory, sanitize_owner
 
