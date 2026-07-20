@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.hearing.contracts.arbitration import ArbitrationPort
+from framework.mindflow.hearing_nucleus import ArbitrationPort
 from framework.topics.utterance import UtteranceTopic
 
 

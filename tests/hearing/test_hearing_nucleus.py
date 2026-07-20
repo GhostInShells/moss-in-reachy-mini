@@ -11,15 +11,14 @@ import pytest
 
 from ghoshell_moss.core.blueprint.mindflow import Impulse, Priority, Signal
 
-from framework.hearing.contracts import (
+from framework.mindflow.hearing_nucleus import HearingNucleus, UtteranceSignal
+from framework.mindflow.hearing_nucleus.policy import (
     InterjectDecision,
     InterjectPolicy,
     ReactionPolicy,
     StopWordMatcher,
-    UtteranceSignal,
 )
 from framework.topics.utterance import UtteranceTopic
-from framework.hearing.nuclei.hearing_nucleus import HearingNucleus
 
 
 # =====================================================================

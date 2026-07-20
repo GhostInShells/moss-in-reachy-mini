@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.hearing.policy.config import ReactionBucketsConfig
-from framework.hearing.policy.reaction.classifier import ReactionClassifier
-from framework.hearing.policy.reaction.policy import BucketReactionPolicy
+from framework.mindflow.hearing_nucleus.policy import ReactionBucketsConfig, BucketReactionPolicy
+from framework.mindflow.hearing_nucleus.policy.reaction.classifier import ReactionClassifier
 
 
 class _StubClassifier(ReactionClassifier):

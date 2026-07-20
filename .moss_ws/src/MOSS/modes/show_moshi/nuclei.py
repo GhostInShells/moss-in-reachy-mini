@@ -3,7 +3,7 @@
 #
 # 显式继承全局 nuclei，然后追加 mode 专属的：
 from MOSS.manifests.nuclei import *  # noqa: F403
-from framework.hearing.nuclei import HearingNucleusMeta
+from framework.mindflow.hearing_nucleus import HearingNucleusMeta
 from framework.mindflow.greeting_nucleus import GreetingNucleusMeta
 from ghoshell_moss.core.mindflow.command_nucleus import CommandNucleusMeta
 

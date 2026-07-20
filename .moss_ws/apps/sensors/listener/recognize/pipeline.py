@@ -21,12 +21,8 @@ import numpy as np
 from ghoshell_moss.contracts.asr import ASR
 
 from contracts.asr import TurnPolicy
-from framework.hearing.contracts import (
-    ArbitrationPort,
-    InterjectPolicy,
-    StopWordMatcher,
-    UtteranceSignal,
-)
+from framework.mindflow.hearing_nucleus import ArbitrationPort, UtteranceSignal
+from framework.mindflow.hearing_nucleus.policy import InterjectPolicy, StopWordMatcher
 from framework.identity.attribution import SpeakerAttributor, UtteranceAudio
 from framework.topics.utterance import UtteranceTopic
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from framework.hearing.contracts.signals import UtteranceSignal
+from framework.mindflow.hearing_nucleus.signal import UtteranceSignal
 from framework.topics.utterance import UtteranceTopic
 
 

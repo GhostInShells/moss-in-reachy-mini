@@ -9,12 +9,12 @@ listener app tests/test_asr_hotwords_data.py。本文件只剩 ghost policy 三�
 """
 from __future__ import annotations
 
-from framework.hearing.policy.config import (
+from framework.mindflow.hearing_nucleus.policy import (
     InterjectWordsConfig,
     ReactionBucketsConfig,
     StopWordsConfig,
 )
-from framework.hearing.policy.stop_words import normalize
+from framework.mindflow.hearing_nucleus.policy.stop_words import normalize
 
 # 情感软档禁区:应和/垫话只取专注倾听者的柔和档,禁过火情绪。
 _FORBIDDEN_EMOTIONS = {"excited", "angry", "surprised", "fear", "hate", "tension"}

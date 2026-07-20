@@ -4,8 +4,7 @@
 """
 from __future__ import annotations
 
-from framework.hearing.policy.config import InterjectWordsConfig
-from framework.hearing.policy.interject.policy import WordPoolInterjectPolicy
+from framework.mindflow.hearing_nucleus.policy import InterjectWordsConfig, WordPoolInterjectPolicy
 
 
 class TestNonListeningState:

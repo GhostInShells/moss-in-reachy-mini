@@ -10,11 +10,13 @@ description: hearing 框架按进程归属切:recognize/asr/speaker 归 listener
 milestone: null
 priority: P1
 status: in-progress
-status_note: 步骤3 完成(2026-07-20):audio_capture 收 source/sources/config + contracts/audio;
-  gate.py 按 mic-key-retirement 后的现状迁 listener(软件静音)。capture 层不嵌套
-  (source.py 进 contracts/),测试随代码迁各 app tests/。AsrHotwordsConfig 留 step 4。
+status_note: 步骤5 完成(2026-07-21):framework/hearing 残余(nuclei + contracts 三件 + policy)
+  全迁 framework/mindflow/hearing_nucleus/ 单子包——nucleus + arbitration_adapter + arbitration
+  + signal 顶层文件,policy/ 子目录收 contracts/config/stop_words/interject/reaction。4 个 mode
+  nuclei.py + listener 4 文件 + tests 8 文件 + filler_bucket_eval import 同步。framework/hearing/
+  四个 __init__.py 清空留壳,step 7 删整包。18 个 pre-existing 测试失败与 hearing 无关,留待后续。
 title: Hearing App Migration
-updated: '2026-07-20'
+updated: '2026-07-21'
 ---
 
 # Hearing App Migration
@@ -359,9 +361,21 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 
 ---
 
-### 步骤 5:framework/hearing 拆散到 mindflow
+### 步骤 5:framework/hearing 拆散到 mindflow ✅ 已完成(2026-07-21)
 
 **目标**:framework/hearing 剩余的 `nuclei/` + `contracts/{signals,arbitration,policy}.py` + `policy/` 全部进 `framework/mindflow/`(nucleus/signal/arbitration 顶层文件、policy 进 `mindflow/hearing_policy/` 子包)。全仓 ghost 侧 import 同步更新。`framework/mindflow/__init__.py` 只 re-export 顶层 nucleus 类,不 re-export hearing_policy 子模块。
+
+**实施裁决(2026-07-21)**:
+
+- **结构改为单子包 `mindflow/hearing_nucleus/` 收编所有残余(偏离原 plan)** —— 原 plan 是 mindflow 顶层散文件(`hearing_nucleus.py`/`hearing_arbitration_adapter.py`/`hearing_signal.py`/`hearing_arbitration.py`)+ `mindflow/hearing_policy/` 并列子包。用户拍板改为单子包 `hearing_nucleus/`,policy/ 作为其子目录——nucleus + arbitration + signal + policy 是一个内聚的"听觉核"单元,合并便于消费方一处引。最终结构:`mindflow/hearing_nucleus/{__init__,nucleus,arbitration_adapter,arbitration,signal}.py` + `mindflow/hearing_nucleus/policy/{__init__,contracts,config,stop_words,interject/,reaction/}`。
+- **`HotwordProvider` re-export 归属变化(合并副作用)** —— 原 `hearing/contracts/__init__.py` re-export `HotwordProvider`(contracts/policy.py 定义);合并后 contracts/policy.py → `hearing_nucleus/policy/contracts.py`,`HotwordProvider` re-export 自然归 `hearing_nucleus/policy/__init__.py`。listener policy/hotwords.py(step 4 产物)走的是直引子模块 `framework.mindflow.hearing_nucleus.policy.contracts`,不经 bulk re-export,grep 验证无破坏。
+- **`mindflow/__init__.py` 保持空(偏离 FEATURE.md 原文)** —— 原文"只 re-export 顶层 nucleus 类"与现状不符:现状 `mindflow/__init__.py` 是空文件,5 个现有 nucleus(email/greeting/hold/reminder/vision)都不在顶层 re-export,调用方直引 `from framework.mindflow.email_nucleus import ...`。按现状走,保持空——`hearing_nucleus` 子包同理,调用方直引 `from framework.mindflow.hearing_nucleus import HearingNucleusMeta`。完成判据"`grep hearing_nucleus src/framework/mindflow/__init__.py` 无命中"自然满足。
+- **`tests/hearing/` 留原位不改名** —— 与 step 2/3/4 实际处理一致。改名牵动 conftest sys.path + 外部 import,收益小风险大。tests/hearing/ 82 passed。
+- **`framework/hearing/` 4 个 `__init__.py` 清空但保留(待 step 7 删)** —— step 5 完成判据是"无消费者"不是"目录消失"。清空 re-export 后 `import framework.hearing` 仍可(空模块),`from framework.hearing.contracts import ArbitrationPort` 报 ImportError(暴露漏网)。step 7 删整包目录。
+- **18 个 pre-existing 测试失败与 hearing 无关,留待后续** —— `tests/audio/test_mix_chunks.py`(12,`AudioMixer._mix_chunks` 属性缺失)+ `tests/audio/test_subscription.py`(4)+ `tests/ghosts/test_lynn_history.py`(2)。`git stash` 验证在 step 4 commit(HEAD)上同样失败,与 step 5 改动无关。留作后续 feature 处理。
+- **filler_bucket_eval `--help` 不可用,验证降级** —— 脚本无 argparse 入口,`--help` 被当普通参数跑评测。验证降级为"启动后无 ImportError + 进入主循环"(实际跑出 dataset 行即证 imports 通)。
+- **`hearing_nucleus/nucleus.py:309` 延迟 import 同步改** —— factory 方法里 `from framework.hearing.policy import (...)` + `from framework.hearing.policy.reaction.qwen_ollama import (...)` 两行延迟 import 同步改 `framework.mindflow.hearing_nucleus.policy`,不能漏(漏了只在 factory 调用时炸,单测覆盖不到)。
+- **listener app → `framework.mindflow.hearing_nucleus.policy` 反向依赖** —— `MergedHotwordProvider` 在 step 4 评估为 Phase 5 后孤儿未迁(listener app 内无 hotwords.py),但 listener 的 `policy/asr_hotwords.py` 仍可能需要 `StopWordsConfig`/`HotwordProvider`(step 4 实施裁决记录 MergedHotwordProvider 迁入 listener app 但实际未迁,此为 step 4 遗留)。本步只搬路径,不评估是否补迁。framework.mindflow 仍是 framework/ 共享包,Python 层无进程边界,反向依赖可接受。
 
 **状态前置**:步骤 4 已 commit。`framework/hearing/` 现在只剩:`contracts/{__init__,arbitration,policy,signals}.py`、`nuclei/`、`policy/`(扣 AsrHotwords/MergedHotwordProvider 后剩 config.py 4 个 Config + stop_words + interject/ + reaction/)。`framework/mindflow/` 现有 email/greeting/hold/reminder/vision_nucleus.py。
 

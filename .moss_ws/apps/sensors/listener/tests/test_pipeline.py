@@ -16,12 +16,11 @@ import pytest
 from ghoshell_moss.contracts.asr import ASR, ASRResult
 
 from contracts.asr import TurnDecision, TurnPolicy
-from framework.hearing.contracts import (
-    ArbitrationPort,
+from framework.mindflow.hearing_nucleus import ArbitrationPort, UtteranceSignal
+from framework.mindflow.hearing_nucleus.policy import (
     InterjectDecision,
     InterjectPolicy,
     StopWordMatcher,
-    UtteranceSignal,
 )
 from framework.identity.attribution import (
     SpeakerAttribution,

@@ -60,7 +60,7 @@ from framework.identity.attribution import (
     SpeakerIdentityService,
     UtteranceAudio,
 )
-from framework.hearing.contracts import UtteranceSignal
+from framework.mindflow.hearing_nucleus import UtteranceSignal
 from framework.topics.utterance import UtteranceTopic
 from framework.identity import VoiceRecognizer
 

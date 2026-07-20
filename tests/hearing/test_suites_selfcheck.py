@@ -18,7 +18,7 @@ import numpy as np
 
 from ghoshell_moss.contracts.asr import ASR, ASRResult
 
-from framework.hearing.contracts.arbitration import ArbitrationPort
+from framework.mindflow.hearing_nucleus import ArbitrationPort
 from framework.topics.utterance import UtteranceTopic
 
 from tests.hearing.suites.arbitration_port_suite import ArbitrationPortContractSuite

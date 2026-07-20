@@ -9,8 +9,8 @@
 """
 from __future__ import annotations
 
-from framework.hearing.policy.config import StopWordsConfig
-from framework.hearing.policy.stop_words import SubstringStopWordMatcher, normalize
+from framework.mindflow.hearing_nucleus.policy import StopWordsConfig
+from framework.mindflow.hearing_nucleus.policy.stop_words import SubstringStopWordMatcher, normalize
 
 
 class TestStopWordMatch:

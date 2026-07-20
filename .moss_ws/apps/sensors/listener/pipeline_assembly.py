@@ -19,7 +19,7 @@ from scipy import signal
 from ghoshell_moss.contracts.asr import ASR
 
 from contracts.asr import TurnPolicy
-from framework.hearing.contracts import UtteranceSignal
+from framework.mindflow.hearing_nucleus import UtteranceSignal
 from framework.topics.utterance import UtteranceTopic
 from recognize.pipeline import UtterancePipeline
 from recognize.turn_policy import SilenceThresholdPolicy

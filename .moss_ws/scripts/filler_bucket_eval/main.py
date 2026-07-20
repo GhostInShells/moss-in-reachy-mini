@@ -19,8 +19,8 @@ from ghoshell_moss.contracts import LocalWorkspace
 from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.environment import Environment
 
-from framework.hearing.policy.config import ReactionBucketsConfig, ReactionClassifierConfig
-from framework.hearing.policy.reaction.qwen_ollama import QwenReactionClassifier
+from framework.mindflow.hearing_nucleus.policy import ReactionBucketsConfig, ReactionClassifierConfig
+from framework.mindflow.hearing_nucleus.policy.reaction.qwen_ollama import QwenReactionClassifier
 
 from dataset import C5_MAP, EVAL_SET, to_production_label
 
