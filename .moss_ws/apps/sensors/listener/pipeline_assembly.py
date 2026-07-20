@@ -18,13 +18,11 @@ from scipy import signal
 
 from ghoshell_moss.contracts.asr import ASR
 
-from framework.hearing.contracts import (
-    TurnPolicy,
-    UtteranceSignal,
-)
+from contracts.asr import TurnPolicy
+from framework.hearing.contracts import UtteranceSignal
 from framework.topics.utterance import UtteranceTopic
-from framework.hearing.recognize.pipeline import UtterancePipeline
-from framework.hearing.recognize.turn_policy import SilenceThresholdPolicy
+from recognize.pipeline import UtterancePipeline
+from recognize.turn_policy import SilenceThresholdPolicy
 
 
 # =====================================================================

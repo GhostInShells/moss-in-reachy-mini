@@ -22,8 +22,8 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.hearing.contracts.speaker import SpeakerAttribution
-from framework.hearing.recognize.attribution.voiceprint_repo import (
+from framework.identity.attribution.contracts import SpeakerAttribution
+from framework.identity.attribution.voiceprint_repo import (
     NullVoiceprintRepository,
     VoiceprintRepository,
 )

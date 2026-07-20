@@ -1,14 +1,15 @@
-"""停止词匹配 + 热词单向并入——SubstringStopWordMatcher / MergedHotwordProvider。
+"""停止词匹配——SubstringStopWordMatcher。
 
-真链路:真 ConfigStore 读实盘 stop_words.yml / asr_hotwords.yml。
+真链路:真 ConfigStore 读实盘 stop_words.yml。
+
+2026-07-20 hearing-app-migration 步骤4:TestHotwordMerge(MergedHotwordProvider)
+随 AsrHotwordsConfig + asr_hotwords.yml 迁入 listener app tests/test_hotwords.py。
+本文件只剩 SubstringStopWordMatcher 测试(StopWordsConfig 留 framework/hearing/policy/,
+步骤5 迁 mindflow)。
 """
 from __future__ import annotations
 
-from framework.hearing.policy.config import (
-    AsrHotwordsConfig,
-    StopWordsConfig,
-)
-from framework.hearing.policy.hotwords import MergedHotwordProvider
+from framework.hearing.policy.config import StopWordsConfig
 from framework.hearing.policy.stop_words import SubstringStopWordMatcher, normalize
 
 
@@ -32,26 +33,3 @@ class TestStopWordMatch:
         matcher = SubstringStopWordMatcher(configs)
         assert matcher.match("") is False
         assert matcher.match("，。！") is False
-
-
-class TestHotwordMerge:
-    def test_contains_all_asr_hints(self, configs):
-        provider = MergedHotwordProvider(configs)
-        merged = provider.hotwords()
-        for w in configs.get(AsrHotwordsConfig).words:
-            assert w in merged
-
-    def test_stop_words_merged_one_way(self, configs):
-        """停止词单向并入热词提示(治同音误字);单一来源仍是 stop_words.yml。"""
-        provider = MergedHotwordProvider(configs)
-        merged = provider.hotwords()
-        for w in configs.get(StopWordsConfig).words:
-            assert w in merged
-
-    def test_deduped_preserving_order(self, configs):
-        provider = MergedHotwordProvider(configs)
-        merged = provider.hotwords()
-        assert len(merged) == len(set(merged)), "热词表应去重"
-        hints = configs.get(AsrHotwordsConfig).words
-        # 提示词整体排在停止词并入之前(保序)。
-        assert merged[: len(hints)] == hints

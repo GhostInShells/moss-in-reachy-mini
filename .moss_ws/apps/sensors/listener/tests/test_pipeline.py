@@ -15,21 +15,22 @@ import pytest
 
 from ghoshell_moss.contracts.asr import ASR, ASRResult
 
+from contracts.asr import TurnDecision, TurnPolicy
 from framework.hearing.contracts import (
     ArbitrationPort,
     InterjectDecision,
     InterjectPolicy,
-    SpeakerAttribution,
-    SpeakerAttributor,
     StopWordMatcher,
-    TurnDecision,
-    TurnPolicy,
-    UtteranceAudio,
     UtteranceSignal,
 )
+from framework.identity.attribution import (
+    SpeakerAttribution,
+    SpeakerAttributor,
+    UtteranceAudio,
+)
 from framework.topics.utterance import UtteranceTopic
-from framework.hearing.recognize.pipeline import ChunkReader, UtterancePipeline
-from framework.hearing.recognize.turn_policy import SilenceThresholdPolicy
+from recognize.pipeline import ChunkReader, UtterancePipeline
+from recognize.turn_policy import SilenceThresholdPolicy
 
 
 # -- 测试替身 --

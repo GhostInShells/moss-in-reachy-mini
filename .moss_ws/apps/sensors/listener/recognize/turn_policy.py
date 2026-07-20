@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 
-from framework.hearing.contracts.asr import TurnDecision, TurnPolicy
+from contracts.asr import TurnDecision, TurnPolicy
 
 __all__ = [
     "SilenceThresholdPolicy",

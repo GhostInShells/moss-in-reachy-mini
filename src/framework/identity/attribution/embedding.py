@@ -15,7 +15,7 @@ from typing import Optional
 import numpy as np
 from numpy.typing import NDArray
 
-from framework.hearing.contracts.speaker import UtteranceAudio
+from framework.identity.attribution.contracts import UtteranceAudio
 
 # 静音裁剪 / 最短时长门参数(Phase 0 校准)。
 FRAME_MS = 20

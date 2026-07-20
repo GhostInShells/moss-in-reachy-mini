@@ -9,7 +9,7 @@ import pytest
 
 from framework.identity.registry import PersonRef, PersonRegistry
 from framework.identity import VoiceRecognizer
-from framework.hearing.recognize.attribution.voiceprint_repo import (
+from framework.identity.attribution.voiceprint_repo import (
     RecognizerVoiceprintRepository,
     VoiceprintProfile,
 )

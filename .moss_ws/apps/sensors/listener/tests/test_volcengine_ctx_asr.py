@@ -6,7 +6,7 @@
 import gzip
 import json
 
-from framework.hearing.recognize.backends.volcengine_ctx_asr import (
+from recognize.backends.volcengine_ctx_asr import (
     ContextualVolcengineASR,
     ContextualVolcengineASRConfig,
     create_init_request,

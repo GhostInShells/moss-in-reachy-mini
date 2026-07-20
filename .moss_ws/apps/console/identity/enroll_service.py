@@ -20,8 +20,8 @@ from ghoshell_moss.message import Message
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.mindflow.hold_nucleus import HoldSignalMeta
-from framework.hearing.contracts.speaker import UtteranceAudio
-from framework.hearing.recognize.attribution.ecapa_backend import EcapaEmbeddingBackend
+from framework.identity.attribution import UtteranceAudio
+from framework.identity.attribution.ecapa_backend import EcapaEmbeddingBackend
 from framework.identity import VoiceRecognizer
 from moss_in_reachy_mini.scripts.enroll_voice import (
     _ENROLL_PROMPTS,

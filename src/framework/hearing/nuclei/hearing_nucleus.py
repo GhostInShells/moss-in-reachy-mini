@@ -308,7 +308,6 @@ class HearingNucleusMeta(NucleusMeta):
 
         from framework.hearing.policy import (
             BucketReactionPolicy,
-            MergedHotwordProvider,
             SubstringStopWordMatcher,
             WordPoolInterjectPolicy,
         )

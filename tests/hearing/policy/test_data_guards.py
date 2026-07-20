@@ -2,11 +2,14 @@
 
 这些不变式每条有事故背书(见 design §6.1/§6.3),打磨者改盘时若踩线,
 测试即刻拦下。真链路:读实盘 yml,不 mock。
+
+2026-07-20 hearing-app-migration 步骤4:AsrHotwordsConfig 守卫随 yml 迁入
+listener app tests/test_asr_hotwords_data.py。本文件只剩 ghost policy 三表
+(应和词/反应桶/停止词)的守卫。
 """
 from __future__ import annotations
 
 from framework.hearing.policy.config import (
-    AsrHotwordsConfig,
     InterjectWordsConfig,
     ReactionBucketsConfig,
     StopWordsConfig,
@@ -73,9 +76,6 @@ class TestReactionBucketsData:
         assert configs.get(ReactionBucketsConfig).fallback_fillers
 
 
-class TestStopAndHotwordData:
+class TestStopWordsData:
     def test_stop_words_nonempty(self, configs):
         assert configs.get(StopWordsConfig).words
-
-    def test_asr_hotwords_nonempty(self, configs):
-        assert configs.get(AsrHotwordsConfig).words

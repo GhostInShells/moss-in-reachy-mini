@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from framework.hearing.contracts.speaker import SpeakerAttributor, UtteranceAudio
+from framework.identity.attribution import SpeakerAttributor, UtteranceAudio
 
 
 class SpeakerAttributorContractSuite:

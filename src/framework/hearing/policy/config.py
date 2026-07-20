@@ -1,8 +1,9 @@
 """策略层★打磨区★的配置模型(design/reaction-policy.md §4/§6)。
 
-打磨区四张表(桶/应和词/停止词/ASR 热词)一律建成 ConfigType,经 MOSS 的
-ConfigStore 读取——存储路径由 ``conf_name()`` 相对 configs 目录给出,store 内部
-解析,policy 侧不碰绝对路径、不认识 .moss_ws 布局。
+打磨区四张表(桶/应和词/停止词/ASR 热词)原均在此处,经 MOSS 的 ConfigStore 读取。
+2026-07-20 hearing-app-migration 步骤4:AsrHotwordsConfig 随 listener app 自管迁出
+(``.moss_ws/apps/sensors/listener/policy/asr_hotwords.py``),本文件剩 ghost policy 四表
+(桶/应和词/停止词/分类器),步骤5 迁 framework/mindflow/hearing_policy/。
 
 落地:configs/hearing/*.yml,随仓库版本化,打磨者改盘即改行为。
 缓存语义随 ConfigStore(首读入缓存,invalidate 才重读)。
@@ -17,7 +18,6 @@ __all__ = [
     "ReactionBucketsConfig",
     "InterjectWordsConfig",
     "StopWordsConfig",
-    "AsrHotwordsConfig",
     "ReactionClassifierConfig",
 ]
 
@@ -80,19 +80,6 @@ class StopWordsConfig(ConfigType):
         return f"{_HEARING}/stop_words"
 
 
-class AsrHotwordsConfig(ConfigType):
-    """ASR 识别提示热词(§6.2)。降专名/术语误识别;人名不进本表。"""
-
-    words: list[str] = Field(
-        default_factory=list,
-        description="送 ASR 后端的识别提示;停止词表会在运行时单向并入。",
-    )
-
-    @classmethod
-    def conf_name(cls) -> str:
-        return f"{_HEARING}/asr_hotwords"
-
-
 class ReactionClassifierConfig(ConfigType):
     """分类器后端连接参数(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。"""
 
@@ -120,3 +107,4 @@ class ReactionClassifierConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
         return f"{_HEARING}/reaction_classifier"
+

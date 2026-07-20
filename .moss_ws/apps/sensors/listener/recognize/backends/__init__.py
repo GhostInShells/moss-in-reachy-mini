@@ -7,8 +7,8 @@
 热词/上下文是构造时 config,不经过运行时方法。重度依赖(volc SDK/websocket-client)
 仅在对应后端被 import 时加载。
 """
-from framework.hearing.recognize.backends.funasr_asr_engine import FunASRConfig, FunASRWebSocket
-from framework.hearing.recognize.backends.volcengine_ctx_asr import (
+from recognize.backends.funasr_asr_engine import FunASRConfig, FunASRWebSocket
+from recognize.backends.volcengine_ctx_asr import (
     ContextualVolcengineASR,
     ContextualVolcengineASRConfig,
 )

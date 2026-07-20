@@ -2,7 +2,7 @@
 """ECAPA-TDNN 声纹 backend(SpeechBrain 实现)。
 
 **重依赖隔离点**：只有本文件 import speechbrain/torch/torchaudio。其余声纹模块
-均不依赖它们，所以核心逻辑可脱离 GPU/大模型单测，``import framework.hearing.recognize.attribution``
+均不依赖它们，所以核心逻辑可脱离 GPU/大模型单测，``import framework.identity.attribution``
 也不会拉起 torch。
 
 模型(``speechbrain/spkrec-ecapa-voxceleb``)只在首次构造时加载一次(Phase 0
@@ -19,8 +19,8 @@ from huggingface_hub import snapshot_download
 from numpy.typing import NDArray
 from speechbrain.inference.speaker import EncoderClassifier
 
-from framework.hearing.contracts.speaker import UtteranceAudio
-from framework.hearing.recognize.attribution.embedding import (
+from framework.identity.attribution.contracts import UtteranceAudio
+from framework.identity.attribution.embedding import (
     MIN_VOICED_SEC,
     SpeakerEmbeddingBackend,
     trim_to_voiced,

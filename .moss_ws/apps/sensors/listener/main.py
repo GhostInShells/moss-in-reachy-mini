@@ -39,7 +39,7 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
 from ghoshell_moss.core.blueprint.mindflow import unique_id
 
-from framework.hearing.recognize.backends import (
+from recognize.backends import (
     ContextualVolcengineASR,
     ContextualVolcengineASRConfig,
 )
@@ -53,18 +53,18 @@ from gate import MicGate, start_hotkeys, run_stdin_reader
 from listener_config import ListenerConfig
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
-from framework.hearing.contracts.speaker import UtteranceAudio
-from framework.hearing.contracts import UtteranceSignal
-from framework.topics.utterance import UtteranceTopic
-from framework.hearing.recognize.attribution import (
+from framework.identity.attribution import (
     NullEmbeddingBackend,
     RecognizerVoiceprintRepository,
     SpeakerEmbeddingBackend,
     SpeakerIdentityService,
+    UtteranceAudio,
 )
+from framework.hearing.contracts import UtteranceSignal
+from framework.topics.utterance import UtteranceTopic
 from framework.identity import VoiceRecognizer
 
-from framework.hearing.policy.config import AsrHotwordsConfig
+from policy.asr_hotwords import AsrHotwordsConfig
 
 from pipeline_assembly import _ChunkFeeder, create_pipeline
 
@@ -109,7 +109,7 @@ def _create_asr_backend(
     两后端共享同一份 static_hotwords(人名 + asr_hotwords.yml),行为一致。
     """
     if backend == "funasr":
-        from framework.hearing.recognize.backends import FunASRConfig, FunASRWebSocket
+        from recognize.backends import FunASRConfig, FunASRWebSocket
 
         config = cfg_store.get(FunASRConfig)
         logger.info("ASR backend: funasr (LAN streaming)")
@@ -163,7 +163,7 @@ async def main(matrix: Matrix) -> None:
         name = identity_service.resolve_name(ref.person_id)
         if name:
             static_hotwords.append(name)
-    static_hotwords.extend(matrix.configs.get(AsrHotwordsConfig).words)
+    static_hotwords.extend(cfg_store.get(AsrHotwordsConfig).words)
     static_hotwords = list(dict.fromkeys(static_hotwords))
     base_logger.info(
         "Default hotwords (%d): %s", len(static_hotwords), ", ".join(static_hotwords)
@@ -178,7 +178,7 @@ async def main(matrix: Matrix) -> None:
         matrix.workspace.runtime().sub_storage("models").sub_storage("speaker").abspath()
     )
     try:
-        from framework.hearing.recognize.attribution.ecapa_backend import EcapaEmbeddingBackend
+        from framework.identity.attribution.ecapa_backend import EcapaEmbeddingBackend
 
         speaker_backend: SpeakerEmbeddingBackend = await asyncio.to_thread(
             EcapaEmbeddingBackend, model_dir=str(speaker_model_dir)

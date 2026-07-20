@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from framework.hearing.contracts.asr import TurnPolicy
+from contracts.asr import TurnPolicy
 
 
 class TurnPolicyContractSuite:

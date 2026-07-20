@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import websockets
 
-from framework.hearing.recognize.backends import FunASRConfig, FunASRWebSocket
+from recognize.backends import FunASRConfig, FunASRWebSocket
 
 pytestmark = pytest.mark.asyncio
 

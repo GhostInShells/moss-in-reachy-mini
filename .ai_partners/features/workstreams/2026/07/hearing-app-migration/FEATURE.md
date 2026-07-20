@@ -323,6 +323,40 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 - `AsrHotwordsConfig` 已离开 `src/framework/hearing/policy/config.py`(grep 无命中)、出现在 `.moss_ws/apps/sensors/listener/policy/asr_hotwords.py`
 - `src/framework/hearing/policy/config.py` 仍含 4 个 ghost Config 类(确认没误删)
 
+**实施裁决(2026-07-20)**:
+
+- **声纹归因(attribution/)+ speaker 契约迁 `framework/identity/attribution/`,不迁 listener app(用户裁决,偏离原 plan)** —— 原 plan 把 `framework/hearing/recognize/` 整包(含 `attribution/`)+ `contracts/speaker.py` 都迁 listener app。实施时发现 attribution + speaker 契约有 4 个 listener 之外的消费者:`src/moss_in_reachy_mini/scripts/enroll_voice.py`、`.moss_ws/apps/console/identity/enroll_service.py`、`tests/identity/test_voiceprint_repo.py`、`tests/speaker/test_speaker.py`。整包迁 listener app 会让这 4 个消费方反向 import listener app(`apps/` 不在 repo root sys.path 上,需各消费方塞 sys.path),架构反向。用户拍板"声纹不进 listener,声纹是一个独立的,可以放到 identity 里"——`attribution/` 整包 + `contracts/speaker.py` 进 `framework/identity/attribution/`(子包,与 `voice_recognizer.py` 同列,概念同属"声纹身份"领域)。`attribution/contracts.py` 即原 `speaker.py`,`attribution/__init__.py` re-export SpeakerAttribution/SpeakerAttributor/UtteranceAudio + 内部 5 个模块符号。
+- **`recognize/` 拆分:listener-only 部分迁 listener app,attribution 进 identity** —— `recognize/{pipeline.py, turn_policy.py, backends/}` 迁 `.moss_ws/apps/sensors/listener/recognize/`(listener-only,ASR turn loop + 后端选择);`recognize/attribution/` 不随迁,进 identity。`framework/hearing/recognize/` 整包删除(空壳 + `__init__.py` 一起清)。
+- **`contracts/asr.py` 迁 listener app `contracts/asr.py`(原 plan) + `contracts/speaker.py` 迁 identity(裁决)** —— ASR 契约 listener-only(后端实现 + pipeline 消费都在本 app),不跨进程共享,进 listener app `contracts/`。`TurnPolicy` 契约套件 `tests/hearing/suites/turn_policy_suite.py` 随迁 `.moss_ws/apps/sensors/listener/tests/suites/`。`SpeakerAttributor` 契约套件 `tests/hearing/suites/speaker_attributor_suite.py` 随迁 `tests/identity/suites/`。`tests/hearing/suites/{arbitration_port,streaming_asr}_suite.py` 留原地(arbitration 契约 step 5 迁 mindflow;streaming_asr 用 wheel-level `ghoshell_moss.contracts.asr.ASR`,本不依赖 framework/hearing/)。
+- **`test_suites_selfcheck.py` 拆三处** —— 原 selfcheck 测四契约套件的最小参考实现,套件分散后 selfcheck 跟着分:`tests/hearing/test_suites_selfcheck.py` 只剩 StreamingASR + ArbitrationPort(留 framework);`tests/identity/test_suites_selfcheck.py` 测 SpeakerAttributor;`.moss_ws/apps/sensors/listener/tests/test_suites_selfcheck.py` 测 TurnPolicy + 真 S0 实现(SilenceThresholdPolicy 过套件)。
+- **`MergedHotwordProvider` 评估为 Phase 5 后孤儿,删除不迁(用户裁决)** —— 原 plan 把 `MergedHotwordProvider`(policy/hotwords.py)迁 listener app policy/。实施时核查消费方:`hearing_nucleus.py:311` import 它但**零使用**(死 import,本步清);listener main.py 不用它——Phase 5 重构后 listener 直接读 `AsrHotwordsConfig.words` + PersonRegistry 人名合并,**不再并入 StopWordsConfig**(停止词→ASR 热词的单向并入行为已不在生产链路)。唯一活消费是 `tests/hearing/policy/test_stop_and_hotwords.py::TestHotwordMerge`。用户裁决"删除"——`policy/hotwords.py` 不迁、直接删;`TestHotwordMerge` 类删;`framework/hearing/policy/__init__.py` 清 re-export;`hearing_nucleus.py:311` 清死 import。若将来 listener 要恢复"停止词并入 ASR 热词"行为,直接在 main.py 读 StopWordsConfig 合并到 static_hotwords 即可,不需要这层抽象。
+- **`AsrHotwordsConfig` 从 `policy/config.py` 抽出,单独成 `listener/policy/asr_hotwords.py`** —— 原 plan 已要求,本步执行。`conf_name()` 从 `"hearing/asr_hotwords"` 改回 `"asr_hotwords"`(yml 在 listener app configs/ 根下,与 ListenerConfig/FunASRConfig 同模式)。`framework/hearing/policy/config.py` 剩 4 个 ghost Config 类(ReactionBuckets/InterjectWords/StopWords/ReactionClassifier),step 5 迁 mindflow。
+- **`asr_hotwords.yml` 迁 listener app configs/ + `matrix.configs`→`cfg_store`** —— yml 从 `.moss_ws/configs/hearing/asr_hotwords.yml` 迁 `.moss_ws/apps/sensors/listener/configs/asr_hotwords.yml`。listener main.py:166 `matrix.configs.get(AsrHotwordsConfig).words` 改 `cfg_store.get(AsrHotwordsConfig).words`(cell_workspace store,与 ListenerConfig/FunASRConfig 同源)。
+- **`tests/hearing/policy/conftest.py` 不动** —— fixture 仍读全局 `.moss_ws/configs/hearing/`,只 ghost policy yml 在那(StopWords/Interject/ReactionBuckets/ReactionClassifier)。AsrHotwordsConfig 守卫 `test_asr_hotwords_nonempty` 随 yml 迁 listener app `tests/test_asr_hotwords_data.py`,用新 fixture `listener_configs`(`YamlConfigStore(LocalWorkspace(listener app root).configs())`)。`test_stop_and_hotwords.py::TestStopWordMatch` 留原地(测 SubstringStopWordMatcher,StopWordsConfig 仍 ghost)。`test_data_guards.py` 剩三表守卫(Interject/ReactionBuckets/StopWords),AsrHotwordsConfig 守卫移走。
+- **listener app `contracts/` 与 audio_capture app `contracts/` 同名碰撞(已知 issue)** —— 两 app 都有 `contracts/` 子目录,各自 `tests/conftest.py` 都 `sys.path.insert(0, parent.parent)` 塞 app root。两 app tests 单跑没事(各 app 进程只 own 一个 root),**但 pytest 同时收集两 app tests 时 `contracts` 模块解析撞车**(先入为主的 app root 胜出,另一个 app 的 `contracts.X` 找不到)。本步完成判据的 `cd listener && pytest tests/` 单跑模式不受影响(64 passed)。若要支持 `pytest tests/ .moss_ws/apps/sensors/*/tests/` 同跑,需后续 feature 把 app 改 `src/<appname>/` 包布局(每个 app 模块都带 app name 前缀,从根本上消除碰撞)。当前不阻塞。
+- **测试结果** —— listener 64 passed;tests/hearing + tests/identity + listener tests 合跑 272 passed;`enroll_voice --help` 无报错。`moss apps test sensors/listener` 实机验证待用户跑。
+
+---
+
+### 步骤 4 落地(2026-07-20)
+
+**已做**:
+- `framework/hearing/recognize/{pipeline.py, turn_policy.py, backends/}` → `.moss_ws/apps/sensors/listener/recognize/`
+- `framework/hearing/recognize/attribution/` + `contracts/speaker.py` → `src/framework/identity/attribution/`(子包,`contracts.py` 即原 `speaker.py`)
+- `framework/hearing/contracts/asr.py` → `.moss_ws/apps/sensors/listener/contracts/asr.py`
+- `AsrHotwordsConfig` 从 `policy/config.py` 抽出 → `.moss_ws/apps/sensors/listener/policy/asr_hotwords.py`(conf_name 去 `hearing/` 前缀)
+- `asr_hotwords.yml` → `.moss_ws/apps/sensors/listener/configs/asr_hotwords.yml`
+- `MergedHotwordProvider`(policy/hotwords.py)+ 死 import(hearing_nucleus.py:311)删,不迁
+- `framework/hearing/recognize/` 整包删;`contracts/{asr,speaker}.py` 删;`contracts/__init__.py` 清 re-export
+- `framework/hearing/policy/{__init__,config}.py` 清 AsrHotwordsConfig + MergedHotwordProvider re-export
+- 测试随代码迁:`test_pipeline.py` → listener tests/;`suites/turn_policy_suite.py` → listener tests/suites/;`suites/speaker_attributor_suite.py` → tests/identity/suites/;`test_speaker.py` → tests/identity/;`test_suites_selfcheck.py` 拆三处
+- 消费方 import 同步:`enroll_voice.py` / `enroll_service.py` / `tests/identity/test_voiceprint_repo.py` / listener app 内 main.py + pipeline_assembly.py + 4 个 test_*.py
+- listener main.py:166 `matrix.configs.get(AsrHotwordsConfig)` → `cfg_store.get(AsrHotwordsConfig)`
+
+**测试**:listener 64 passed;tests/hearing + tests/identity + listener 合跑 272 passed;`enroll_voice --help` OK。
+
+**未做实机验证**:`moss apps test sensors/listener` 启动需用户在场跑,确认无 config 加载报错。
+
 ---
 
 ### 步骤 5:framework/hearing 拆散到 mindflow

@@ -28,8 +28,8 @@ import numpy as np
 import pytest
 import websockets
 
-from framework.hearing.recognize.backends import volcengine_ctx_asr
-from framework.hearing.recognize.backends.volcengine_ctx_asr import (
+from recognize.backends import volcengine_ctx_asr
+from recognize.backends.volcengine_ctx_asr import (
     ContextualVolcengineASR,
     ContextualVolcengineASRConfig,
     _true_server_error,
