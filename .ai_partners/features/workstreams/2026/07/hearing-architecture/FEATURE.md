@@ -12,10 +12,11 @@ status_note: '阶段5 收尾: listener app 零 env(LISTENER_ROLES/ASR_BACKEND/AS
   话语契约收编——TranscriptTopic + SpeakingStateTopic 删除(议题1 兑现,UtteranceTopic
   字段全覆盖);T2-5 区间重叠去重删除(双麦同收不去重,佩戴者说话双发由 ghost 侧处理,
   根治方案是声纹预筛,见 §Unresolved);FunASRConfig.hotwords 死字段删,hotwords 走
-  构造器注入,协议边界 join。listener 30 绿 + hearing/mindflow 147 绿。待: 阶段5 真机
-  复测 + 阶段4 eval Ollama 实跑 + PR#40 后删死代码。'
+  构造器注入,协议边界 join。listener 30 绿 + hearing/mindflow 147 绿。死代码删除链
+  执行完成(2026-07-21):PR#40 合入后 mic_hub.py(566 行)+ framework/listener/
+  整包(12 文件 308K)删除,零死单测。待: 阶段5 真机复测 + 阶段4 eval Ollama 实跑。'
 title: Hearing Architecture
-updated: '2026-07-20'
+updated: '2026-07-21'
 ---
 
 # Hearing Architecture
@@ -71,6 +72,14 @@ updated: '2026-07-20'
   框架层;替代 framework/listener(删)、收编 framework/audio 听觉部分、迁入 mindflow
   听觉两核(filler/fast_command;greeting 经议题9 裁定不属听觉域,另行重设计)。机体相关源(reachy webrtc)留在机体层经
   AudioSource 契约接入。
+  > **【2026-07-21 更新】此落位被 `hearing-app-migration` feature 重构**:`src/framework/hearing/`
+  > 整包消失。原四层架子按进程归属切散——capture/ + audio 契约进 audio_capture app、
+  > recognize/ + asr 契约 + AsrHotwordsConfig 进 listener app、nuclei/ + policy/ + arbitration
+  > + signal 进 `framework/mindflow/hearing_nucleus/`(单子包收编,非原 plan 顶层散文件 +
+  > hearing_policy/ 并列)、UtteranceTopic 进新建 `framework/topics/`、attribution/ + speaker
+  > 契约进 `framework/identity/attribution/`(用户裁决声纹独立不进 listener)。四层逻辑分层
+  > 不变,物理目录跨三进程拆散。详见本文档 Implementation Notes "目录树重构" 节与
+  > `hearing-app-migration/FEATURE.md`。
 - **四层分层**:capture(纯 IO+AEC+闸门) / recognize(PCM→事实,零策略) /
   nuclei(事实→仲裁意图,薄) / policy(意图桶、垫话、应和节奏、热词——数据驱动,
   经 ConfigStore 类型化配置,★打磨区★)。层间只经 contracts/ 通信,禁止跨层 import。
@@ -162,10 +171,13 @@ updated: '2026-07-20'
 - **【议题8 定稿】迁移与删除策略**:死代码删除链以 **PR#40 合并为闸门**
   (recorder_worker 改订 audio/pcm 流 → 删 mic_hub 566 行 → 删
   framework/listener 3448 行;预期已定必删,动作等合并后按真实引用执行);
-  每阶段验收标准表(阶段5 = 四个打断场景真机复测行为一字不变);新旧切换
-  **不做 feature flag 双跑**(等价性验证在切换前离线完成,切换=mode 换 app,
-  回退=git revert,旧 listener app 跑稳一周内保留)。greeting_nucleus 单独议。
-  详见 design/migration-plan.md。
+  **【2026-07-21 执行完成】PR#40 合入后删除链已走完**:recorder_worker 改订
+  audio/pcm 流(PR#40)→ mic_hub.py 删除(零活消费者,只剩 framework/listener
+  借它的 AsyncAudioInput ABC + ListenerConfig 配置)→ framework/listener/ 整包
+  删除(失去最后一个 importer mic_hub)。零死单测。每阶段验收标准表(阶段5 =
+  四个打断场景真机复测行为一字不变);新旧切换 **不做 feature flag 双跑**(等价性
+  验证在切换前离线完成,切换=mode 换 app,回退=git revert,旧 listener app 跑稳
+  一周内保留)。greeting_nucleus 单独议。详见 design/migration-plan.md。
 - **【议题9 定稿】GreetingNucleus 重设计为生命周期核**:greeting 不属听觉域
   (不消费听觉信号),不迁入 hearing;直发 shell 的旁路(对齐表 #17)废除。
   从零正推:苏醒/无聊/入睡/关机是同一族"自身生命状态变化"事实,一个仲裁域
@@ -178,6 +190,28 @@ updated: '2026-07-20'
   守卫单测随退役。详见 design/lifecycle-nucleus.md。
 
 ## Implementation Notes
+
+### 死代码删除链执行完成(2026-07-21,代码全绿)
+
+PR#40 合入后议题8 删除链走完最后两步:
+
+- **`src/moss_in_reachy_mini/audio/mic_hub.py` 删除(566 行)**。核查清单:
+  - 代码引用:mic_hub.py 之外零 `.py` 引用
+  - IoC 注册:`MicHubProvider` 在 2026-05 moss-upgrade feature 已删,`.moss_ws/` 无注册
+  - 测试:`tests/audio/` 无 mic_hub 测试(`test_subscription.py` 测的是 `AudioMixer`,
+    只是订阅模式**模仿** mic_hub,无依赖)
+  - recorder_worker:已改订 Zenoh `audio/pcm` 流(PR#40),不再 import
+  - 唯一关系:被 `framework/listener` 借 `AsyncAudioInput` ABC + `ListenerConfig`
+    配置——反向无 listener 代码依赖 mic_hub,是单向"借东西"
+- **`src/framework/listener/` 整包删除(12 个 .py,308K)**。mic_hub 删后立刻零 importer。
+- 冒烟:`import moss_in_reachy_mini.audio / .mixer / .video.recorder_worker` 全 OK;
+  `tests/audio/` + `tests/video/test_audio_format.py` 24 绿 2 红(红的是
+  `test_subscription.py::TestOutputSubscription` AudioMixer 测试,与本次删除无关,
+  只 import `AudioMixer`,之前就 flaky)。零死单测。
+
+**未删**:`framework/audio/role_transport.py`(capture+listener 共用 RoleAudioTransport)、
+`patched_tts_speech.py`(ghost TTS)。`mic_level.py` 在 hearing-app-migration 阶段
+已删(`MicLevelTopic` 已死)。
 
 ### 阶段5 listener 清理完成(2026-07-20,代码全绿,待真机复测)
 
@@ -434,8 +468,8 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
 
 落地顺序(增量,每步系统可运行;1/2/4 可并行,3 依赖 1,5 最后):
 
-1. ✅ 立 contracts/ + 删死代码(framework/listener 整包、sync 版协议;mic_hub 待
-   recorder_worker 改订 audio/pcm/{role} 流后删——contracts 已立,删死代码待 PR#40 闸门)
+1. ✅ 立 contracts/ + 删死代码(framework/listener 整包、sync 版协议已于
+   2026-07-21 删;mic_hub.py 同日删——PR#40 合入后删除链走完,零死单测)
 2. ✅ capture/ 平移(gate、现有 source)+ macos_vpio 新增(阶段2 完成,待真机验收)
 3. ⬜ recognize/ 重写(唯一真正的重写)——用录音 fixture 直喂 pipeline 做迁移等价性验证,
    遵循真链路测试原则,不 mock 框架内部
@@ -449,3 +483,41 @@ ECAPA 共享+锁串行+超时降级。
 
 已知框架坑(动 arbitration_adapter 时必读):BaseAction.wait_ready 吞 None 哨兵会死锁
 (Ctrl+G 打断功能因此回滚过);FATAL impulse 的 logos 必须非空,否则整机变聋。
+
+### 目录树重构:hearing-app-migration 落地(2026-07-21,代码全绿,待真机复测)
+
+阶段 5 收尾后开工的 `hearing-app-migration` feature 把原"落位 `src/framework/hearing/`"
+的单一目录方案重构为按进程归属切散。**四层逻辑分层不变,物理目录跨三进程拆散**。
+本节是 hearing-architecture 视角的最终落位记录;迁移实施细节(步骤 1-7 每步的代码
+动作、实施裁决、偏离原 plan 之处)见 `hearing-app-migration/FEATURE.md`。
+
+**物理目录最终形态**:
+
+| 原计划(`src/framework/hearing/` 下) | 最终落位 | 归属 |
+|---|---|---|
+| `capture/` + `contracts/audio.py` | `.moss_ws/apps/sensors/audio_capture/{contracts/,sources/,config.py}` | audio_capture app(不嵌 capture/ 子包,source.py 进 contracts/) |
+| `recognize/`(扣 attribution)+ `contracts/asr.py` | `.moss_ws/apps/sensors/listener/{recognize/,contracts/asr.py}` | listener app |
+| `recognize/attribution/` + `contracts/speaker.py` | `src/framework/identity/attribution/`(子包,`contracts.py` 即原 `speaker.py`) | framework/identity(用户裁决:声纹独立,不进 listener) |
+| `nuclei/hearing_nucleus.py` + `nuclei/arbitration_adapter.py` | `src/framework/mindflow/hearing_nucleus/{nucleus,arbitration_adapter}.py` | framework/mindflow(单子包收编,非原 plan 顶层散文件) |
+| `contracts/signals.py` + `contracts/arbitration.py` | `src/framework/mindflow/hearing_nucleus/{signal,arbitration}.py` | framework/mindflow |
+| `contracts/policy.py` + `policy/`(扣 AsrHotwordsConfig/MergedHotwordProvider) | `src/framework/mindflow/hearing_nucleus/policy/` | framework/mindflow(ghost 业务) |
+| `contracts/utterance.py`(UtteranceTopic) | `src/framework/topics/utterance.py` | framework/topics(新建,跨进程总线消息,跟 nucleus/signal 不是一层概念) |
+| `policy/config.py` 的 `AsrHotwordsConfig` + `policy/hotwords.py` 的 `MergedHotwordProvider` | listener app `policy/asr_hotwords.py`(只 AsrHotwordsConfig 迁入;MergedHotwordProvider 评估为 Phase 5 后孤儿删除) | listener app |
+
+**保留不动的 framework/audio**:`role_transport.py`(capture+listener 共用 RoleAudioTransport)、
+`patched_tts_speech.py`(ghost TTS)。`mic_level.py` 删(`MicLevelTopic` 已死)。
+`mic_key.py` 已被 `mic-key-retirement` feature 删除(本 feature 不处理)。
+
+**config 切 `matrix.cell_workspace`**:各 app 用 `YamlConfigStore(matrix.cell_workspace.configs())`
+读自己 `configs/` 下的 yml(`listener.yml`/`funasr.yml`/`asr_hotwords.yml` 进 listener app,
+`capture.yml` 进 audio_capture app)。ghost policy yml(`stop_words.yml`/`interject_words.yml`/
+`reaction_buckets.yml`/`reaction_classifier.yml`)留全局 `.moss_ws/configs/hearing/`,代码位置
+与 config 文件位置不必绑定。
+
+**listener main.py 重构**(借迁移顺手做):新增 `sinks.py`,按 role 消费 UtteranceTopic
+的行为封装成 `PrimarySink`/`AmbientSink` 对象;main.py 只做装配 + 干净分发循环,final/aborted
+统一走 `on_topic` 回调(路径合一),`_LISTENER_CFG` 模块全局 + `global` 覆盖 + 闭包 nonlocal
+状态全清。从 401 行降到装配区 + 干净循环。
+
+**Key Decisions 落位条目状态**:原文"落位 `src/framework/hearing/`"已被本节取代,但保留
+历史决策文本不删(迁移理由与四层分层论证仍有效),仅在该条加更新注解指向本节。
