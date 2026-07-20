@@ -72,7 +72,7 @@ _LANGUAGE_MAP = {
 
 
 class FunASRConfig(ConfigType):
-    """FunASR WebSocket 连接配置——configs/hearing/funasr.yml,经 ConfigStore 读取。
+    """FunASR WebSocket 连接配置——apps/sensors/listener/configs/funasr.yml(cell_workspace),经 ConfigStore 读取。
 
     URI 默认走环境变量 $FUNASR_WS_URI(与 VolcengineASRConfig 同姿势);
     其余字段有合理默认值,不改 YAML 即可直接使用。
@@ -110,7 +110,7 @@ class FunASRConfig(ConfigType):
 
     @classmethod
     def conf_name(cls) -> str:
-        return "hearing/funasr"
+        return "funasr"
 
 
 def _map_language(language: str | None) -> str | None:

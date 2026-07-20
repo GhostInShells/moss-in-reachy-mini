@@ -13,7 +13,7 @@
 ## 行为要点(细节看 framework.hearing.capture 各模块 docstring)
 
 - 配置只有一处(2026-07-19 用户裁决: 采集开关全走 configstore, env 开关整体退役):
-  `configs/hearing/capture.yml`(source / device / mic_mode)。改文件即切换。
+  `configs/capture.yml`(cell_workspace;source / device)。改文件即切换。
 - **议题2 纯化:本进程恒只采 primary 一路,不读 role 拓扑,不 import
   reachy_mini**。ambient(瑞奇板载麦)发布权归 host cell(机体连接唯一
   持有者);listener 订 audio/pcm/{role} 流,不关心发布者。

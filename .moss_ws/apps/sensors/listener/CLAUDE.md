@@ -192,7 +192,7 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
 - **`VoiceSetupConfig`(Phase 3 已删)** — 原 `framework.audio.voice_setup` 的三字段
   (`reachy_present` / `asr_backend` / `tts_gate`),现拆入 `ListenerConfig`:
   `reachy_present` 正名 `ambient_channel`,`tts_gate` Phase 5 删除,`asr_backend` 保留。
-  `voice_setup.yml` 同步删,配置迁入 `configs/hearing/listener.yml`。
+  `voice_setup.yml` 同步删,配置迁入 `apps/sensors/listener/configs/listener.yml`。
 
 - **T2-5 压制 + `SpeakingStateTopic`(已删)** — 旧实现:primary 每个 utterance 发
   `SpeakingStateTopic`(started/ended,started.ts 用 mic_open.ts 作对话态首句 onset 零裸奔);
@@ -222,7 +222,7 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
 
 ### 配置
 
-部署级开关读 `configs/hearing/listener.yml`(`ListenerConfig`):
+部署级开关读 `apps/sensors/listener/configs/listener.yml`(`ListenerConfig`,cell_workspace):
 `ambient_channel` / `asr_backend` / `attribution_timeout`。
 
 热词读 `configs/hearing/asr_hotwords.yml`(`AsrHotwordsConfig`)+ PersonRegistry

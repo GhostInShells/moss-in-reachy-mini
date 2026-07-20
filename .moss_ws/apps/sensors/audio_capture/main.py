@@ -12,7 +12,7 @@ mic-key-retirement 后纯化为采集层:持续发 PCM(不管订阅者),AEC(VPIO
 进程装配(Matrix 入口、配置读取)留在本文件——Matrix 依赖不进 hearing 库
 (2026-07-19 用户裁决)。
 
-配置:.moss_ws/configs/hearing/capture.yml(source / device)。
+配置:configs/capture.yml(source / device),经 cell_workspace 读。
 采集开关全走 configstore, 无 env 开关
 (2026-07-19 用户裁决);改文件即切换。
 """
@@ -20,6 +20,7 @@ import asyncio
 import logging
 
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
+from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.matrix import Matrix
 
 from framework.audio import AudioRole, RoleAudioTransport
@@ -41,7 +42,8 @@ async def main(matrix: Matrix) -> None:
     logger = matrix.logger or logging.getLogger("moss.audio_capture")
     logger.info("Audio capture app starting")
 
-    capture = matrix.configs.get_or_create(CaptureConfig())
+    cfg_store = YamlConfigStore(matrix.cell_workspace.configs())
+    capture = cfg_store.get_or_create(CaptureConfig())
 
     transport = RoleAudioTransport(matrix=matrix, role=AudioRole.PRIMARY)
     source: AudioSource | None = _create_source(capture, logger)

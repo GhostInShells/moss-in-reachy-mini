@@ -32,6 +32,7 @@ dotenv.load_dotenv()
 
 from ghoshell_moss.contracts.asr import ASR
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
+from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.host.speech.capture.audio_transport import AudioTransport
 from ghoshell_moss.topics.audio import SpeechTopic
 from ghoshell_moss.core.blueprint.matrix import Matrix
@@ -72,7 +73,7 @@ class _RolePrefixLogger(logging.LoggerAdapter):
         return f"[{self.extra['role']}] {msg}", kwargs
 
 
-# hearing/listener.yml (matrix.configs) 在 main() 启动时载入并覆盖模块级缺省;
+# listener.yml (cell_workspace configs) 在 main() 启动时载入并覆盖模块级缺省;
 # 模块级只是兜底, 让单测/离线调用函数时无需 Matrix。
 _LISTENER_CFG = ListenerConfig()
 
@@ -98,7 +99,7 @@ class _SerializedEmbeddingBackend(SpeakerEmbeddingBackend):
 def _create_asr_backend(
     *,
     backend: str,
-    matrix: Matrix,
+    cfg_store: YamlConfigStore,
     logger,
     static_hotwords: list[str],
 ) -> ASR:
@@ -109,7 +110,7 @@ def _create_asr_backend(
     if backend == "funasr":
         from framework.hearing.recognize.backends import FunASRConfig, FunASRWebSocket
 
-        config = matrix.configs.get(FunASRConfig)
+        config = cfg_store.get(FunASRConfig)
         logger.info("ASR backend: funasr (LAN streaming)")
         return FunASRWebSocket(
             config=config,
@@ -130,9 +131,11 @@ async def main(matrix: Matrix) -> None:
     base_logger = matrix.logger or logging.getLogger("moss.listener")
     base_logger.info("Listener app starting")
 
-    # -- hearing/listener.yml: 部署级开关(有无 ambient 通道/ASR 后端) --
+    cfg_store = YamlConfigStore(matrix.cell_workspace.configs())
+
+    # -- listener.yml: 部署级开关(有无 ambient 通道/ASR 后端) --
     global _LISTENER_CFG
-    _LISTENER_CFG = matrix.configs.get_or_create(ListenerConfig())
+    _LISTENER_CFG = cfg_store.get_or_create(ListenerConfig())
     base_logger.info(
         "listener config: ambient_channel=%s asr_backend=%s",
         _LISTENER_CFG.ambient_channel,
@@ -342,7 +345,7 @@ async def run_pipeline(
     # -- ASR backend selection (all implement the ASR contract) --
     backend = _LISTENER_CFG.asr_backend.strip().lower()
     asr = _create_asr_backend(
-        backend=backend, matrix=matrix, logger=logger, static_hotwords=static_hotwords,
+        backend=backend, cfg_store=cfg_store, logger=logger, static_hotwords=static_hotwords,
     )
 
     def _on_signal(sig: UtteranceSignal) -> None:

@@ -1,7 +1,8 @@
 """Listener 部署级开关: 通道/后端/声纹归属超时/闸门初始态。
 
 替代原 framework.audio.voice_setup:VoiceSetupConfig(Phase 3 迁入)。
-所有字段读 configs/hearing/listener.yml,无 env 旁路——临时调试改 yml 或 matrix.configs。
+所有字段读 apps/sensors/listener/configs/listener.yml(cell_workspace),无 env 旁路——
+临时调试改 yml 或 matrix.configs。
 """
 from typing import Literal
 
@@ -13,7 +14,7 @@ from ghoshell_moss.contracts.configs import ConfigType
 class ListenerConfig(ConfigType):
     """Listener 私有部署配置。
 
-    读 .moss_ws/configs/hearing/listener.yml。无 env 旁路,改 yml 即改行为。
+    读 apps/sensors/listener/configs/listener.yml(cell_workspace)。无 env 旁路,改 yml 即改行为。
     """
 
     ambient_channel: bool = Field(
@@ -36,7 +37,7 @@ class ListenerConfig(ConfigType):
 
     @classmethod
     def conf_name(cls) -> str:
-        return "hearing/listener"
+        return "listener"
 
     def roles(self) -> list[str]:
         return ["primary", "ambient"] if self.ambient_channel else ["primary"]

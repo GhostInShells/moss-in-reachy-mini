@@ -1,4 +1,4 @@
-"""capture 层部署配置 — .moss_ws/configs/hearing/capture.yml。
+"""capture 层部署配置 — apps/sensors/audio_capture/configs/capture.yml(cell_workspace)。
 
 采集开关全部走 configstore,不设 env 开关(2026-07-19 用户裁决:原
 MIC_MODE / MIC_KEY_HOTKEYS / AUDIO_CAPTURE_SOURCE / AUDIO_CAPTURE_DEVICE /
@@ -33,4 +33,4 @@ class CaptureConfig(ConfigType):
 
     @classmethod
     def conf_name(cls) -> str:
-        return "hearing/capture"
+        return "capture"
