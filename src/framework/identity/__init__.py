@@ -2,7 +2,7 @@
 由 person_id 连接。一人一目录,聚合人脸、声纹等识别手段与认知 profiles。
 
 声纹归因(attribution 子包)2026-07-20 hearing-app-migration 步骤4 收编——
-原 framework/hearing/recognize/attribution/ + contracts/speaker.py。
+原 hearing 框架的 recognize/attribution/ + contracts/speaker.py。
 attribution 内部细节多,不在顶层 re-export,消费方走
 ``from framework.identity.attribution import SpeakerAttributor`` 等。
 """

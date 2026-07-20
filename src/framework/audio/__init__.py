@@ -2,7 +2,6 @@ from framework.audio.patched_tts_speech import (
     PatchedTTSSpeech,
     PatchedTTSSpeechProvider,
 )
-from framework.audio.mic_level import MicLevelTopic
 from framework.audio.role_transport import AUDIO_ROLES, AudioRole, RoleAudioTransport
 
 __all__ = [
@@ -10,6 +9,5 @@ __all__ = [
     "AudioRole",
     "PatchedTTSSpeech",
     "PatchedTTSSpeechProvider",
-    "MicLevelTopic",
     "RoleAudioTransport",
 ]

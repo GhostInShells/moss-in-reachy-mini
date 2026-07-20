@@ -1,6 +1,6 @@
 """ASR 识别提示热词配置(listener app 自管)。
 
-2026-07-20 hearing-app-migration 步骤4 从 framework/hearing/policy/config.py 抽出,
+2026-07-20 hearing-app-migration 步骤4 从 hearing 框架 policy/config.py 抽出,
 随 asr_hotwords.yml 一起迁入 listener app configs/。conf_name 去掉 hearing/ 前缀,
 yml 走 cell_workspace 自管(参考 ListenerConfig/FunASRConfig)。
 

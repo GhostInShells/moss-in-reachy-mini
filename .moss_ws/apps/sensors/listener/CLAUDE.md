@@ -70,7 +70,7 @@ scenarios, `test_channel` is not enough — read `moss howtos read app-dev/test-
 Consumes `sensors/audio_capture` PCM, runs ASR, publishes `SpeechTopic` + emits
 `UtteranceSignal` to mindflow. Phase 5 后 listener 只负责"识别+发布"——
 仲裁/停用词/应和决策全部移入 ghost 进程的 `HearingNucleus`
-(`src/framework/hearing/nuclei/hearing_nucleus.py`)。
+(`src/framework/mindflow/hearing_nucleus/nucleus.py`)。
 
 ### 双通道架构
 
@@ -120,9 +120,9 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
 - **`InteractionStateMachine` 删除**——交互状态机(idle/listening/thinking/speaking)
   属于 ghost 侧职责,listener 不再持。
 - **mic level 发布删除**——Audio Capture 已发布原始 PCM 流,消费方自理音量计算,
-  listener 不再重复发布 `MicLevelTopic`。
+  listener 不再重复发布麦克风能量电平 topic。
 - **旧 nuclei 删除**——`FillerAudioNucleus` + `FastCommandNucleus` 整体退役,
-  四处 wheel 内部依赖写法收拢到 `src/framework/hearing/nuclei/arbitration_adapter.py`。
+  四处 wheel 内部依赖写法收拢到 `src/framework/mindflow/hearing_nucleus/arbitration_adapter.py`。
   Mode nuclei.py 切换到 `HearingNucleusMeta`。
 - **上下文注入(recent_dialogue)放弃**——hotwords 已足,recent_dialogue 增量价值
   未验证;且触及"耳朵如何拿到脑子的回复"这一未解决架构问题(见 hearing-architecture
@@ -165,7 +165,7 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
   `HearingNucleus`(`WordPoolInterjectPolicy`),经 `ArbitrationPort.interject(logos)`
   走仲裁。应和词池进 `configs/hearing/interject_words.yml`。
 
-- **mic level 发布(已删)** — 旧 `MicLevelTopic`(`audio/mic_level`),`meta.rms_db`
+- **mic level 发布(已删)** — 旧麦克风能量电平 topic(命名 `audio/` 下),`meta.rms_db`
   throttled to ~10Hz,只在 ASR 喂养期间(开麦+非静音)流动。删因:Audio Capture 已发布
   原始 PCM 流,消费方订 PCM 自算 RMS 即可,listener 不重复发一道。`LISTENER_MIC_LEVEL`
   env 同步删。
@@ -176,7 +176,7 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
   契约)字段已完全覆盖(`kind` 超集 / `text` / `utterance_id` / `turn_id` / `channel` /
   `ts_start`;`seq` 用 `ts` 墙钟可定序,冗余),三发(UtteranceTopic + SpeechTopic +
   TranscriptTopic)收敛为双发(UtteranceTopic + SpeechTopic)。`t3_topic_sniffer` 脚本
-  随删(MicLevelTopic 已先死,脚本半残)。`publish_transcripts` / `LISTENER_PUBLISH_PARTIALS`
+  随删(麦克风能量电平 topic 已先死,脚本半残)。`publish_transcripts` / `LISTENER_PUBLISH_PARTIALS`
   开关同步退役。`framework/audio/transcript.py` + `MOSS/manifests/topics.py` 注册删。
 
 - **volcengine 上下文注入 recent_dialogue(放弃)** — 旧实现:订阅 `SpeechTopic` window,

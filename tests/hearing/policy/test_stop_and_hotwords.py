@@ -4,8 +4,7 @@
 
 2026-07-20 hearing-app-migration 步骤4:TestHotwordMerge(MergedHotwordProvider)
 随 AsrHotwordsConfig + asr_hotwords.yml 迁入 listener app tests/test_hotwords.py。
-本文件只剩 SubstringStopWordMatcher 测试(StopWordsConfig 留 framework/hearing/policy/,
-步骤5 迁 mindflow)。
+本文件只剩 SubstringStopWordMatcher 测试(StopWordsConfig 随步骤5 迁 framework/mindflow/hearing_nucleus/policy/)。
 """
 from __future__ import annotations
 

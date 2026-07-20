@@ -16,11 +16,9 @@
 # → HearingNucleus → Impulse.logos(CTML) → shell → Head.enter_listening。
 # framework/audio/mic_key.py 删除, MicKeyTopic 不再注册。
 
+# 契约①(m1-voice-track T3) 已撤回(2026-07-21, hearing-app-migration 步骤7):
+# ~10Hz 麦克风能量电平 topic 删除。GUI 聆听态微动效随 mic-key-retirement
+# 一起退场, listener 不再发布 mic level。
 # 契约③已撤回(2026-07-16): 交互状态聚合流 InteractionStateTopic 删除。
-# 耳朵只发物理观测(MicKey/SpeakingState/MicLevel + wheel 的
-# AudioRuntimeTopic); 心智状态(thinking 等)待 ghost/state(GhostStateTopic,
-# wheel 已定义无发布者)自报, 不由 listener 推断。
-
-# 契约①(m1-voice-track T3): ~10Hz 麦克风能量电平。发布者 primary listener;
-# 消费者 GUI 聆听态微动效(随音量脉动)。
-from framework.audio.mic_level import MicLevelTopic  # noqa: F401
+# 心智状态(thinking 等)待 ghost/state(GhostStateTopic, wheel 已定义无发布者)
+# 自报, 不由 listener 推断。

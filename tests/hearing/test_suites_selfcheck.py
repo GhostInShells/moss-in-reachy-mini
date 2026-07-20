@@ -8,7 +8,7 @@
   (TurnPolicy 契约随 recognize 迁入 listener app)
 - SpeakerAttributor 套件自检 → tests/identity/test_suites_selfcheck.py
   (SpeakerAttributor 契约随 attribution 迁入 framework/identity/attribution/)
-- 本文件只剩 StreamingASR(wheel-level ASR 契约)+ ArbitrationPort(stays in framework/hearing/)两套。
+- 本文件只剩 StreamingASR(wheel-level ASR 契约)+ ArbitrationPort(stays in framework/mindflow/hearing_nucleus/)两套。
 """
 from __future__ import annotations
 

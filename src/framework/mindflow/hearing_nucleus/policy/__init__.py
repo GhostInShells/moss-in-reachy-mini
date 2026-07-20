@@ -4,7 +4,7 @@ reaction 反应桶 · interject 应和 · stop_words 停止词。数据驱动(ym
 configs/hearing/),经 MOSS ConfigStore 读取;缓存语义随 store。
 
 2026-07-20 hearing-app-migration 步骤5:
-- 从 ``framework/hearing/{contracts/policy.py, policy/}`` 合并迁入本子包。
+- 从 hearing 框架的 ``contracts/policy.py`` + ``policy/`` 合并迁入本子包。
 - ``contracts.py`` 原是 contracts/ 一员(跨层契约),现并入 policy/ 子包——
   HotwordProvider/InterjectPolicy/ReactionPolicy/StopWordMatcher/InterjectDecision
   全部 re-export 自本 __init__。

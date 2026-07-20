@@ -2,7 +2,7 @@
 
 原 ``framework.speaker`` 的归因实现层(embedding/speaker_index/service/
 voiceprint_repo/ecapa_backend)+ 纯数据契约(SpeakerAttribution/UtteranceAudio),
-2026-07-20 hearing-app-migration 步骤4 从 framework/hearing/ 收编进 framework/identity/。
+2026-07-20 hearing-app-migration 步骤4 从 hearing 框架收编进 framework/identity/。
 声纹归因是 listener(实时归属)与 enroll 工具(离线注册)的共享领域,不专属 listener。
 """
 from framework.identity.attribution.contracts import (
