@@ -10,8 +10,9 @@ description: hearing 框架按进程归属切:recognize/asr/speaker 归 listener
 milestone: null
 priority: P1
 status: in-progress
-status_note: 步骤1 完成(2026-07-20):config 切 cell_workspace。AsrHotwordsConfig 留 step 4
-  跟 MergedHotwordProvider 一起迁。mic-key-retirement 已删 MicKeyTopic,本文档同步更新。
+status_note: 步骤3 完成(2026-07-20):audio_capture 收 source/sources/config + contracts/audio;
+  gate.py 按 mic-key-retirement 后的现状迁 listener(软件静音)。capture 层不嵌套
+  (source.py 进 contracts/),测试随代码迁各 app tests/。AsrHotwordsConfig 留 step 4。
 title: Hearing App Migration
 updated: '2026-07-20'
 ---
@@ -271,7 +272,7 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 
 ---
 
-### 步骤 3:audio_capture 收 capture/ + audio 契约
+### 步骤 3:audio_capture 收 capture/ + audio 契约 ✅ 已完成(2026-07-20)
 
 **目标**:`framework/hearing/capture/` 与 `contracts/audio.py` 进 audio_capture app,app 内 import 改为本地路径;framework/audio 保留(audio_capture 仍跨进程 import RoleAudioTransport / AudioRole)。
 
@@ -289,6 +290,14 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 - `moss apps test sensors/audio_capture` 启动无报错
 - `grep -rn "framework.hearing.capture\|framework.hearing.contracts.audio" .moss_ws/apps/sensors/audio_capture/ src/` 无命中
 - `grep -rn "from framework.audio import" .moss_ws/apps/sensors/audio_capture/` 仍命中 AudioRole(确认 framework/audio 仍可用)
+
+**实施裁决(2026-07-20)**:
+
+- **`gate.py` 迁 listener 而非 audio_capture(偏离原映射表)** —— 原 plan 把 `framework/hearing/capture/` 整包迁 audio_capture,但 mic-key-retirement(commit `2874251`)已把闸门从 audio_capture 进程移入 listener 进程(软件静音):audio_capture/main.py 不再 import gate,listener/main.py 才是 gate 消费方。按"改 listener 只动 listener app 目录"原则,gate 进 audio_capture 反成跨 app 反向依赖。`gate.py` 落 `.moss_ws/apps/sensors/listener/gate.py`(顶层单文件,与 listener 现有 `listener_config.py` / `pipeline_assembly.py` 同列,不嵌 capture/ 子包)。本裁决与 step 6 裁决同理——文档底部"跨 feature 影响:mic-key-retirement"已为 step 6 做同类处理,step 3 同样按 mic-key-retirement 后的现状设计,不参考原 plan 的"整包 capture/ → audio_capture"。
+- **capture 层在 audio_capture app 内不嵌套(用户裁决)** —— 原 plan 目标是 `audio_capture/capture/{source.py, sources/, config.py, __init__.py}`。用户拍板"audio_capture app 里的 capture 这层包没必要嵌套":source.py / config.py / sources/ 直接放 app 根下,删 capture/ 子包与 `__init__.py`。进一步:`source.py` 是 AudioSource ABC 契约,移入 `contracts/source.py`(用户裁决:"source.py 应该放到 contracts 里吧")。最终 audio_capture app 结构:`contracts/{audio.py, source.py}` + `sources/{macos_vpio.py, miniaudio_source.py, vpio_tool/}` + `config.py`。
+- **测试文件改名去前缀** —— `test_capture_gate.py` → `listener/tests/test_gate.py`;`test_capture_vpio.py` → `audio_capture/tests/test_vpio.py`;`test_capture_miniaudio.py` → `audio_capture/tests/test_miniaudio.py`;`test_audio_contract.py` → `audio_capture/tests/test_audio_contract.py`(后者原名已足)。各 app tests/conftest.py 用 `sys.path.insert(0, parent.parent)` 让 app 内 import 解析(listener tests 现成模式复刻)。
+- **`framework/hearing/contracts/__init__.py` 同步清 re-export** —— audio.py 迁走后,`PcmChunk` / `PcmFormat` / `pack_chunk_v2` / `unpack_chunk_v2` 的 import 行 + `__all__` 四行一并删,避免 contracts 包仍 re-export 已迁走的契约。全仓 grep 验证无 bulk import 引用,删安全。
+- **`moss apps test` 实机验证未跑** —— 单测 166 passed(audio_capture 13 + listener 43 + tests/hearing 110),需用户在场跑双进程启动确认无 config 加载报错。
 
 ---
 
@@ -437,4 +446,4 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 - step 2 状态前置 + 完成判据: 只处理 UtteranceTopic
 - 风险节: MicKeyTopic 风险条目标注已随 mic-key-retirement 消失
 
-step 6 的 PrimarySink 不再订 MicKeyTopic(mic-key-retirement 已把 mute flush 机制改成 listener 内部 abort_event + 软件静音闸门);step 6 接手时按 mic-key-retirement 后的现状设计 sink,不参考本文档原 PrimarySink 描述。
+step 6 的 PrimarySink 不再订 MicKeyTopic(mic-key-retirement 已把 mute flush 机制改成 listener 内部 abort_event + 软件静音闸门);step 6 接手时按 mic-key-retirement 后的现状设计 sink,不参考本文档原 PrimarySink 描述。step 3 同理:`gate.py` 不进 audio_capture(原 plan),按 mic-key-retirement 后的现状迁 listener app(软件静音闸门归 listener 持有),详见 step 3 实施裁决。

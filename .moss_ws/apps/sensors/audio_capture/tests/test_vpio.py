@@ -15,8 +15,8 @@ import time
 import pytest
 from ghoshell_moss.topics.audio import AudioRuntimeTopic
 
-from framework.hearing.capture.sources.macos_vpio import VpioSource
-from framework.hearing.contracts.audio import PcmFormat, unpack_chunk_v2
+from sources.macos_vpio import VpioSource
+from contracts.audio import PcmFormat, unpack_chunk_v2
 
 _FAKE_TOOL = """\
 import json, struct, sys, time

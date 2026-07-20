@@ -48,7 +48,7 @@ from framework.audio import (
     RoleAudioTransport,
 )
 
-from framework.hearing.capture.gate import MicGate, start_hotkeys, run_stdin_reader
+from gate import MicGate, start_hotkeys, run_stdin_reader
 
 from listener_config import ListenerConfig
 

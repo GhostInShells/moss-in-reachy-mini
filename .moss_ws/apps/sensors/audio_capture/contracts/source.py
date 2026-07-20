@@ -14,7 +14,7 @@ from __future__ import annotations
 import abc
 
 from framework.audio import RoleAudioTransport
-from framework.hearing.contracts.audio import PcmFormat
+from contracts.audio import PcmFormat
 
 __all__ = ["AudioSource"]
 

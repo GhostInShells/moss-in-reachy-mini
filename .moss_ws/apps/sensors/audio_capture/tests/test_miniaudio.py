@@ -13,12 +13,12 @@ import pytest
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.host.speech.capture.miniaudio_capture import unpack_chunk
 
-from framework.hearing.capture.sources.miniaudio_source import (
+from sources.miniaudio_source import (
     DEFAULT_CAPTURE_DEVICE,
     MiniaudioMicSource,
     _DeviceSelectingCaptureSource,
 )
-from framework.hearing.contracts.audio import PcmFormat, unpack_chunk_v2
+from contracts.audio import PcmFormat, unpack_chunk_v2
 
 
 class _FakeTransport:

@@ -4,7 +4,6 @@
 """
 from framework.hearing.contracts.arbitration import ArbitrationPort
 from framework.hearing.contracts.asr import ASR, ASRResult, TurnDecision, TurnPolicy
-from framework.hearing.contracts.audio import PcmChunk, PcmFormat, pack_chunk_v2, unpack_chunk_v2
 from framework.hearing.contracts.policy import (
     HotwordProvider,
     InterjectDecision,
@@ -21,10 +20,6 @@ __all__ = [
     "ASRResult",
     "TurnDecision",
     "TurnPolicy",
-    "PcmChunk",
-    "PcmFormat",
-    "pack_chunk_v2",
-    "unpack_chunk_v2",
     "ReactionPolicy",
     "InterjectDecision",
     "InterjectPolicy",

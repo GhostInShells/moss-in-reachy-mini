@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 
-from framework.hearing.capture.gate import MUTED, OPEN, PTT_OPEN, MicGate
+from gate import MUTED, OPEN, PTT_OPEN, MicGate
 
 _logger = logging.getLogger("test.mic_gate")
 

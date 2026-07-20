@@ -8,7 +8,7 @@ import numpy as np
 from ghoshell_moss.contracts.audio import AudioChunk, AudioFrameMeta
 from ghoshell_moss.host.speech.capture.miniaudio_capture import pack_chunk, unpack_chunk
 
-from framework.hearing.contracts.audio import PcmFormat, pack_chunk_v2, unpack_chunk_v2
+from contracts.audio import PcmFormat, pack_chunk_v2, unpack_chunk_v2
 
 
 def _chunk(seq: int = 7, timestamp: float = 123.456) -> AudioChunk:

@@ -1,4 +1,5 @@
-"""audio_capture app — 装配 primary 源,持续发 PCM(库代码在 framework.hearing.capture)。
+"""audio_capture app — 装配 primary 源,持续发 PCM(库代码在 audio_capture app 内:
+contracts/ 契约 + sources/ 实现 + config.py 部署开关)。
 
 议题2 纯化(audio-stream-contract.md 结论①):本进程只管电脑本地外设,
 **恒只采 primary 一路**,不读 role 拓扑。瑞奇板载麦(ambient)发布权归
@@ -24,10 +25,10 @@ from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.matrix import Matrix
 
 from framework.audio import AudioRole, RoleAudioTransport
-from framework.hearing.capture.config import CaptureConfig
-from framework.hearing.capture.source import AudioSource
-from framework.hearing.capture.sources.macos_vpio import VpioSource
-from framework.hearing.capture.sources.miniaudio_source import MiniaudioMicSource
+from config import CaptureConfig
+from contracts.source import AudioSource
+from sources.macos_vpio import VpioSource
+from sources.miniaudio_source import MiniaudioMicSource
 
 
 def _create_source(capture: CaptureConfig, logger: logging.Logger) -> AudioSource:

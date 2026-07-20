@@ -1,4 +1,4 @@
-# hearing capture 部署开关 (config: framework.hearing.capture.config:CaptureConfig)
+# hearing capture 部署开关 (config: config.CaptureConfig, audio_capture app 内)
 # audio_capture app 启动时读取。采集开关全走本文件, 无 env 开关(2026-07-19 裁决)。
 # 本进程恒只采 primary(议题2 纯化); ambient 发布权归 host cell, 与配置无关。
 # mic_mode 已随 mic-key-retirement 迁入 listener.yml(闸门归 listener 持有)。

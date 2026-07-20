@@ -25,8 +25,8 @@ from ghoshell_moss.host.speech.capture.miniaudio_capture import (
 )
 
 from framework.audio import RoleAudioTransport
-from framework.hearing.contracts.audio import PcmFormat, pack_chunk_v2
-from framework.hearing.capture.source import AudioSource
+from contracts.audio import PcmFormat, pack_chunk_v2
+from contracts.source import AudioSource
 
 __all__ = ["MiniaudioMicSource", "DEFAULT_CAPTURE_DEVICE"]
 
