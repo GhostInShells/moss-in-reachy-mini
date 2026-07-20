@@ -1,14 +1,13 @@
-"""话语契约测试:UtteranceTopic 不变式、HearingSpeechTopic 双向兼容、
-UtteranceSignal 信号往返。真链路:对手方是 wheel 的 SpeechTopic/Signal 本尊。
+"""话语契约测试:UtteranceTopic 不变式、UtteranceSignal 信号往返。
+真链路:对手方是 wheel 的 SpeechTopic/Signal 本尊。
 """
 from __future__ import annotations
 
 import pytest
-from ghoshell_moss.topics.audio import SpeechTopic
 from pydantic import ValidationError
 
 from framework.hearing.contracts.signals import UtteranceSignal
-from framework.hearing.contracts.utterance import HearingSpeechTopic, UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 
 
 class TestUtteranceTopic:
@@ -28,29 +27,6 @@ class TestUtteranceTopic:
         )
         restored = UtteranceTopic.model_validate_json(topic.model_dump_json())
         assert restored == topic
-
-
-class TestHearingSpeechTopic:
-    def test_topic_type_stays_speech(self):
-        """topic_type 不变是双契约方案的前提:hearing final 仍进 wheel 会话窗口。"""
-        assert HearingSpeechTopic.topic_type() == "speech"
-
-    def test_wheel_side_restores_via_base_class(self):
-        """wheel 侧用基类还原:新字段被安全忽略,不炸不丢基类字段。"""
-        h = HearingSpeechTopic(
-            text="你好", role="user", channel="primary",
-            speaker_status="matched",
-        )
-        base = SpeechTopic.model_validate(h.model_dump())
-        assert base.text == "你好"
-        assert base.role == "user"
-        assert not hasattr(base, "channel")
-
-    def test_hearing_side_restores_full_fields(self):
-        h = HearingSpeechTopic(text="你好", role="user", channel="ambient", speaker_status="anonymous")
-        restored = HearingSpeechTopic.model_validate_json(h.model_dump_json())
-        assert restored.channel == "ambient"
-        assert restored.speaker_status == "anonymous"
 
 
 class TestUtteranceSignal:

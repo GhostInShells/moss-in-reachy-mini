@@ -27,7 +27,7 @@ from ghoshell_moss.core.blueprint.mindflow import (
 from ghoshell_moss.message import Message
 
 from framework.hearing.contracts.arbitration import ArbitrationPort
-from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 
 __all__ = [
     "ArbitrationAdapter",

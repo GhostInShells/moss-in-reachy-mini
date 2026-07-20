@@ -17,7 +17,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Sequence
 
-from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 
 __all__ = [
     "ArbitrationPort",

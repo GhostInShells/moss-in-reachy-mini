@@ -87,9 +87,11 @@ hearing-architecture feature Phase 5 收尾后,代码与 config 分布与"app �
 
 | 源 | 目标 |
 |---|---|
-| `src/framework/hearing/contracts/utterance.py`(UtteranceTopic + HearingSpeechTopic) | `src/framework/topics/utterance.py` |
+| `src/framework/hearing/contracts/utterance.py`(UtteranceTopic) | `src/framework/topics/utterance.py` |
 
 > MicKeyTopic 原计划也迁此,2026-07-20 被 `mic-key-retirement` feature 整个删除,不再迁。
+>
+> `HearingSpeechTopic`(原 SpeechTopic 子类,补 `channel`/`speaker_status` 两字段)在迁移过程中评估为死代码删除:listener 生产代码发的是基类 `SpeechTopic`(`main.py:302`),channel 偷运进 `meta.creator`;两扩展字段既无生产构造点也无消费点,只 `test_utterance_contract.py` round-trip 自测。原 docstring "同步给 wheel 提 PR 加字段,合入即删本类" 是面向未来占位,与"不面向未来构造"原则冲突,删。wheel PR 落地后再加回。
 
 ### framework/audio 保留(物理流,不拆)
 
@@ -244,7 +246,7 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 
 ---
 
-### 步骤 2:新建 framework/topics/
+### 步骤 2:新建 framework/topics/ ✅ 已完成(2026-07-20)
 
 **目标**:`UtteranceTopic` 迁到新建的 `src/framework/topics/`,全仓 import 路径同步更新。
 
@@ -259,6 +261,13 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 - `pytest tests/hearing/ -v` 全绿
 - `python -c "from framework.topics import UtteranceTopic"` 无报错
 - `grep -rn "framework.hearing.contracts.utterance\|framework.hearing.contracts import UtteranceTopic" src/ .moss_ws/apps/ tests/` 无命中
+
+**实施裁决(2026-07-20)**:
+
+- **`HearingSpeechTopic` 评估为死代码删除** —— 迁移过程中核查两扩展字段(`channel` / `speaker_status`)的消费情况:listener 生产代码 `main.py:302` 发的是基类 `SpeechTopic`,channel 偷运进 `meta.creator = f"listener/{role}"`;`HearingSpeechTopic` 类在生产代码中**零构造点**,两字段**零消费点**,只 `test_utterance_contract.py` round-trip 自测。`hearing_nucleus.py:143` 读的 `topic.channel` 是 `UtteranceTopic.channel`(活字段),非 `HearingSpeechTopic.channel`。原 docstring "同步给 wheel 提 PR 加字段,合入即删本类" 是面向未来占位,与项目"不面向未来构造"原则冲突——删类 + 删 `TestHearingSpeechTopic` + 清 `__all__` / `__init__` 导出 + 删 `SpeechTopic` import + 改 `test_pipeline.py:244` 注释。`utterance.py` 模块 docstring 同步去掉"缺字段走子类扩展"段。wheel PR 落地后再加回。
+- **`framework/hearing/contracts/__init__.py` 同步清 re-export** —— 不止删 `utterance.py` 文件,`__init__.py` 里 `from ... import HearingSpeechTopic, UtteranceTopic` 行 + `__all__` 中两字符串也一起删,避免 contracts 包仍 re-export 已迁走的契约。
+- **bulk import 拆分姿势** —— 5 处 `from framework.hearing.contracts import (..., UtteranceTopic, ...)` 拆成两行:contracts bulk 减去 UtteranceTopic,单加 `from framework.topics.utterance import UtteranceTopic`(直引子模块,不走 `framework.topics` 顶层——与 contracts 内其他文件直引 `.utterance` 风格一致)。
+- **测试套件结果** —— `pytest tests/hearing/` 原 139 passed,删 `TestHearingSpeechTopic` 3 个用例后 136 passed,无回归。
 
 ---
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from ghoshell_moss.core.blueprint.mindflow import Priority, SignalMeta
 
-from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 
 __all__ = [
     "UtteranceSignal",

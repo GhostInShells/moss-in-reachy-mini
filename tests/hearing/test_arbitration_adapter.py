@@ -10,7 +10,7 @@ import pytest
 from ghoshell_moss.core.blueprint.mindflow import Impulse, Priority
 
 from framework.hearing.contracts.arbitration import ArbitrationPort
-from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 from framework.hearing.nuclei.arbitration_adapter import (
     ArbitrationAdapter,
     IntentSlot,

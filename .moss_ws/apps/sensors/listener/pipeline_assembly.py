@@ -20,9 +20,9 @@ from ghoshell_moss.contracts.asr import ASR
 
 from framework.hearing.contracts import (
     TurnPolicy,
-    UtteranceTopic,
     UtteranceSignal,
 )
+from framework.topics.utterance import UtteranceTopic
 from framework.hearing.recognize.pipeline import UtterancePipeline
 from framework.hearing.recognize.turn_policy import SilenceThresholdPolicy
 

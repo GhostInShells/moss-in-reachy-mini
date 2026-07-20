@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from framework.hearing.contracts.arbitration import ArbitrationPort
-from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 
 
 def _final(utterance_id: str, text: str) -> UtteranceTopic:

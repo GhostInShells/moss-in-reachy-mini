@@ -4,9 +4,7 @@
 
 - **SpeechTopic(wheel 所有,final-only,会话流——"说了什么")**:跨域契约,
   wheel speech_module 的 ghost TTS 侧也发布 role='ghost',TopicWindow 即会话
-  窗口。取代它会把 ghost 的话踢出会话上下文。缺字段走子类 HearingSpeechTopic
-  扩展(topic_type 不变,pydantic extra=ignore 双向兼容),同步给 wheel 提 PR,
-  合入即删子类。
+  窗口。取代它会把 ghost 的话踢出会话上下文。
 - **UtteranceTopic(hearing 域新建,生命周期观测——"一句话正在发生什么")**:
   收编 TranscriptTopic + SpeakingStateTopic(均为生命周期的投影/消费方倒灌产物)。
 
@@ -20,11 +18,9 @@ from __future__ import annotations
 from typing import Literal
 
 from ghoshell_moss.core.concepts.topic import TopicModel
-from ghoshell_moss.topics.audio import SpeechTopic
 
 __all__ = [
     "UtteranceTopic",
-    "HearingSpeechTopic",
 ]
 
 
@@ -61,14 +57,3 @@ class UtteranceTopic(TopicModel):
     def default_topic_name(cls) -> str:
         return "hearing/utterance"
 
-
-class HearingSpeechTopic(SpeechTopic):
-    """SpeechTopic 的 hearing 侧扩展——补 wheel 缺的两字段,零 fork。
-
-    topic_type() 仍返 "speech":wheel 侧用基类还原时 extra=ignore 安全忽略
-    新字段,hearing 侧用子类还原拿全。消灭 meta.creator 偷运。
-    (同步给 wheel 提 PR 加字段,合入即删本类。)
-    """
-
-    channel: str = ""
-    speaker_status: Literal["matched", "anonymous", "unknown", "skipped"] = "skipped"

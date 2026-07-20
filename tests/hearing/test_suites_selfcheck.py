@@ -18,7 +18,7 @@ from framework.hearing.contracts.speaker import (
     SpeakerAttributor,
     UtteranceAudio,
 )
-from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 from framework.hearing.recognize.turn_policy import SilenceThresholdPolicy
 
 from tests.hearing.suites.arbitration_port_suite import ArbitrationPortContractSuite

@@ -32,7 +32,7 @@ from framework.hearing.contracts.policy import (
     StopWordMatcher,
 )
 from framework.hearing.contracts.signals import UtteranceSignal
-from framework.hearing.contracts.utterance import UtteranceTopic
+from framework.topics.utterance import UtteranceTopic
 from framework.hearing.nuclei.arbitration_adapter import ArbitrationAdapter, IntentSlot
 
 __all__ = [

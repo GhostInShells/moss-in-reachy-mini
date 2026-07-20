@@ -28,8 +28,8 @@ from framework.hearing.contracts import (
     TurnPolicy,
     UtteranceAudio,
     UtteranceSignal,
-    UtteranceTopic,
 )
+from framework.topics.utterance import UtteranceTopic
 
 __all__ = ["UtterancePipeline"]
 

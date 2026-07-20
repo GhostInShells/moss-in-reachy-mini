@@ -26,8 +26,8 @@ from framework.hearing.contracts import (
     TurnPolicy,
     UtteranceAudio,
     UtteranceSignal,
-    UtteranceTopic,
 )
+from framework.topics.utterance import UtteranceTopic
 from framework.hearing.recognize.pipeline import ChunkReader, UtterancePipeline
 from framework.hearing.recognize.turn_policy import SilenceThresholdPolicy
 
@@ -241,7 +241,7 @@ class TestPipelineArbitration:
 
         assert any("opened:" in c for c in port.calls)
         # user_turn_closed 目前未调——finalize 不会自动调。
-        # 该调用由 app.py 在收到 final 后执行(HearingSpeechTopic + closed)。
+        # 该调用由 app.py 在收到 final 后执行(SpeechTopic + closed)。
 
     @pytest.mark.asyncio
     async def test_stop_word_triggers_meta_command(self):

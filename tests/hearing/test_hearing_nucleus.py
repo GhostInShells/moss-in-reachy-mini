@@ -17,8 +17,8 @@ from framework.hearing.contracts import (
     ReactionPolicy,
     StopWordMatcher,
     UtteranceSignal,
-    UtteranceTopic,
 )
+from framework.topics.utterance import UtteranceTopic
 from framework.hearing.nuclei.hearing_nucleus import HearingNucleus
 
 

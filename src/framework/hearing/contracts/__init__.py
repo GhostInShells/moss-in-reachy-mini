@@ -14,7 +14,6 @@ from framework.hearing.contracts.policy import (
 )
 from framework.hearing.contracts.signals import UtteranceSignal
 from framework.hearing.contracts.speaker import SpeakerAttribution, SpeakerAttributor, UtteranceAudio
-from framework.hearing.contracts.utterance import HearingSpeechTopic, UtteranceTopic
 
 __all__ = [
     "ArbitrationPort",
@@ -35,6 +34,4 @@ __all__ = [
     "SpeakerAttribution",
     "SpeakerAttributor",
     "UtteranceAudio",
-    "HearingSpeechTopic",
-    "UtteranceTopic",
 ]

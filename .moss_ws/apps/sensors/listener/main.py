@@ -54,7 +54,8 @@ from listener_config import ListenerConfig
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.hearing.contracts.speaker import UtteranceAudio
-from framework.hearing.contracts import UtteranceTopic, UtteranceSignal
+from framework.hearing.contracts import UtteranceSignal
+from framework.topics.utterance import UtteranceTopic
 from framework.hearing.recognize.attribution import (
     NullEmbeddingBackend,
     RecognizerVoiceprintRepository,
