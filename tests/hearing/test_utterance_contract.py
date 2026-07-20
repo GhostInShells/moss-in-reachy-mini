@@ -39,7 +39,7 @@ class TestHearingSpeechTopic:
         """wheel 侧用基类还原:新字段被安全忽略,不炸不丢基类字段。"""
         h = HearingSpeechTopic(
             text="你好", role="user", channel="primary",
-            turn_id="t1", speaker_status="matched",
+            speaker_status="matched",
         )
         base = SpeechTopic.model_validate(h.model_dump())
         assert base.text == "你好"
@@ -47,10 +47,10 @@ class TestHearingSpeechTopic:
         assert not hasattr(base, "channel")
 
     def test_hearing_side_restores_full_fields(self):
-        h = HearingSpeechTopic(text="你好", role="user", channel="ambient", turn_id="t2")
+        h = HearingSpeechTopic(text="你好", role="user", channel="ambient", speaker_status="anonymous")
         restored = HearingSpeechTopic.model_validate_json(h.model_dump_json())
         assert restored.channel == "ambient"
-        assert restored.turn_id == "t2"
+        assert restored.speaker_status == "anonymous"
 
 
 class TestUtteranceSignal:

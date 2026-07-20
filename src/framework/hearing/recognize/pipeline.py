@@ -88,7 +88,6 @@ class UtterancePipeline:
         read_chunk: ChunkReader,
         *,
         abort_event: asyncio.Event | None = None,
-        turn_id: str = "",
     ) -> UtteranceTopic | None:
         """运行一个 utterance 周期:从开口到话语落定(或中止)。
 
@@ -97,8 +96,7 @@ class UtterancePipeline:
 
         :param read_chunk: 异步读 PCM 块的回调(通常是 consumer.read 的绑定)。
             int16 numpy 数组;返回 None 表示流结束。
-        :param abort_event: 外部中止信号(mute_flush)。set 时立即作废当前 utterance。
-        :param turn_id: 开麦窗口 ID,透传进 UtteranceTopic.turn_id。
+        :param abort_event: 外部中止信号(gate close 边沿)。set 时立即作废当前 utterance。
         :returns: 终态 UtteranceTopic(kind=final|aborted);无语音时返回 None。
         """
         utterance_id = _new_id()
@@ -120,7 +118,7 @@ class UtterancePipeline:
                     decision = await self._turn_policy.on_silence(silence)
                     if decision.complete and decision.text:
                         return await self._finalize(
-                            utterance_id, decision.text, held_audio, ts_start, turn_id,
+                            utterance_id, decision.text, held_audio, ts_start,
                         )
                     if started:
                         return await self._abort(utterance_id, "silence_timeout")
@@ -142,7 +140,7 @@ class UtterancePipeline:
                     last_activity = time.monotonic()
 
                     if abort_event is not None and abort_event.is_set():
-                        return await self._abort(utterance_id, "mute_flush")
+                        return await self._abort(utterance_id, "gate_closed")
 
                     if not result.is_final:
                         # -- PARTIAL --
@@ -151,7 +149,7 @@ class UtterancePipeline:
                             ts_start = time.time()
                             await self._emit(UtteranceTopic(
                                 utterance_id=utterance_id, kind="started", text="",
-                                channel=self._channel, turn_id=turn_id,
+                                channel=self._channel,
                                 ts_start=ts_start, ts=ts_start,
                             ))
                             if self._arbitration:
@@ -161,7 +159,7 @@ class UtterancePipeline:
                             await self._emit(UtteranceTopic(
                                 utterance_id=utterance_id, kind="partial",
                                 text=result.text, channel=self._channel,
-                                turn_id=turn_id, ts_start=ts_start, ts=time.time(),
+                                ts_start=ts_start, ts=time.time(),
                             ))
 
                         # 停止词(partial 上做,最快响应;同 turn 只触发一次)
@@ -195,7 +193,7 @@ class UtterancePipeline:
                     ts_start = time.time()
                     await self._emit(UtteranceTopic(
                         utterance_id=utterance_id, kind="started", text="",
-                        channel=self._channel, turn_id=turn_id,
+                        channel=self._channel,
                         ts_start=ts_start, ts=ts_start,
                     ))
                     if self._arbitration:
@@ -204,7 +202,7 @@ class UtterancePipeline:
                 decision = await self._turn_policy.on_segment(segment_text, time.time())
                 if decision.complete:
                     return await self._finalize(
-                        utterance_id, decision.text, held_audio, ts_start, turn_id,
+                        utterance_id, decision.text, held_audio, ts_start,
                     )
                 # TurnPolicy 说没完 → while 继续,下一轮 ASR session
 
@@ -240,7 +238,6 @@ class UtterancePipeline:
         text: str,
         held_audio: list[np.ndarray],
         ts_start: float,
-        turn_id: str,
     ) -> UtteranceTopic:
         """TurnPolicy 判定完成:声纹归因 → 发布 final。"""
         speaker_id = ""
@@ -273,7 +270,6 @@ class UtterancePipeline:
             speaker_id=speaker_id,
             speaker_name=speaker_name,
             speaker_status=speaker_status,
-            turn_id=turn_id,
             ts_start=ts_start,
             ts=time.time(),
         )

@@ -72,7 +72,8 @@ class TestImpulseShape:
         imp = recorded[0]
         assert imp.id == "u1"
         assert imp.complete is True
-        assert imp.logos == "嗯,"
+        # logos = exit_listening CTML + opening_logos(mic-key-retirement: Head 姿态走 CTML)
+        assert imp.logos == "<reachy_mini:exit_listening/>嗯,"
         assert len(imp.messages) >= 1
         # Message uses .contents (plural)
         msg_text = str(imp.messages[0].contents[0]) if imp.messages[0].contents else ""

@@ -52,6 +52,14 @@ _BARGE_IN_STRENGTH = 200
 
 _ADAPTER_SOURCE = "hearing_nucleus"
 
+# Head 聆听姿态 CTML(mic-key-retirement: 替代旧 MicKeyTopic 直触发路径)。
+# Utterance 生命周期经 Impulse.logos → Articulator → shell → Head 命令:
+#   started  → enter_listening(记住当前 idle_mode)
+#   final    → exit_listening(恢复 _mode_before_listening)
+#   aborted  → exit_listening(对称归还)
+_HEAD_ENTER_LISTENING = "<reachy_mini:enter_listening/>"
+_HEAD_EXIT_LISTENING = "<reachy_mini:exit_listening/>"
+
 
 class IntentSlot(enum.StrEnum):
     """多意图槽类型——peek 序: meta > interject > utterance。"""
@@ -203,7 +211,10 @@ class ArbitrationAdapter(ArbitrationPort):
     async def user_turn_opened(self, utterance_id: str) -> None:
         """用户开口,发言权被索取 → incomplete impulse,strength=200,interrupt=True。
 
-        从 FillerAudioNucleus._rebuild_impulse incomplete 分支平移。"""
+        从 FillerAudioNucleus._rebuild_impulse incomplete 分支平移。
+        logos 携 Head 入聆听姿态 CTML —— Impulse 获得注意力(barge-in)时由
+        Articulator 派发到 shell, 替代旧 MicKeyTopic(mic_open) 直触发。
+        """
         impulse = Impulse(
             id=utterance_id,
             source=_ADAPTER_SOURCE,
@@ -211,6 +222,7 @@ class ArbitrationAdapter(ArbitrationPort):
             complete=False,
             interrupt=True,
             strength=_BARGE_IN_STRENGTH,
+            logos=_HEAD_ENTER_LISTENING,
             stale_timeout=self._stale_seconds,
             description="User started speaking",
         )
@@ -252,7 +264,7 @@ class ArbitrationAdapter(ArbitrationPort):
             source=_ADAPTER_SOURCE,
             priority=Priority.WARNING,
             complete=True,
-            logos=opening_logos,
+            logos=_HEAD_EXIT_LISTENING + opening_logos,
             messages=messages,
             stale_timeout=self._stale_seconds,
             description=f"Speech: {utterance.text[:80]}" if utterance.text else "Speech final",
@@ -268,10 +280,23 @@ class ArbitrationAdapter(ArbitrationPort):
             self._notify_cb(impulse)
 
     async def user_turn_abandoned(self, utterance_id: str, reason: str) -> None:
-        """假开口归还发言权——首版空操作(wheel 无恢复能力,接口占位)。
+        """假开口归还发言权 —— 发 command-only impulse 携 Head 退出聆听姿态 CTML。
 
-        正推独有产物:将来 wheel 支持恢复被掐断播报时,上层零改动。
+        user_turn_opened 已发 enter_listening, 这里对称归还。command_only =
+        logos 派发 + thinking_effort='none', 不抢发言权不抢注意力, 只让 shell
+        把 CTML 下发给 Head。
         """
+        impulse = Impulse(
+            id=f"{utterance_id}::abandoned",
+            source=_ADAPTER_SOURCE,
+            priority=Priority.WARNING,
+            complete=True,
+            stale_timeout=self._stale_seconds,
+            description=f"User turn abandoned: {reason}",
+        )
+        ImpulsePrimitive.command_only(impulse, _HEAD_EXIT_LISTENING)
+        if self._notify_cb:
+            self._notify_cb(impulse)
 
     async def meta_command(self, cmd: str) -> None:
         """元指令 → FATAL interrupt impulse,logos 非空防 wait_ready 死锁。

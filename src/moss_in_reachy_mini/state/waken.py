@@ -111,6 +111,16 @@ class WakenState(BaseReachyState):
                 name="set_idle",
                 blocking=False,
             ),
+            "enter_listening": PyCommand(
+                self._head.enter_listening,
+                name="enter_listening",
+                blocking=False,
+            ),
+            "exit_listening": PyCommand(
+                self._head.exit_listening,
+                name="exit_listening",
+                blocking=False,
+            ),
             "head_move": PyCommand(
                 self._head.move,
                 name="head_move",

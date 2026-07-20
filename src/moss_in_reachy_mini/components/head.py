@@ -84,16 +84,19 @@ class Head:
         self._idle_mode = mode
         self._idle_mode_changed.set()
 
-    def notify_mic_key(self, event: str) -> None:
-        """契约② mic 按键 → 聆听姿态。TopicWindow 回调来自线程池, 必须线程安全投递。"""
-        loop = self._loop
-        if loop is None or loop.is_closed():
-            self.logger.warning("Head.notify_mic_key(%s) dropped: no event loop captured", event)
-            return
-        if event == "mic_open":
-            loop.call_soon_threadsafe(self._enter_listening)
-        elif event == "mic_mute":
-            loop.call_soon_threadsafe(self._exit_listening)
+    async def enter_listening(self) -> None:
+        """CTML 入口: `<reachy_mini:enter_listening/>`。UtteranceSignal(started) 经
+        ArbitrationAdapter → Impulse.logos → Articulator → shell 调到此。
+
+        替代旧 MicKeyTopic(mic_open) 直触发路径。状态语义不变: 进入聆听姿态,
+        记住之前的 idle_mode 供 exit_listening 恢复。
+        """
+        self._enter_listening()
+
+    async def exit_listening(self) -> None:
+        """CTML 入口: `<reachy_mini:exit_listening/>`。UtteranceSignal(final/aborted)
+        经 ArbitrationAdapter → Impulse.logos 调到此。"""
+        self._exit_listening()
 
     def _enter_listening(self) -> None:
         if self._idle_mode in (IdleMode.listening.value, IdleMode.head_tracking.value):

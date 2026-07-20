@@ -49,10 +49,9 @@ class UtteranceTopic(TopicModel):
     speaker_id: str = ""
     speaker_name: str = ""
     speaker_status: Literal["matched", "anonymous", "unknown", "skipped"] = "skipped"
-    turn_id: str = ""              # TurnPolicy 拼装的轮次归属(议题3)
     ts_start: float = 0.0          # onset,primary 锚按键时刻
     ts: float = 0.0
-    abort_reason: str = ""         # mute_flush | silence_timeout | no_text
+    abort_reason: str = ""         # gate_closed | silence_timeout | no_text
 
     @classmethod
     def topic_type(cls) -> str:
@@ -64,7 +63,7 @@ class UtteranceTopic(TopicModel):
 
 
 class HearingSpeechTopic(SpeechTopic):
-    """SpeechTopic 的 hearing 侧扩展——补 wheel 缺的三字段,零 fork。
+    """SpeechTopic 的 hearing 侧扩展——补 wheel 缺的两字段,零 fork。
 
     topic_type() 仍返 "speech":wheel 侧用基类还原时 extra=ignore 安全忽略
     新字段,hearing 侧用子类还原拿全。消灭 meta.creator 偷运。
@@ -72,5 +71,4 @@ class HearingSpeechTopic(SpeechTopic):
     """
 
     channel: str = ""
-    turn_id: str = ""
     speaker_status: Literal["matched", "anonymous", "unknown", "skipped"] = "skipped"

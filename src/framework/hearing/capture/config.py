@@ -3,8 +3,11 @@
 采集开关全部走 configstore,不设 env 开关(2026-07-19 用户裁决:原
 MIC_MODE / MIC_KEY_HOTKEYS / AUDIO_CAPTURE_SOURCE / AUDIO_CAPTURE_DEVICE /
 VPIO_TOOL_BIN 等 env 覆盖机制整体退役)。改文件即切换。
-本进程恒只采 primary(议题2 纯化),无 role 拓扑开关;`reachy_present`
-(voice_setup.yml)是 listener 侧"要不要跑 ambient 识别"的开关,capture 不读。
+
+本进程恒只采 primary(议题2 纯化),无 role 拓扑开关;`ambient_channel`
+(listener.yml)是 listener 侧"要不要跑 ambient 识别"的开关,capture 不读。
+`mic_mode` 原属 capture 层(闸门在采集源头),mic-key-retirement 后闸门
+移入 listener(软件静音),`mic_mode` 随之迁入 ListenerConfig。
 """
 from typing import Literal
 
@@ -16,7 +19,7 @@ __all__ = ["CaptureConfig"]
 
 
 class CaptureConfig(ConfigType):
-    """hearing capture 进程的部署开关:用什么源 / 什么设备 / 闸门初始态 / 热键。"""
+    """hearing capture 进程的部署开关:用什么源 / 什么设备。"""
 
     source: Literal["miniaudio", "vpio"] = Field(
         default="vpio",
@@ -26,11 +29,6 @@ class CaptureConfig(ConfigType):
     device: str = Field(
         default="insta360 mic air rx",
         description="miniaudio 源的设备名(子串匹配, 大小写不敏感)。电脑内置麦填 macbook。",
-    )
-    mic_mode: Literal["ptt", "always_open"] = Field(
-        default="ptt",
-        description="麦克风初始形态: ptt=启动静音按住说话(隐私安全默认); always_open=启动即开麦。"
-        "部署有无按键由本字段显式声明, 不做运行时推断。",
     )
 
     @classmethod

@@ -1,6 +1,7 @@
 # hearing capture 部署开关 (config: framework.hearing.capture.config:CaptureConfig)
 # audio_capture app 启动时读取。采集开关全走本文件, 无 env 开关(2026-07-19 裁决)。
 # 本进程恒只采 primary(议题2 纯化); ambient 发布权归 host cell, 与配置无关。
+# mic_mode 已随 mic-key-retirement 迁入 listener.yml(闸门归 listener 持有)。
 
 # primary 采集源: vpio = macOS 系统级回声消除 AEC(内置麦+扬声器自由对话,
 # 设备走系统默认输入, 忽略 device; 首次需 swiftc 编译工具, Mac 部署默认);
@@ -9,9 +10,3 @@ source: vpio
 
 # miniaudio 源的设备名(子串匹配, 大小写不敏感)。电脑内置麦填 macbook。
 device: macbook
-
-# 麦克风初始形态 (契约② 闸门在采集源头, 静音 = audio/pcm/primary 断流):
-# ptt = 启动静音, 按住右 Option 说话 / F1 常开 / F2 静音 (隐私安全默认);
-# always_open = 启动即开麦 (无按键部署)。MacBook 内置键盘 F1/F2 需按住 fn
-# 或在系统设置开"标准功能键"; 无线小键盘绑定 page_up/page_down 等效。
-mic_mode: ptt

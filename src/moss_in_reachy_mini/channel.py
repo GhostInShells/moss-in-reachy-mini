@@ -19,7 +19,6 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from PIL import Image
 from reachy_mini import ReachyMini
 
-from framework.audio import MicKeyTopic
 from framework.identity import IdentityService
 
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
@@ -184,17 +183,6 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     body = Body(mini, emotions)
     head = Head(mini, head_tracker, face_perceiver, logger=log)
     antennas = Antennas(mini)
-
-    # -- T3 聆听姿态: 契约② mic 按键 → Head 聆听态 --
-    # on_change 回调来自线程池, Head.notify_mic_key 内部 call_soon_threadsafe 投递。
-    mic_key_window = matrix.session.topics.create_window_for(MicKeyTopic, max_size=8)
-
-    def _on_mic_key(window) -> None:
-        values = window.values()
-        if values:
-            head.notify_mic_key(values[-1].event)
-
-    mic_key_window.on_change(_on_mic_key)
 
     # -- audio pipeline --
     mixer = container.force_fetch(AudioMixer)

@@ -1,23 +1,17 @@
-"""麦克风源头闸门 — 三态状态机 + 全局热键(阶段2 自 audio_capture app 平移入 hearing/capture)。
+"""麦克风闸门 — 三态状态机 + 全局热键(mic-key-retirement 后纯化为软件静音闸门)。
 
-契约② 闸门前移(mic-gate-at-source): 按键与丢 PCM 同进程一个内存变量, 无跨进程
-消息依赖 —— listener 何时启动/重启无所谓, 静音心跳(手搓 retained message)与
-"空窗口=恒开"歧义一并废除。静音 = 不发 audio/pcm/primary, "静音态无音频进系统"
-从下游君子协定变成物理事实。
+mic-key-retirement 后: 闸门从 audio_capture 进程移入 listener 进程(软件静音:
+gate 关时 listener 不消费 PCM, audio_capture 持续发流)。MicKeyTopic 跨进程
+广播完全退役 —— 闸门只是 listener 进程内的状态机, 不再发布任何 topic。
 
-三态(仅存在于本进程, 总线契约②仍只有 mic_open/mic_mute 边沿事件):
+三态:
 
     MUTED ── open_key ──> OPEN(常开) ── ptt_press ──> PTT_OPEN
       ^                     |                            |
       └── mute_key / ptt_release(打穿常开, 有意设计) ────┘
 
-初始态由 hearing/capture.yml `mic_mode` 声明(ptt=MUTED / always_open=OPEN),
-不做运行时推断。启动不发初始事件 —— always_open 等价于"未部署按键"场景,
-下游全部兼容空窗口; 也避免开机 ts 污染 turn_id 起始锚点。
-
-发布规则 = 闸门布尔边沿: 闭→开发 mic_open(新 turn_id), 开→闭发 mic_mute
-(携当前 turn_id)。mic_open 的 ts 是 turn_id 起始锚点, 只在边沿发一条, 不得重发。
-turn_id 是"开麦窗口"的属性: OPEN 态按下 PTT 闸门未变边, 不发事件不换 turn_id。
+初始态由 hearing/listener.yml `mic_mode` 声明(ptt=MUTED / always_open=OPEN),
+不做运行时推断。
 
 键位(07-14 落定小键盘路径, 2026-07-19 用户改键 ctrl+o/p → F1/F2):
 
@@ -28,24 +22,18 @@ turn_id 是"开麦窗口"的属性: OPEN 态按下 PTT 闸门未变边, 不发�
     注: MacBook 内置键盘 F1/F2 默认是亮度键, 需按住 fn 或在系统设置开
     "将 F1、F2 等键用作标准功能键"; 外接键盘无此问题。
     PTT 特意选**右** Option: 左 Option 是高频修饰键(option+方向词跳/特殊
-    字符输入), 全局监听下会被日常打字误触, 反复开关麦污染 turn_id; 右 Option
-    几乎无人日常使用, 才配当专用 PTT 键。
+    字符输入), 全局监听下会被日常打字误触; 右 Option 几乎无人日常使用,
+    才配当专用 PTT 键。
 
 macOS 需给宿主终端 App "输入监控"权限(系统设置→隐私与安全性→输入监控)。
-权限随本次迁移从 mic_key 进程转到 audio_capture 进程, 需重新授权一次;
-无权限时热键静默失效, stdin o/m 仍可驱动闸门(优雅降级, 无需开关——
-原 hotkeys 配置开关 2026-07-19 用户裁决删除)。
+权限随本次迁移从 audio_capture 进程转到 listener 进程, 需重新授权一次;
+无权限时热键静默失效, stdin o/m 仍可驱动闸门(优雅降级)。
 """
 import asyncio
 import sys
 from typing import Callable
 
-from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_moss.core.blueprint.mindflow import unique_id
-
-from framework.audio import MicKeyTopic, RoleAudioTransport
-
-__all__ = ["MicGate", "GatedRoleAudioTransport", "start_hotkeys", "run_stdin_reader"]
+__all__ = ["MicGate", "start_hotkeys", "run_stdin_reader"]
 
 # 状态常量。闸门开 ⟺ 状态 != MUTED。
 MUTED = "muted"
@@ -54,20 +42,21 @@ PTT_OPEN = "ptt_open"  # 按住说话: 松开必静音
 
 
 class MicGate:
-    """三态状态机 + 闸门布尔量。
+    """三态状态机 + 闸门布尔量(软件静音, listener 进程内)。
 
-    `is_open` 被采集线程每帧读取(_GatedRoleAudioTransport.pub_pcm) —— bool
-    赋值/读取 GIL 原子, 无锁。状态迁移只发生在 asyncio 侧(apply), 无并发写。
+    `is_open` 被 listener 主循环每 utterance 周期读取(软件静音: 关时
+    不消费 PCM) —— bool 赋值/读取 GIL 原子, 无锁。状态迁移只发生在
+    asyncio 侧(apply), 无并发写。
+
+    mic-key-retirement 后不再发布 MicKeyTopic: 边沿检测由调用方(listener
+    的 _gate_loop)在 apply 前后对比 is_open 自行完成, 触发 gate_open_event
+    / gate_close_event。
     """
 
-    def __init__(self, publish: Callable[[MicKeyTopic], None], logger, *, initial_open: bool):
-        # publish = 总线发布回调(装配方传 matrix.session.topics.pub)——
-        # hearing 库代码不直接摸 Matrix, 进程装配留在 app 侧。
-        self._publish = publish
+    def __init__(self, logger, *, initial_open: bool):
         self._logger = logger
         self._state = OPEN if initial_open else MUTED
         self._open = initial_open
-        self._turn_id = ""
 
     @property
     def is_open(self) -> bool:
@@ -80,7 +69,7 @@ class MicGate:
     def apply(self, cmd: str) -> None:
         """施加输入: open_key / mute_key / ptt_press / ptt_release。
 
-        真值表见模块 docstring。发布规则 = 闸门布尔边沿, 与内部三态解耦。
+        真值表见模块 docstring。
         """
         old = self._state
         if cmd == "open_key":
@@ -97,45 +86,12 @@ class MicGate:
             self._logger.warning("[mic_gate] unknown command %r ignored", cmd)
             return
 
-        now_open = self._state != MUTED
-        if now_open != self._open:
-            self._publish_edge(now_open)
-        self._open = now_open
+        self._open = self._state != MUTED
         if self._state != old:
             self._logger.info(
-                "[mic_gate] %s --%s--> %s (gate %s, turn_id=%s)",
-                old, cmd, self._state, "open" if now_open else "closed",
-                self._turn_id or "-",
+                "[mic_gate] %s --%s--> %s (gate %s)",
+                old, cmd, self._state, "open" if self._open else "closed",
             )
-
-    def _publish_edge(self, opening: bool) -> None:
-        # source 统一报 stub 不改(字段冻结, 下游只认 event 不认 source)。
-        if opening:
-            self._turn_id = unique_id()
-            topic = MicKeyTopic(event="mic_open", source="stub", turn_id=self._turn_id)
-        else:
-            topic = MicKeyTopic(event="mic_mute", source="stub", turn_id=self._turn_id)
-            self._turn_id = ""
-        self._publish(topic)
-        self._logger.info(
-            "[mic_gate] published %s (turn_id=%s)", topic.event, topic.turn_id or "-"
-        )
-
-
-class GatedRoleAudioTransport(RoleAudioTransport):
-    """primary 专用: PCM 发布前过麦克风闸门(原 audio_capture app 的 _GatedRoleAudioTransport)。
-
-    pub_pcm 在采集线程逐帧调用 —— gate.is_open 是 GIL 原子 bool 读, 无锁。
-    静音 = 帧在源头丢弃, 总线上零流量("静音态无音频进系统"是物理事实)。
-    """
-
-    def __init__(self, *, matrix: Matrix, role: str, gate: MicGate):
-        super().__init__(matrix=matrix, role=role)
-        self._gate = gate
-
-    def pub_pcm(self, chunk: bytes) -> None:
-        if self._gate.is_open:
-            super().pub_pcm(chunk)
 
 
 def start_hotkeys(emit: Callable[[str], None], logger) -> list:
@@ -182,7 +138,7 @@ def start_hotkeys(emit: Callable[[str], None], logger) -> list:
         logger.exception(
             "[mic_gate] global hotkeys unavailable — macOS 需给宿主终端 App "
             "输入监控权限(系统设置→隐私与安全性→输入监控)。权限已随闸门迁移从 "
-            "mic_key 进程转到 audio_capture 进程, 需重新授权一次。"
+            "audio_capture 进程转到 listener 进程, 需重新授权一次。"
             "无热键时 stdin o/m 仍可驱动闸门。"
         )
         return []

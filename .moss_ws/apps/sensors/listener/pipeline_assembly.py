@@ -1,7 +1,11 @@
 """UtterancePipeline 装配层:注入组件 + ChunkReader + 工厂函数。
 
 Phase 5: 仲裁/停用词/应和决策移入 ghost 进程(HearingNucleus),
-listener 侧只保留音频消费 + 重采样 + mute flush。
+listener 侧只保留音频消费 + 重采样。
+
+mic-key-retirement 后: mute_flush 机制删 —— gate close 边沿直接 set
+abort_event, pipeline 在下个 ASR segment 边界 abort 当前 utterance
+(reason="gate_closed")。feeder 不再持 flush 状态。
 """
 from __future__ import annotations
 
@@ -42,8 +46,11 @@ class _ChunkFeeder:
     """从 AudioSequentialConsumer 读 PCM → buffer 解耦后逐块吐出, 经重采样到 16kHz。
 
     - pump 独立跑, 读 consumer → buffer
-    - read() 从 buffer 取, 支持 mute_flush race
-    - 每块经重采样到 16kHz int16 PCM 后返回
+    - read() 从 buffer 取, 每块经重采样到 16kHz int16 PCM 后返回
+    - 返回 None 表示流结束(consumer 关闭)
+
+    gate close 中止由调用方 set abort_event 触发, pipeline 在 ASR segment
+    边界检测后 abort; feeder 自身不持中止语义。
     """
 
     def __init__(
@@ -52,28 +59,19 @@ class _ChunkFeeder:
         orig_sr: int,
         abort_event: asyncio.Event,
         logger,
-        mute_flush: asyncio.Event | None = None,
     ):
         self._consumer = consumer
         self._orig_sr = orig_sr
         self._abort_event = abort_event
         self._logger = logger
-        self._mute_flush = mute_flush
 
         self._buffer: asyncio.Queue = asyncio.Queue()
         self._pump_task: asyncio.Task | None = None
-        self._flush_task: asyncio.Task | None = None
-        self._flushed = False
 
     async def start(self) -> None:
         self._pump_task = asyncio.create_task(self._pump())
-        if self._mute_flush is not None:
-            self._flush_task = asyncio.create_task(self._mute_flush.wait())
 
     async def stop(self) -> None:
-        if self._flush_task is not None:
-            self._flush_task.cancel()
-            self._flush_task = None
         if self._pump_task is not None:
             self._pump_task.cancel()
             try:
@@ -96,26 +94,6 @@ class _ChunkFeeder:
 
     async def read(self) -> np.ndarray | None:
         """读下一块 16kHz int16 PCM。返回 None 表示流结束。"""
-        if self._flushed:
-            try:
-                chunk = self._buffer.get_nowait()
-            except asyncio.QueueEmpty:
-                return None
-            if chunk is None:
-                return None
-            return self._process(chunk)
-
-        if self._flush_task is not None and self._flush_task.done():
-            self._flushed = True
-            self._logger.info("mic_mute edge — flushing utterance (EOF to ASR)")
-            try:
-                chunk = self._buffer.get_nowait()
-            except asyncio.QueueEmpty:
-                return None
-            if chunk is None:
-                return None
-            return self._process(chunk)
-
         chunk = await self._buffer.get()
         if chunk is None:
             return None

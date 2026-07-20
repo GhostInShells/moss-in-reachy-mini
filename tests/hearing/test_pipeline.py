@@ -181,8 +181,8 @@ class TestPipelineBasic:
         assert kinds == ["started", "partial", "final"]
 
     @pytest.mark.asyncio
-    async def test_abort_on_mute_flush(self):
-        """mute_flush 事件置位 → pipeline 发 aborted。"""
+    async def test_abort_on_gate_closed(self):
+        """gate close 边沿 set abort_event → pipeline 发 aborted。"""
         topics: list[UtteranceTopic] = []
 
         asr = _ScriptedASR([
@@ -202,7 +202,7 @@ class TestPipelineBasic:
 
         assert result is not None
         assert result.kind == "aborted"
-        assert result.abort_reason == "mute_flush"
+        assert result.abort_reason == "gate_closed"
 
     @pytest.mark.asyncio
     async def test_no_text_aborts(self):
@@ -497,10 +497,10 @@ class TestEquivalenceVerification:
 
     @pytest.mark.asyncio
     async def test_abort_reasons_are_deterministic(self):
-        """作废原因只有三种:mute_flush / silence_timeout / no_text(回声类已删)。"""
-        valid_reasons = {"mute_flush", "silence_timeout", "no_text"}
+        """作废原因只有三种:gate_closed / silence_timeout / no_text(回声类已删)。"""
+        valid_reasons = {"gate_closed", "silence_timeout", "no_text"}
 
-        # mute_flush
+        # gate_closed
         asr = _ScriptedASR([ASRResult(text="说一半", is_final=False)])
         pipeline = UtterancePipeline(
             asr=asr,
@@ -511,4 +511,4 @@ class TestEquivalenceVerification:
         result = await pipeline.run_once(_chunk_reader(_make_chunks(10)), abort_event=abort)
         assert result is not None
         assert result.abort_reason in valid_reasons
-        assert result.abort_reason == "mute_flush"
+        assert result.abort_reason == "gate_closed"

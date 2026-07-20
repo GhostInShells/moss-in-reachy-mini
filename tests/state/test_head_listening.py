@@ -88,15 +88,17 @@ async def test_on_idle_switches_mode_mid_infinite_move():
 
 
 @pytest.mark.asyncio
-async def test_notify_mic_key_from_thread():
+async def test_enter_listening_via_async_command():
+    """mic-key-retirement 后: enter_listening/exit_listening 是 CTML 入口
+    (替代旧 notify_mic_key)。on_idle 已捕获 _loop, 异步命令直接 await。"""
     mini = _FakeMini()
     head = _make_head(mini)
     task = asyncio.create_task(head.on_idle())
     try:
         await _wait_for(lambda: head._loop is not None)
-        await asyncio.to_thread(head.notify_mic_key, "mic_open")
+        await head.enter_listening()
         await _wait_for(lambda: head._idle_mode == IdleMode.listening.value)
-        await asyncio.to_thread(head.notify_mic_key, "mic_mute")
+        await head.exit_listening()
         await _wait_for(lambda: head._idle_mode == IdleMode.breathing.value)
     finally:
         task.cancel()
