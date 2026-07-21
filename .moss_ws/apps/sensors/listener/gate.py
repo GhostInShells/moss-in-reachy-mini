@@ -7,11 +7,11 @@ MicKeyTopic 跨进程广播完全退役 —— 闸门只是 listener 进程内�
 
 三态:
 
-    MUTED ── open_key ──> OPEN(常开) ── ptt_press ──> PTT_OPEN
-      ^                     |                            |
-      └── mute_key / ptt_release(打穿常开, 有意设计) ────┘
+    passive ── open_key ──> active(常开) ── ptt_press ──> ptt_active
+      ^                       |                              |
+      └── mute_key / ptt_release(打穿常开, 有意设计) ──────┘
 
-初始态由 hearing/listener.yml `mic_mode` 声明(ptt=MUTED / always_open=OPEN),
+初始态由 listener.yml `deliberate_mode` 声明(ptt=passive / always_open=active),
 不做运行时推断。
 
 键位(07-14 落定小键盘路径, 2026-07-19 用户改键 ctrl+o/p → F1/F2):
@@ -36,10 +36,10 @@ from typing import Callable
 
 __all__ = ["MicGate"]
 
-# 状态常量。闸门开 ⟺ 状态 != MUTED。
-MUTED = "muted"
-OPEN = "open"          # 常开: 保持到下一次 mute
-PTT_OPEN = "ptt_open"  # 按住说话: 松开必静音
+# 状态常量。闸门开 ⟺ 状态 != passive。
+passive = "passive"
+active = "active"       # 常开: 保持到下一次 mute
+ptt_active = "ptt_active"  # 按住说话: 松开必静音
 
 
 class MicGate:
@@ -59,7 +59,7 @@ class MicGate:
 
     def __init__(self, logger, *, initial_open: bool):
         self._logger = logger
-        self._state = OPEN if initial_open else MUTED
+        self._state = active if initial_open else passive
         self._open = initial_open
         self._open_event = asyncio.Event()
         self._close_event = asyncio.Event()
@@ -89,18 +89,18 @@ class MicGate:
         """
         old = self._state
         if cmd == "open_key":
-            self._state = OPEN
+            self._state = active
         elif cmd == "mute_key":
-            self._state = MUTED
+            self._state = passive
         elif cmd == "ptt_press":
-            self._state = PTT_OPEN
+            self._state = ptt_active
         elif cmd == "ptt_release":
-            self._state = MUTED
+            self._state = passive
         else:
             self._logger.warning("[mic_gate] unknown command %r ignored", cmd)
             return
 
-        self._open = self._state != MUTED
+        self._open = self._state != passive
         if self._state != old:
             self._logger.info(
                 "[mic_gate] %s --%s--> %s (gate %s)",
@@ -189,8 +189,8 @@ def start_hotkeys(emit: Callable[[str], None], logger) -> list:
         ptt = keyboard.Listener(on_press=_on_press, on_release=_on_release)
         ptt.start()
         logger.info(
-            "[mic_gate] global hotkeys active: F1/page_up=常开, "
-            "F2/page_down=静音, hold right-Option=PTT"
+            "[mic_gate] global hotkeys active: F1/page_up=attentive, "
+            "F2/page_down=passive, hold right-Option=PTT"
         )
         return [hotkeys, ptt]
     except Exception:

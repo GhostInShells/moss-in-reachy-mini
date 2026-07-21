@@ -157,7 +157,7 @@ async def main(matrix: Matrix) -> None:
     await gate.start()
     base_logger.info(
         "Mic gate (listener): deliberate_mode=%s, initial state=%s — "
-        "F1/page_up=常开, F2/page_down=静音, hold right-Option=PTT, stdin o/m",
+        "F1/page_up=attentive, F2/page_down=passive, hold right-Option=PTT, stdin o/m",
         listener_cfg.deliberate_mode, gate.state,
     )
 

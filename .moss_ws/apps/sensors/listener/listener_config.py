@@ -40,8 +40,8 @@ class ListenerConfig(ConfigType):
     )
     deliberate_mode: Literal["ptt", "always_open", "free_talk"] = Field(
         default="ptt",
-        description="deliberate 判定模式: ptt=启动静音按住说话(隐私安全默认); "
-        "always_open=启动即开麦(所有语音标记 deliberate); "
+        description="deliberate 判定模式: ptt=启动被动听/按住说话(隐私安全默认); "
+        "always_open=启动即主动听(所有语音标记 deliberate); "
         "free_talk=声纹判定 deliberate(终局,步骤5落地)。"
         "闸门归 listener 持有, gate.is_open 写 HearingSignal.deliberate 标签。",
     )

@@ -143,6 +143,7 @@ class HearingPipeline:
                                 ts_start=ts_start, ts=ts_start,
                             ), deliberate=deliberate)
                         if result.text:
+                            self._logger.info("partial: %s", result.text)
                             self._emit(HearingTopic(
                                 utterance_id=utterance_id, kind="partial",
                                 text=result.text, source=self._source,
@@ -154,6 +155,8 @@ class HearingPipeline:
 
                 if not segment_text:
                     continue
+
+                self._logger.info("segment: %s", segment_text)
 
                 if not started:
                     started = True
