@@ -21,6 +21,7 @@ from reachy_mini import ReachyMini
 
 from framework.identity import IdentityService
 
+from moss_in_reachy_mini.audio.body_mic_capture import BodyMicCapture
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
 from moss_in_reachy_mini.components.antennas import Antennas
@@ -196,6 +197,9 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     music_cache_dir = ws.runtime().sub_storage("music_cache").abspath()
     music = Music(sound, mini, music_cache_dir, logger=log)
 
+    # -- body mic capture (Reachy onboard mic → audio/pcm/reachy_mini stream) --
+    body_mic = BodyMicCapture(mini=mini, matrix=matrix, logger=log)
+
     # -- states --
     waken = WakenState(mini, head_tracker, face_perceiver, body, head, antennas, music=music, logger=log)
     boring = BoringState(mini, face_perceiver, logger=log)
@@ -265,6 +269,7 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
         vision=vision,
         music=music,
         video_recorder=video_recorder,
+        body_mic=body_mic,
         face_perceiver=face_perceiver,
         logger=log,
     )

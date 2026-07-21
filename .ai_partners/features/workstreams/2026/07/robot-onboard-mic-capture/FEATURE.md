@@ -1,6 +1,6 @@
 ---
 title: Robot Onboard Mic Capture
-status: draft
+status: in-progress
 priority: P1
 created: 2026-07-21
 updated: 2026-07-21
@@ -10,14 +10,30 @@ depends:
 milestone:
 description: >-
   ghost 进程(host cell)装配机体麦克风采集:ReachyMini WebRTC mic →
-  RoleAudioTransport(role=AMBIENT) → audio/pcm/ambient 流,接通 listener 的
-  AmbientSink。当前 robot_audio_capture.py 是孤儿代码(零生产引用),
-  ambient 流没人发,双麦部署切到机器人本体时 AmbientSink 是死代码运行时。
+  pack_chunk_v2 → audio/pcm/reachy_mini 流,供 listener 消费。
+  BodyMicCapture 组件挂在 MossInReachyMini.bootstrap/aclose 生命周期。
+  当前 robot_audio_capture.py 是孤儿代码(零生产引用),待删除。
 ---
 
 # Robot Onboard Mic Capture
 
 > Use `moss features set-status robot-onboard-mic-capture <status> -m "note"` to update state.
+
+> **!! 架构上下文 —— 实施前必读 !!**
+>
+> 本文档撰写时的架构背景是 `channel="primary"/"ambient"` 的 role 设计。
+> **该设计正在被 `deliberate-speech-model` feature（P1 draft）替代。**
+> 实施本 feature 时，必须按新模型施工，核心变化：
+>
+> | 本文档旧写法 | 新模型写法 |
+> |---|---|
+> | `RoleAudioTransport(role=AudioRole.AMBIENT)` | `RoleAudioTransport(source_name="body")` |
+> | 流 key `audio/pcm/ambient` | 流 key `audio/pcm/body` |
+> | listener 按 `channel=="ambient"` 分支处理 | listener 按 `deliberate==false` 统一处理 |
+> | role 语义 = "板载麦 + 旁人 + 只感知" | source="body" 是纯物理源标签，意图由 deliberate 字段决定 |
+>
+> **上下文还原路径**：读本 feature 前先读 `deliberate-speech-model/FEATURE.md` 的 Key Decisions 和目标架构拓扑图。
+> 如需理解为什么 role 设计要被替代，读该文档的 Motivation 节（三个独立概念被压缩成一个枚举的问题）。
 
 ## Motivation
 
@@ -38,54 +54,77 @@ hearing-architecture 议题2 定稿"ambient(瑞奇板载麦)发布权移交 host
 
 ### 已定(承袭 hearing-architecture 议题2/5)
 
-- **接线位置 = ghost 进程 `src/moss_in_reachy_mini/channel.py` 的 `_bootstrap_reachy_mini`**——`mini = container.force_fetch(ReachyMini)`(`channel.py:93`)是机体连接的唯一持有者,机体麦采集线程挂在 channel 装配里,跟 `video_recorder` 同列、同 mode 启停模式。不开新 app——host cell 不是 app,就是 ghost 进程本身。
-- **role = `AudioRole.AMBIENT`**——`RoleAudioTransport(matrix=matrix, role=AMBIENT)` 发 `audio/pcm/ambient` 流,与 audio_capture app 的 primary 流隔离。listener 双 pipeline 已就绪(`listener.yml` `ambient_channel: true`)。
-- **格式 = `pack_chunk_v2` 自描述 PCM**(meta 三键 rate/channels/dtype,与 primary 流同协议)。机体麦原生 16k 发出,listener 端重采样一次(议题2 定稿:"各源发原生采样率,消费端重采样一次",撤回旧 `robot_audio_capture.py` 的 16k→44.1k 升采样 hack)。
+- **接线位置 = ghost 进程 `src/moss_in_reachy_mini/moss.py` 的 `MossInReachyMini.bootstrap/aclose`**——机体麦采集挂在 channel 启动生命周期,与 `VideoRecorder` 同列、同 mode 启停模式。不开新 app——host cell 不是 app,就是 ghost 进程本身。
+- **格式 = `pack_chunk_v2` 自描述 PCM**(meta 三键 rate/channels/dtype,与 primary 流同协议)。机体麦原生 16k 发出,listener 端重采样一次(议题2 定稿:"各源发原生采样率,消费端重采样一次")。
+- **stream key = `audio/pcm/reachy_mini`**——直接通过 `matrix.session.pub_stream_delta()` 发布,不使用 `RoleAudioTransport`(ghost 进程是机体连接唯一持有者,无多进程抢锁语义;stream key 定制也不经过 AudioRole 枚举)。
 
-### 待裁决(本 feature 范围内需明确)
+### 已裁决(本 feature 实施中确定)
 
-- **采集器改造路径**:`ReachyMiniAudioCaptureSource` 实现的是 wheel `AudioCaptureSource`(拉模式 + `pub_topic` 发布),hearing 新架子是 `.moss_ws/apps/sensors/audio_capture/contracts/source.py` 的 `AudioSource` ABC(推模式 + `start(transport)` + `pack_chunk_v2`)。两条路:
-  - (A) 改 `ReachyMiniAudioCaptureSource` 实现 `AudioSource` ABC,与 vpio/miniaudio 同接口
-  - (B) 在 ghost 进程内写薄装配层直接调 `mini.media.audio.get_audio_sample()` + `pack_chunk_v2` + `RoleAudioTransport.pub_chunk`,不经过 `AudioSource` 抽象
-  - 倾向 (B):ghost 进程是机体连接的唯一持有者,不存在切换源的语义(audio_capture app 才需要 ABC 选 vpio/miniaudio),ABC 在这里是过度抽象。`AudioSource` ABC 留给 audio_capture app。
-- **机体 AEC 是否存在**:hearing-architecture 议题5 提到"reachymini 机体自带 AEC"作为 listener 删 TTS gate 的依据之一,但未验证。机体麦收到 TTS 扬声器回声会经 ambient 流喂给 ASR 造成自激(双麦同收不去重 + ambient 无声纹预筛)。需真机测:ghost 播 TTS 时 ambient 流是否带 TTS 内容。若机体无 AEC,需评估:(a) 接受双麦自激(ghost 侧 UtteranceSignal 路由过滤)、(b) 软件 AEC、(c) ambient 流在 ghost TTS 播放期间静音闸门。
-- **启停时机**:常开(随 ghost 进程)还是按 mode?现有 `video_recorder` 按 mode 排除 live_stream。机体麦常开更贴"现场感知"语义,但若机体 AEC 不存在需在 TTS 播放时静音,按 mode 控制更灵活。倾向常开 + 采集层不动,回声问题在路由侧解。
-- **`mic_hub.py` 处置**:`src/moss_in_reachy_mini/audio/mic_hub.py` 是更老的机体麦采集实现(hearing-architecture feature 待删清单里"mic_hub 566 行,PR#40 后删"),与 `robot_audio_capture.py` 同样用 `mini.media.audio.get_audio_sample()`。本 feature 接机体麦时一并删除,避免双套采集。
-- **`ReachyMiniAudioCaptureSource` 处置**:若走路径 (B),此类整体重写或删除;若走路径 (A),此类改造实现 `AudioSource`。决定后回写本节。
+- **采集器改造路径 → (B)**:ghost 进程内直接调 `mini.media.audio.get_audio_sample()` + `pack_chunk_v2`(内联) + `matrix.session.pub_stream_delta()`,不经过 `AudioSource` ABC。ghost 进程是机体连接的唯一持有者,不存在切换源的语义,ABC 在此是过度抽象。
+- **`RoleAudioTransport` → 不依赖**:ghost 进程已持有 `matrix`,直接调 `pub_stream_delta` 发布。`RoleAudioTransport` 的 value add(role-suffixed key + 进程锁)在 ghost 进程侧无意义。
+- **启停时机 → 常开,挂在 `MossInReachyMini` 生命周期**:`bootstrap()` 调用 `body_mic.start()`,`aclose()` 调用 `body_mic.stop()`。不做独立 channel——它是 reachy_mini channel 生命周期内的一个组件。
+- **采集循环 → async,不用 threading**:`get_audio_sample()` 是 GStreamer appsink 非阻塞 poll,async loop + `asyncio.sleep(0.002)` 更自然,ghost 进程本身就是 async 的。
+- **`ReachyMiniAudioCaptureSource` 处置 → 待删除**:`robot_audio_capture.py` 整体被 `BodyMicCapture` 替代,本 feature 收尾时删。
+- **`mic_hub.py` 处置 → 已删除**(hearing-architecture 阶段5 已执行,566 行)。
 
 ## 接线目标
 
 ```
 ghost 进程(host cell)
-├── channel.py: _bootstrap_reachy_mini()
-│   ├── mini = container.force_fetch(ReachyMini)
-│   ├── [现有] AudioMixer + FilePlayer + Sound + Music    (播放侧)
-│   ├── [现有] VideoRecorderWorker                         (可选,按 mode)
-│   └── [新增] 机体麦采集线程                              (本 feature)
-│       ├── mini.media.audio.start_recording()
-│       ├── 循环: mini.media.audio.get_audio_sample()
-│       │          → pack_chunk_v2(meta={rate:16000,channels:1,dtype:'int16'})
-│       │          → RoleAudioTransport(role=AMBIENT).pub_chunk(...)
-│       └── stop: mini.media.audio.stop_recording()
+├── moss.py: MossInReachyMini
+│   ├── bootstrap() → body_mic.start()    (channel startup 时启动采集)
+│   └── aclose()    → body_mic.stop()     (channel close 时停止采集)
 │
-└── 经 Zenoh 发 audio/pcm/ambient 流
+├── body_mic_capture.py: BodyMicCapture
+│   ├── start() → asyncio.create_task(_capture_loop())
+│   ├── _capture_loop():
+│   │   ├── mini.media.audio.start_recording()
+│   │   ├── 循环: mini.media.audio.get_audio_sample()
+│   │   │   → float32 (N,2) stereo → int16 mono
+│   │   │   → pack_chunk_v2(meta={rate:16000,channels:1,dtype:'int16'})
+│   │   │   → matrix.session.pub_stream_delta("audio/pcm/reachy_mini", ...)
+│   │   └── finally: stop_recording()
+│   └── stop() → task.cancel() + await
+│
+└── 经 Zenoh 发 audio/pcm/reachy_mini 流
                 ↓
-listener 进程
-└── AmbientSink 收到 PCM → UtterancePipeline → UtteranceSignal → ghost HearingNucleus
+listener 进程 (待接)
+└── 订阅 audio/pcm/reachy_mini → ASR → UtteranceSignal
 ```
 
 ## 风险与回退
 
 **风险**:
-- 机体 AEC 不存在 → ambient 流收 TTS 回声 → ASR 自激。**必须在真机验证后才能定接线方案**。
-- ghost 进程加采集线程会增加 circus bringup 复杂度(机体连接随机延迟 + 采集线程启动竞态,见 memory `project_circus_bringup_race.md`)。采集线程启动失败不能拖垮 ghost 进程,要 try/except 降级。
-- `ReachyMiniAudioCaptureSource` 现有实现 16k→44.1k 升采样是议题2 定稿前的 hack,迁过来时要拆掉,listener 端重采样逻辑要确认能处理 16k 输入(应已就绪,primary 的 VPIO/miniaudio 输入采样率也未必都是 16k)。
+- 机体 AEC 是否存在未经真机验证 → ambient/reachy_mini 流可能收 TTS 回声 → ASR 自激。**必须在真机验证后才能定完整方案**。若机体无 AEC,回声问题在路由侧解(非采集层)。
+- `BodyMicCapture` 初始化失败会拖垮 ghost 进程(无 try/except 降级)——机体麦是必需硬件,不存在时 ghost 不应启动。
+- `ReachyMiniAudioCaptureSource` 现有实现 16k→44.1k 升采样 hack 已在 `BodyMicCapture` 中撤回——原生 16k 直发,listener 端 `_resample` 已就绪处理非 44.1k 输入。
 
 **回退**:
-- ghost 进程装配新增代码 git revert
-- `robot_audio_capture.py` / `mic_hub.py` 删除动作(若本 feature 一并做了)单独 commit,可独立回退
-- listener 端 `ambient_channel` 配置默认保持 false(单 primary 部署不受影响)
+- `body_mic_capture.py` 新增 + `moss.py`/`channel.py` 修改 git revert
+- `robot_audio_capture.py` 删除单独 commit,可独立回退
+- listener 端不受影响(当前不订阅 `audio/pcm/reachy_mini`)
 
 ## Implementation Notes
 
-<!-- 实施期裁决与非显然行为,落地后回写 -->
+### 2026-07-21: ghost 进程采集侧落成
+
+**新文件**:
+- `src/moss_in_reachy_mini/audio/body_mic_capture.py` — `BodyMicCapture` 类,纯组件(非 channel)。`start()`/`stop()` 管理异步采集 task。采集循环:非阻塞 poll `get_audio_sample()` → float32 (N,2)→int16 mono → pack_chunk_v2 → `matrix.session.pub_stream_delta("audio/pcm/reachy_mini", ...)`。
+
+**修改**:
+- `src/moss_in_reachy_mini/moss.py` — `MossInReachyMini.__init__` 加 `body_mic` 参数;`bootstrap()` 里 `await self._body_mic.start()`;`aclose()` 里 `await self._body_mic.stop()`(在 `face_perceiver.stop()` 和 `mini.__exit__` 之前)。
+- `src/moss_in_reachy_mini/channel.py` — 文件头 import `BodyMicCapture`;`_bootstrap_reachy_mini` 里构造 `BodyMicCapture(mini=mini, matrix=matrix, logger=log)` 传给 `MossInReachyMini`。无 try/except(机体麦是必需硬件,初始化失败直接炸)。
+
+**测试**:
+- `tests/audio/test_body_mic_capture.py` — 10 用例(3 pack 格式 + 2 立体声→单声道 + 5 生命周期),用 fake mini/media/session 绕过硬件依赖。1.07s 全绿。
+
+**不依赖**:
+- `RoleAudioTransport`:直接调 `matrix.session.pub_stream_delta()`,不经过 AudioRole 枚举。
+- `AudioSource` ABC:`BodyMicCapture` 不是 audio_capture app 的 source,不需要 ABC 抽象。
+- threading:采集循环是 async task,`get_audio_sample()` 非阻塞,`asyncio.sleep(0.002)` 替代 `time.sleep(0.002)`。
+
+### 待做
+
+- **listener 侧**:`ListenerConfig.roles()` 仍返回 `["primary", "ambient"]`,需要改为订阅 `audio/pcm/reachy_mini` 流。此改动与 `deliberate-speech-model` 的 `sources` 改造重叠,建议合并处理。
+- **`robot_audio_capture.py` 删除**:被 `BodyMicCapture` 完全替代,本 feature 收尾时删。
+- **机体 AEC 真机验证**:FEATURE.md §风险。

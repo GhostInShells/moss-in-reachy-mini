@@ -32,6 +32,7 @@ class MossInReachyMini:
         vision: Vision | None = None,
         music: Music | None = None,
         video_recorder: VideoRecorder | None = None,
+        body_mic=None,
         rgb=None,
         logger: LoggerItf = None,
         face_perceiver=None,
@@ -48,6 +49,7 @@ class MossInReachyMini:
         self._vision = vision
         self._music = music
         self._video_recorder = video_recorder
+        self._body_mic = body_mic
         self._rgb = rgb
         self._face_perceiver = face_perceiver
 
@@ -108,8 +110,12 @@ class MossInReachyMini:
         runtime = ChannelCtx.runtime()
         if isinstance(runtime, StatefulChannelRuntime):
             await runtime.switch_state("waken")
+        if self._body_mic is not None:
+            await self._body_mic.start()
 
     async def aclose(self):
+        if self._body_mic is not None:
+            await self._body_mic.stop()
         if self._face_perceiver is not None:
             try:
                 self._face_perceiver.stop()
