@@ -38,21 +38,31 @@ capture 层就是"把麦克风里的声音弄进系统"的那部分:打开某个
 AudioSource(ABC) 契约:start(transport)/stop + 自报格式(格式进 chunk meta
 三键 rate/channels/dtype,议题2 定稿,各源发原生采样率)。
 
-## 3. 结论②:VPIO Swift 工具经 stdout 管道交付
+## 3. 结论②:VPIO 经 PyObjC 直驱 AVAudioEngine(无 Swift 子进程)
 
 背景:MacBook 内置麦会把自己扬声器放的声音录进去(机器人听见自己说话)。
-macOS 系统自带"会议模式"消回声(AVAudioEngine VPIO),但只有苹果 API 能开,
-Python 够不着 → 需要约百行 Swift 小工具,唯一工作:开 voice-processing
-输入,把消完回声的干净 PCM 不停吐出来。
+macOS 系统自带"会议模式"消回声(AVAudioEngine VPIO)。
 
-通信协议定稿:
+实现方案:**PyObjC(AVFoundation)直接在 Python 进程内调 AVAudioEngine**,
+无需 Swift 子进程、无管道、无进程管理。依赖 `pyobjc-framework-AVFoundation`
+(macOS only,已加入 `pyproject.toml` dependencies)。
 
-- **stdout 管道**,不用 Unix socket。单向、单消费者,管道生命周期天然绑定
-  父进程(工具死了管道断),无 socket 路径管理。
-- **首行输出 JSON 格式声明**(rate/channels/dtype)——VPIO 的输出格式由
-  系统决定,不是我们指定,所以必须由工具自报;之后是裸 PCM 流。
-- Python 侧封装为 `capture/sources/macos_vpio.py`(AudioSource 实现):
-  读到 EOF = 工具崩溃 → 带退避重启子进程。
+关键设计:
+
+- **input + output 双开 VPIO**:两个 node 都 `setVoiceProcessingEnabled(true)`,
+  任一为 false 则 AEC 不生效。output node 仅用于让引擎感知系统播放的参考信号,
+  不需要手动 connect 音频链路——VPIO 内部自动路由。
+- **CoreAudio 实时线程 → asyncio 队列**:tap callback 在 CoreAudio 实时线程
+  回调,通过 `call_soon_threadsafe` 投递 float32 PCM 到 asyncio Queue,
+  pump 协程消费并做重采样(48k→16k int16,scipy resample_poly)、
+  声道选择(多声道时按 RMS 选最佳通道)、pack_chunk_v2 打包后经 transport 发布。
+- **声道模式**:环境变量 `VPIO_CHANNEL_MODE` 控制多声道策略:
+  `best`(默认,按 RMS 选最大声道)、`mix`(声道平均)、`0`(强制 channel 0)。
+- **看门狗 + 自动重启**:监控帧到达间隔,超过阈值(默认 2.5s)报 stall;超过
+  重启阈值(默认 8s)自动重启 AVAudioEngine,含冷却期防抖。
+
+源文件:`sources/vpio_capture.py`(VPIOCaptureSource, ~400 行),实现
+AudioSource ABC。无编译步骤、无缓存目录、无子进程管理。
 
 AEC 生效前提:VPIO 的参考信号是"同一输出设备上系统播放的一切",TTS 经
 sounddevice 播到同一默认输出即可,**零接线**。用户戴耳机时无回声可消,无碍。

@@ -59,6 +59,18 @@ updated: '2026-07-21'
 
 目标判断标准:**换麦克风只动采集层,换 ASR 只动识别层,改一句垫话不重启任何音频进程。**
 
+## Topology & Design Evolution
+
+详细的系统拓扑图、每个抽象的深度剖析、设计演进过程与当前架构优势，见 `topology/` 文件夹：
+
+- [topology/README.md](topology/README.md) — 索引
+- [topology/01-overall-topology.md](topology/01-overall-topology.md) — 整体拓扑图与数据流
+- [topology/02-audio-capture-process.md](topology/02-audio-capture-process.md) — audio_capture 进程深度剖析
+- [topology/03-listener-process.md](topology/03-listener-process.md) — listener 进程深度剖析
+- [topology/04-mindflow-hearing-nucleus.md](topology/04-mindflow-hearing-nucleus.md) — ghost 侧 HearingNucleus 深度剖析
+- [topology/05-shared-modules.md](topology/05-shared-modules.md) — 跨进程共享模块
+- [topology/06-design-evolution.md](topology/06-design-evolution.md) — 设计演进与当前架构优势
+
 ## Design Index
 
 - `design/alignment-table.md` — 19 项需求/正确实现/现状问题对齐表(P0-P3 定级)

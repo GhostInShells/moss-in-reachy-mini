@@ -27,14 +27,14 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from framework.audio import SourceAudioTransport
 from config import CaptureConfig
 from contracts.source import AudioSource
-from sources.macos_vpio import VpioSource
+from sources.vpio_capture import VPIOCaptureSource
 from sources.miniaudio_source import MiniaudioMicSource
 
 
 def _create_source(capture: CaptureConfig, logger: logging.Logger) -> AudioSource:
     if capture.source == "vpio":
         logger.info("capture source=vpio (macOS AEC, 系统默认输入)")
-        return VpioSource(logger=logger)
+        return VPIOCaptureSource(logger=logger)
     logger.info("capture source=miniaudio (device=%r)", capture.device)
     return MiniaudioMicSource(config=AudioCaptureConfig(), device_pattern=capture.device)
 

@@ -8,7 +8,7 @@
   - `contracts/audio.py` — 自描述 PCM 流契约(PcmFormat / PcmChunk / pack/unpack_chunk_v2)
   - `contracts/source.py` — AudioSource ABC
   - `config.py` — CaptureConfig(部署开关)
-  - `sources/macos_vpio.py` + `sources/miniaudio_source.py` + `sources/vpio_tool/` — 物理源实现
+  - `sources/vpio_capture.py` + `sources/miniaudio_source.py` — 物理源实现
 - `CLAUDE.md` — 这个文件
 
 闸门(mic-key-retirement 后)移入 listener 进程(软件静音),本 app 不持闸门。
@@ -23,7 +23,7 @@
 - primary 源选择:`capture.yml source`(vpio=macOS 系统级回声消除,内置麦
   自由对话,Mac 部署默认 / miniaudio=外设近讲麦按 device 选)。
 - 发包为 pack_chunk_v2 自描述格式(meta 三键 rate/channels/dtype,线上兼容旧读端)。
-- VPIO 需要 swiftc(Xcode CLT)首次编译工具,缓存于 ~/.cache/moss-hearing/;
+- VPIO 基于 PyObjC(AVFoundation)直驱,无需 Swift 子进程,依赖 pyobjc-framework-AVFoundation;
   麦克风权限归宿主终端 App。
 
 ## 运行时
