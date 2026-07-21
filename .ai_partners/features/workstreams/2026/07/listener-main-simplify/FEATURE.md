@@ -18,7 +18,8 @@ status_note: '2026-07-21 深度简化: run_pipeline 消除→main 内直接装�
   默认 volcengine 替代 funasr; run_once() 删除合并入 run(); __aenter__/__aexit__
   → start()/stop(); 四参数非可选(attributor/transport/session/gate); transport 类型
   AudioTransport 替代 SourceAudioTransport; self._deliberate 消除→显式参数透传;
-  ChunkReader 从 __init__.py 导出移除。8 绿。'
+  ChunkReader 从 __init__.py 导出移除; _ChunkReader 闭包→_read_chunk 方法 +
+  Callable/Awaitable 类型别名删除 + _iter_rest 签名简化; _LOGGER 模块全局→构造参数注入。8 绿。'
 title: Listener Main Simplify
 updated: '2026-07-21T23:59:59'
 ---
@@ -516,3 +517,20 @@ await asyncio.gather(*(p.run() for p in pipelines))
 ### ListenerConfig.asr_backend 默认 volcengine (2026-07-21)
 
 `asr_backend` 默认值从 `"funasr"` 改为 `"volcengine"`。volcengine 是线上默认后端，funasr 为自托管备选。三处同步更新：`listener_config.py` 代码默认、`main.py` 注释、`listener.yml` 注释。yml 自身已显式写 `asr_backend: volcengine`，运行时行为不变——改的是无 yml 或 yml 不写此字段时的回退值。
+
+### _ChunkReader 闭包→方法 + Logger 注入(2026-07-21)
+
+深度简化后 `HearingPipeline` 内部剩余两个可简化点：
+
+**_ChunkReader 闭包提取为方法**。原 `_read_chunk` 是 `run()` 内部的闭包，通过
+`_ChunkReader` 类型别名(`Callable[[], Awaitable[np.ndarray | None]]`)传给
+`_iter_rest`。闭包存在仅因为历史原因(`run_once` 时期的外部注入)，`run()` 摊平后
+`_read_chunk` 始终从 `self._stream` 读取，不再需要闭包捕获。改为 `_read_chunk`
+实例方法，`_ChunkReader` 类型别名与 `Awaitable`/`Callable` import 一并删除。
+`_iter_rest` 签名从 `(reader, first, held_audio)` 简化为 `(first, held_audio)`，
+内部直接 `await self._read_chunk()`。
+
+**Logger 注入**。模块级 `_LOGGER` 删除，改为构造参数
+`logger: Logger | None = None`，默认
+`logging.getLogger("moss.hearing.recognize").getChild(source)`。消除模块级全局状态，
+且修复了部分代码路径用模块级 `_LOGGER` 而另一些用 `self._logger` 的不一致。

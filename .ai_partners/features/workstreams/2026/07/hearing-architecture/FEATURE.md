@@ -559,3 +559,30 @@ ECAPA 共享+锁串行+超时降级。
 **理由**:listening 本质是 IdleMode 枚举的一个值,`_run_idle_mode` 已能处理,不需要
 专用 CTML 命令。`_mode_before_listening` 的"记住上一个 mode"逻辑在简化后不再需要
 ——exit 时硬编码回 `breathing`。
+
+### 命名一致性收尾 + Pipeline 细化(2026-07-21)
+
+hearing-app-migration 与 listener-main-simplify 两 feature 落地后,做了一轮命名
+一致性收尾和 Pipeline 内部简化:
+
+**命名一致性(全仓库 ~30 文件)**:
+
+- `UtteranceTopic` → `HearingTopic`、`UtteranceSignal` → `HearingSignal`、
+  `UtterancePipeline` → `HearingPipeline`:类名、import、类型标注、注释/docstring、
+  feature 文档全部统一为 `Hearing*` 前缀。IDE rename 遗留的字符串内引用(metadata
+  key `"utterance"` → `"hearing"`、注释中的旧名)全部手动查修。
+- `utterance.py` → `hearing.py`:文件名与类名一致。
+- `topic_type()` / `default_topic_name()`: `"hearing/utterance"` → `"hearing"`,
+  与 `SpeechTopic` 的 `"speech"` 模式一致——topic 类型不含层级路径。
+
+**HearingPipeline 内部简化**:
+
+- **Logger 注入**:模块级 `_LOGGER` 删除,改为构造参数 `logger: Logger | None = None`,
+  默认 `logging.getLogger("moss.hearing.recognize").getChild(source)`。消除
+  模块级状态,且修复了部分代码路径用 `_LOGGER` 而另一些用 `self._logger` 的不一致。
+- **`_ChunkReader` 简化**:原 `_read_chunk` 是 `run()` 内部的闭包,经 `Callable[[], Awaitable[np.ndarray | None]]` 类型别名传给 `_iter_rest`。闭包提升为 `_read_chunk`
+  方法,`_ChunkReader` 类型别名与 `Awaitable`/`Callable` import 一并删除。
+  `_iter_rest` 签名从 `(reader: _ChunkReader, first, held_audio)` 简化为
+  `(first, held_audio)`,内部直接 `await self._read_chunk()`。
+
+**测试**:hearing/mindflow 147 绿 + listener 8 绿,无回归。
