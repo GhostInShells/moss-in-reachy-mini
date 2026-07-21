@@ -222,3 +222,269 @@ Steps 1 和 2 可并行处理。Steps 3 和 4 可并行处理。Step 5、6、7 �
 - RemoteSpeechStream 的难点在桥接「流式 feed → commit → say」的异步模型与「单次 RPC 调用」的远程模型
 - `SpeechChannelModule` 通过 `CommandUtil.get_contract(Speech)` 从 IoC 拿 Speech 实例，RemoteSpeech 通过 IoC Provider 注入即可
 - ReachyMini 的 `__init__` 和 `__exit__` 有连接/断开 WiFi 的副作用，app 生命周期管理需注意
+
+## Appendix A: Key File Index
+
+分身无需 grep 探索代码库，以下路径直接定位到需要读/改的文件。
+
+| 文件 | 用途 |
+|------|------|
+| `src/moss_in_reachy_mini/channel.py` | 当前 host cell 入口：`_bootstrap_reachy_mini` + `reachy_mini_chan`，Step 1 要搬走 |
+| `src/moss_in_reachy_mini/moss.py` | `MossInReachyMini.as_channel()` 状态机组装，Step 1 复用 |
+| `src/moss_in_reachy_mini/audio/player.py` | `ReachyMiniStreamPlayer`，Step 1 在 app 内使用 |
+| `src/moss_in_reachy_mini/audio/mixer.py` | `AudioMixer`，单输出音频混音器 |
+| `src/moss_in_reachy_mini/audio/file_player.py` | `ReachyMiniAudioFilePlayer`，音乐播放 |
+| `src/moss_in_reachy_mini/state/waken.py` | WakenState：含硬编码 CTML 字符串（Step 4 要改） |
+| `src/framework/audio/patched_tts_speech.py` | `PatchedTTSSpeech` + `PatchedTTSSpeechProvider`：当前 host cell 的 Speech IoC 实现 |
+| `src/framework/audio/__init__.py` | framework audio 包的导出 |
+| `.venv/lib/python3.12/site-packages/ghoshell_moss/contracts/speech.py` | **Speech 契约接口**：`Speech`、`TTSSpeech`、`SpeechStream`、`StreamAudioPlayer`、`TTS`、`TTSBatch` |
+| `.venv/lib/python3.12/site-packages/ghoshell_moss/channels/speech_channel.py` | `SpeechChannel`：将 Speech 实例封装为 Channel |
+| `.venv/lib/python3.12/site-packages/ghoshell_moss/core/speech/speech_module.py` | `SpeechChannelModule` + `build_content_command` + `build_say_command` |
+| `.venv/lib/python3.12/site-packages/ghoshell_moss/core/speech/stream_tts_speech.py` | `BaseTTSSpeech` + `TTSSpeechStream`：当前 host cell 的 Speech 实现 |
+| `.venv/lib/python3.12/site-packages/ghoshell_moss/core/ctml/shell/ctml_shell.py` | `CTMLShell._speech_context_manager()`：如何把 Speech 注入 IoC 容器 |
+| `.venv/lib/python3.12/site-packages/ghoshell_moss/core/speech/null.py` | `NullSpeech`：零依赖 dummy |
+| `.moss_ws/apps/_system_tests/proxy_channel_case/main.py` | **关键参考**：`matrix.channel_proxy()` + `proxy.bootstrap()` 用法 |
+| `.moss_ws/apps/_system_tests/provide_channel_case/main.py` | **关键参考**：`matrix.provide_channel(channel)` 用法 |
+| `.moss_ws/apps/tools/audio_player/main.py` | 简单 app 结构参考：`async def main(matrix: Matrix)` 入口 |
+| `.moss_ws/src/MOSS/manifests/providers.py` | 全局 IoC Provider 声明 |
+| `.moss_ws/src/MOSS/modes/home/channels.py` | home mode 的 channels（当前 import reachy_mini_chan） |
+| `.moss_ws/src/MOSS/modes/show_moshi/channels.py` | show_moshi mode 的 channels |
+| `.moss_ws/src/MOSS/modes/home/providers.py` | home mode 的 providers（继承全局） |
+| `.moss_ws/src/MOSS/modes/show_moshi/providers.py` | show_moshi mode 的 providers |
+| `pyproject.toml` | 项目依赖，含 `[project.optional-dependencies]` 的 `reachy_mini` extra |
+
+## Appendix B: Speech 契约接口速查
+
+以下是从 `ghoshell_moss.contracts.speech` 摘录的关键抽象方法。实现 `RemoteSpeech` / `RemoteSpeechStream` 时必须覆盖这些。
+
+### Speech (ABC)
+```python
+class Speech(ABC):
+    @abstractmethod
+    def new_stream(self, *, batch_id: Optional[str] = None) -> SpeechStream: ...
+    @abstractmethod
+    def is_running(self) -> bool: ...
+    @abstractmethod
+    async def clear(self) -> list[str]: ...
+    @abstractmethod
+    async def start(self) -> None: ...
+    @abstractmethod
+    async def close(self) -> None: ...
+    @abstractmethod
+    async def wait_closed(self) -> None: ...
+```
+
+### TTSSpeech(Speech, ABC) — RemoteSpeech 需要实现这个
+```python
+class TTSSpeech(Speech, ABC):
+    @abstractmethod
+    def tts(self) -> TTS: ...
+    @abstractmethod
+    def player(self) -> StreamAudioPlayer: ...
+    @abstractmethod
+    def new_tts_stream(self, batch: TTSBatch) -> SpeechStream: ...
+```
+
+### SpeechStream(ABC) — RemoteSpeechStream 需要实现这个
+```python
+class SpeechStream(ABC):
+    def __init__(self, id: str, cmd_task=None, committed=False): ...
+    def feed(self, text: str, *, complete: bool = False) -> None: ...  # 非抽象，调用 _buffer
+    def commit(self) -> None: ...  # 非抽象，调用 _commit
+    @abstractmethod
+    async def fail(self, err: Exception) -> None: ...
+    @abstractmethod
+    def _buffer(self, text: str) -> None: ...
+    @abstractmethod
+    def _commit(self) -> None: ...
+    @abstractmethod
+    def buffered(self) -> str: ...
+    @abstractmethod
+    async def wait_played(self) -> None: ...
+    @abstractmethod
+    async def start_synthesis(self) -> None: ...
+    @abstractmethod
+    async def start_play(self) -> Self: ...
+    @abstractmethod
+    async def close(self): ...
+    @abstractmethod
+    def is_closed(self) -> bool: ...
+    @abstractmethod
+    def close_sync(self) -> None: ...
+    async def say(self) -> None: ...    # 非抽象：依次调 start_synthesis → start_play → wait_played
+    async def speak(self, chunks__) -> None: ...  # 非抽象：完整生命周期
+```
+
+### TTS(ABC) — RemoteSpeech.tts() 返回 NullTTS
+```python
+class TTS(ABC):
+    @abstractmethod
+    def new_batch(self, batch_id="", *, callback=None, tone=None, voice=None) -> TTSBatch: ...
+    @abstractmethod
+    async def clear(self) -> None: ...
+    @abstractmethod
+    def get_info(self) -> TTSInfo: ...
+    @abstractmethod
+    def use_tone(self, config_key: str) -> None: ...
+    @abstractmethod
+    def current_tone(self) -> str: ...
+    @abstractmethod
+    def set_voice(self, config: dict) -> None: ...
+    @abstractmethod
+    def get_voice(self) -> dict: ...
+    @abstractmethod
+    async def start(self) -> None: ...
+    @abstractmethod
+    async def close(self) -> None: ...
+```
+
+### StreamAudioPlayer(ABC) — RemoteSpeech.player() 返回 NullPlayer
+```python
+class StreamAudioPlayer(ABC):
+    audio_type: AudioFormat
+    channels: int
+    sample_rate: int
+    @abstractmethod
+    async def start(self) -> None: ...
+    @abstractmethod
+    async def close(self) -> None: ...
+    @abstractmethod
+    async def clear(self) -> None: ...
+    @abstractmethod
+    def add(self, chunk: np.ndarray, *, audio_type, rate, channels=1) -> float: ...
+    @abstractmethod
+    async def wait_play_done(self, timeout=None) -> None: ...
+    @abstractmethod
+    def is_playing(self) -> bool: ...
+    @abstractmethod
+    def is_closed(self) -> bool: ...
+    @abstractmethod
+    def on_play(self, callback) -> None: ...
+    @abstractmethod
+    def on_play_done(self, callback) -> None: ...
+```
+
+## Appendix C: 关键代码模式
+
+### C1. App 入口范式
+
+参考 `.moss_ws/apps/tools/audio_player/main.py`：
+```python
+from ghoshell_moss.core.blueprint.matrix import Matrix
+
+async def main(matrix: Matrix) -> None:
+    # 1. 初始化硬件/资源
+    # 2. 构建 channel
+    channel = new_channel(name="xxx", description="...")
+    # 3. 注册命令
+    @channel.build.command()
+    async def my_command(...) -> ...: ...
+    # 4. 暴露 channel 到 Matrix
+    await matrix.provide_channel(channel)
+    # 5. 保持存活
+    await asyncio.Event().wait()
+
+if __name__ == "__main__":
+    Matrix.discover().run(main)
+```
+
+### C2. Channel Proxy 范式（host cell 调用 app 的 channel）
+
+参考 `.moss_ws/apps/_system_tests/proxy_channel_case/main.py`：
+```python
+proxy = matrix.channel_proxy(
+    "apps/bodies/reachy_mini",     # app 的 Matrix 地址
+    name="speech",                  # channel name（可选）
+    only_allowed_in_main_cell=False # app 不在 main cell 时必须 False
+)
+async with proxy.bootstrap(matrix.container) as runtime:
+    await runtime.wait_connected()
+    cmd = runtime.get_own_command("say")
+    await cmd(chunks__="hello")
+```
+
+### C3. IoC Provider 范式
+
+参考 `src/framework/audio/patched_tts_speech.py`：
+```python
+from ghoshell_container import INSTANCE, IoCContainer, Provider
+from ghoshell_moss.contracts.speech import Speech
+
+class RemoteSpeechProvider(Provider[Speech]):
+    def singleton(self) -> bool:
+        return True  # 单例
+
+    def factory(self, con: IoCContainer) -> INSTANCE:
+        matrix = con.force_fetch(Matrix)
+        proxy = matrix.channel_proxy("apps/bodies/reachy_mini", name="speech")
+        return RemoteSpeech(proxy)
+```
+
+Mode 的 `providers.py` 中声明：
+```python
+from MOSS.manifests.providers import *
+from framework.audio.remote_speech import RemoteSpeechProvider
+remote_speech_provider = RemoteSpeechProvider()
+```
+
+### C4. CTMLShell 如何拿到 Speech
+
+`CTMLShell._speech_context_manager()` 的流程：
+1. 如果 shell 构造时传入了 `speech` 参数 → `container.set(Speech, speech)`
+2. 否则 → `container.get(Speech)` 尝试从 IoC 获取
+3. 如果都没有 → `NullSpeech()`
+4. 用拿到的 speech 构建 `__content__` 命令，注册到 main channel
+5. `await speech.start()`
+
+所以只要 IoC 容器里有 `Provider[Speech]`，CTMLShell 就能自动拿到 RemoteSpeech。不需要改 Shell 代码。
+
+### C5. SpeechChannelModule 如何决定注册哪些命令
+
+`SpeechChannelModule.on_startup()` 的流程：
+```python
+self._speech = CommandUtil.get_contract(Speech)  # 从 IoC 拿
+if self._register_content:
+    cmd = factory.build_content_command()  # 注册 __content__
+if isinstance(self._speech, TTSSpeech):
+    cmd = factory.build_say_command()      # 注册 say（<say> 标签）
+```
+
+所以 RemoteSpeech 实现 `TTSSpeech` → `<say>` 标签可用。仅实现 `Speech` → 只有纯文本输出可用。
+
+## Appendix D: 当前 Speech 数据流（CTMLShell 内部）
+
+这是 CTMLShell 启动时 speech 的完整装配链，理解它才能知道 RemoteSpeech 需要对接哪些点：
+
+```
+CTMLShell.__init__(speech=speech)          # speech 参数可选，None 则从 IoC 取
+  └── _speech_context_manager() 启动时:
+        1. if self._speech → container.set(Speech, self._speech)
+           else → speech = container.get(Speech) or NullSpeech()
+        2. content_cmd = build_content_command(self._speech)
+           → 生成 __content__ 魔法命令（路径 A）
+        3. self.main_channel.build.add_command(content_cmd)
+        4. await self._speech.start()
+        ...
+        5. finally: await self._speech.close()
+
+SpeechChannelModule.on_startup() 中:
+        1. self._speech = CommandUtil.get_contract(Speech)  # 和上面是同一实例
+        2. if self._register_content: build_content_command(self._speech)  # 又一个 __content__
+        3. if isinstance(self._speech, TTSSpeech): build_say_command()     # say 命令（路径 B）
+```
+
+注意：`__content__` 可能在两个地方注册（CTMLShell 自身 + SpeechChannelModule），但 `override=False` 保证不冲突。
+
+## Appendix E: 已知陷阱
+
+1. **RemoteSpeechStream 的异步桥接**：CTMLShell 以流式方式调 `feed(text)` → `commit()` → `start_play()` → `wait_played()`。但远程调用是一次性 RPC（`proxy.execute("say", chunks__=buffer)`）。`start_play()` 需要等待 `commit()` 完成（此时文本收集完毕），然后调 RPC，最后设置 `wait_played()` 的事件。
+
+2. **路径 B 的 `say_partial`**：`build_say_command` 生成的 partial 函数会 `tts.new_batch(voice=voice, tone=tone)` → `tts_speech.new_tts_stream(batch)` → spawn `run_tts_batch()` 任务。RemoteSpeech 的 NullTTS 和 `new_tts_stream()` 必须让这个流程不报错，但实际不合成任何音频。
+
+3. **Speech 需要 `is_running()` 返回 True**：`__content__` 和 `say` 命令第一步就检查 `speech.is_running()`，RemoteSpeech 必须在 `start()` 后返回 True。
+
+4. **ReachyMini 构造函数有副作用**：`ReachyMini(log_level="WARNING")` 内部连接机器人 WiFi。App 启动时初始化，退出时必须 `mini.__exit__()` 断开。app 的 `main()` 用 try/finally 包裹。
+
+5. **`matrix.channel_proxy()` 的地址**：app 启动后它的 Matrix address 是 `apps/bodies/reachy_mini`（对应 `.moss_ws/apps/bodies/reachy_mini/` 路径）。channel 的 name 参数对应 `channel.name()` 返回值。
+
+6. **ZenohProxyChannel 的 `only_allowed_in_main_cell`**：app 不在 main cell 内运行时，必须传 `False`，否则 proxy 连不上。
