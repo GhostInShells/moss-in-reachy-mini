@@ -12,7 +12,7 @@ from ghoshell_moss.contracts.speech import Speech
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import Priority
-from framework.chatroom_nucleus import ChatroomSignal
+from framework.mindflow.chatroom_nucleus import ChatroomSignal
 from pydantic import Field
 
 
