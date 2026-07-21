@@ -1,6 +1,6 @@
 """AudioSource(ABC) — capture 层唯一源契约(议题5 定稿,design/capture-vpio.md)。
 
-推模式:source 拿到声音后直接经 RoleAudioTransport 发布上总线(MOSS 原生
+推模式:source 拿到声音后直接经 SourceAudioTransport 发布上总线(MOSS 原生
 推流能力,照用);gate 维持 transport 包装形态(发布前查开关),source 零感知。
 曾考虑的拉模式(source 只实现 read,外层取了再发)被否——为解耦而解耦,
 每个源要垫一层队列缓冲。
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import abc
 
-from framework.audio import RoleAudioTransport
+from framework.audio import SourceAudioTransport
 from contracts.audio import PcmFormat
 
 __all__ = ["AudioSource"]
@@ -23,7 +23,7 @@ class AudioSource(abc.ABC):
     """一路物理拾音源:start 后持续经 transport 发布自描述 PCM,直到 stop。"""
 
     @abc.abstractmethod
-    async def start(self, transport: RoleAudioTransport) -> None:
+    async def start(self, transport: SourceAudioTransport) -> None:
         """打开设备并开始经 transport 发布。重复调用应幂等。"""
 
     @abc.abstractmethod

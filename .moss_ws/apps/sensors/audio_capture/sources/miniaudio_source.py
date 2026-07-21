@@ -24,7 +24,7 @@ from ghoshell_moss.host.speech.capture.miniaudio_capture import (
     _compute_frame_meta,     # wheel 私有依赖,FEATURE 有记账
 )
 
-from framework.audio import RoleAudioTransport
+from framework.audio import SourceAudioTransport
 from contracts.audio import PcmFormat, pack_chunk_v2
 from contracts.source import AudioSource
 
@@ -95,7 +95,7 @@ class MiniaudioMicSource(AudioSource):
         self._device_pattern = device_pattern
         self._inner: _DeviceSelectingCaptureSource | None = None
 
-    async def start(self, transport: RoleAudioTransport) -> None:
+    async def start(self, transport: SourceAudioTransport) -> None:
         if self._inner is not None:
             return
         self._inner = _DeviceSelectingCaptureSource(

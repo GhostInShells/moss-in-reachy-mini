@@ -2,12 +2,10 @@ from framework.audio.patched_tts_speech import (
     PatchedTTSSpeech,
     PatchedTTSSpeechProvider,
 )
-from framework.audio.role_transport import AUDIO_ROLES, AudioRole, RoleAudioTransport
+from framework.audio.role_transport import SourceAudioTransport
 
 __all__ = [
-    "AUDIO_ROLES",
-    "AudioRole",
     "PatchedTTSSpeech",
     "PatchedTTSSpeechProvider",
-    "RoleAudioTransport",
+    "SourceAudioTransport",
 ]

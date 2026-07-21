@@ -24,7 +24,7 @@ from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.matrix import Matrix
 
-from framework.audio import AudioRole, RoleAudioTransport
+from framework.audio import SourceAudioTransport
 from config import CaptureConfig
 from contracts.source import AudioSource
 from sources.macos_vpio import VpioSource
@@ -46,7 +46,7 @@ async def main(matrix: Matrix) -> None:
     cfg_store = YamlConfigStore(matrix.cell_workspace.configs())
     capture = cfg_store.get_or_create(CaptureConfig())
 
-    transport = RoleAudioTransport(matrix=matrix, role="")
+    transport = SourceAudioTransport(matrix=matrix, source_name="mac")
     source: AudioSource | None = _create_source(capture, logger)
     try:
         await source.start(transport)

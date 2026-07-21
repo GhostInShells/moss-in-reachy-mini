@@ -30,7 +30,7 @@ from ghoshell_moss.contracts.audio import AudioChunk
 from ghoshell_moss.host.speech.capture.miniaudio_capture import _compute_frame_meta  # wheel 私有依赖,FEATURE 有记账
 from ghoshell_moss.topics.audio import AudioRuntimeTopic
 
-from framework.audio import RoleAudioTransport
+from framework.audio import SourceAudioTransport
 from contracts.audio import PcmFormat, pack_chunk_v2
 from contracts.source import AudioSource
 
@@ -73,7 +73,7 @@ class VpioSource(AudioSource):
         self._frame_ms = frame_ms
         self._initial_backoff = restart_backoff
         self._max_backoff = max_backoff
-        self._transport: RoleAudioTransport | None = None
+        self._transport: SourceAudioTransport | None = None
         self._logger = logger
         self._format: PcmFormat | None = None
         self._proc: asyncio.subprocess.Process | None = None
@@ -81,7 +81,7 @@ class VpioSource(AudioSource):
         self._closing = False
         self._seq = 0
 
-    async def start(self, transport: RoleAudioTransport) -> None:
+    async def start(self, transport: SourceAudioTransport) -> None:
         if self._task is not None:
             return
         self._transport = transport

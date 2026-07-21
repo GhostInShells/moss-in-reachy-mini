@@ -1,4 +1,4 @@
-"""Listener 部署级开关: 通道/后端/声纹归属超时/闸门初始态。
+"""Listener 部署级开关: 订阅源列表/后端/声纹归属超时/闸门初始态。
 
 替代原 framework.audio.voice_setup:VoiceSetupConfig(Phase 3 迁入)。
 所有字段读 apps/sensors/listener/configs/listener.yml(cell_workspace),无 env 旁路——
@@ -17,9 +17,10 @@ class ListenerConfig(ConfigType):
     读 apps/sensors/listener/configs/listener.yml(cell_workspace)。无 env 旁路,改 yml 即改行为。
     """
 
-    ambient_channel: bool = Field(
-        default=False,
-        description="是否有 ambient 通道(原 reachy_present)。true=双通道识别(primary + ambient); false=只跑 primary。",
+    sources: list[str] = Field(
+        default=["mac"],
+        description="订阅的音频源列表,每个源对应 audio/pcm/{source} 流。"
+        "如 [\"mac\"] 只本地麦, [\"mac\", \"reachy_mini\"] 双源部署。",
     )
     asr_backend: str = Field(
         default="funasr",
@@ -38,6 +39,3 @@ class ListenerConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
         return "listener"
-
-    def roles(self) -> list[str]:
-        return ["primary", "ambient"] if self.ambient_channel else ["primary"]

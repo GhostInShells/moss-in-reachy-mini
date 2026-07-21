@@ -4,8 +4,8 @@
 MIC_MODE / MIC_KEY_HOTKEYS / AUDIO_CAPTURE_SOURCE / AUDIO_CAPTURE_DEVICE /
 VPIO_TOOL_BIN 等 env 覆盖机制整体退役)。改文件即切换。
 
-本进程恒只采 primary(议题2 纯化),无 role 拓扑开关;`ambient_channel`
-(listener.yml)是 listener 侧"要不要跑 ambient 识别"的开关,capture 不读。
+本进程恒只采 Mac 本地麦(source_name="mac"), source 切换只选物理实现(vpio/miniaudio)。
+listener 侧由 listener.yml `sources` 列表声明要订阅哪些源。
 `mic_mode` 原属 capture 层(闸门在采集源头),mic-key-retirement 后闸门
 移入 listener(软件静音),`mic_mode` 随之迁入 ListenerConfig。
 """

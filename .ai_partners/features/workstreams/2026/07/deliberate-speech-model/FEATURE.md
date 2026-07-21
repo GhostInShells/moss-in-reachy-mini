@@ -10,8 +10,8 @@ description: 报废 channel=primary/ambient 的 role 设计，改为 source+deli
 milestone: null
 priority: P1
 status: in-progress
-status_note: '步骤1完成: UtteranceTopic.source + UtteranceSignal.deliberate + 删channel分支,
-  82/82 tests pass'
+status_note: '步骤1-2完成: source/deliberate字段+删channel+AudioRole退役+SourceAudioTransport+gate共享,
+  105/105 related tests pass'
 title: Deliberate Speech Model
 updated: '2026-07-21'
 ---
@@ -165,21 +165,22 @@ Reachy 机体麦由 ghost 进程 host cell 发布 `audio/pcm/body` 流，见 `ro
 
 ## 与现状的 diff
 
-| 维度 | 现状 | 目标 |
-|---|---|---|
-| UtteranceTopic 区分字段 | `channel: "primary"/"ambient"` | `source: str`（领域事实） |
-| UtteranceSignal 路由字段 | 无 | `deliberate: bool`（信号总线路由） |
-| PCM 流 key | `audio/pcm/{role}` | `audio/pcm/{source_name}` |
-| 闸门作用 | 截断 PCM 消费（软件静音） | 不改 PCM，只改 deliberate 标签 |
-| 多麦双收去重 | 靠 `channel` 硬编码跳过（占位） | listener 侧同 deliberate 窗口 speaker_id 去重 |
-| 声纹的作用 | primary 上区分 known/anonymous | 所有源上区分，作为 deliberate 判定源之一 |
-| capture 职责 | 恒只采 primary（role=""） | 恒只采 PCM，发 `audio/pcm/{source}` |
-| `AudioRole` 枚举 | StrEnum(DEFAULT/PRIMARY/AMBIENT) | 删除，改为任意 `str` source name |
-| `ListenerConfig.roles()` | 返回 `["primary", "ambient"]` | 改为 `sources: list[str]` 显式配置要订阅的源 |
-| `ListenerConfig.mic_mode` | `ptt / always_open` | 改为 `deliberate_mode: ptt / always_open / free_talk` |
-| gate 位置 | listener 内部 `MicGate` | 同位置，但 gate 不再截断流，改为控制 deliberate 状态 |
-| `HearingNucleus` 行为分支 | `if topic.channel == "ambient"` | `if not signal.deliberate` |
-| `ArbitrationAdapter` | `_AMBIENT_CHANNEL = "ambient"` 常量 | 删除，改用 deliberate 判断 |
+| 维度 | 现状 | 目标 | 状态 |
+|---|---|---|---|
+| UtteranceTopic 区分字段 | `channel: "primary"/"ambient"` | `source: str`（领域事实） | ✅ 步骤1 |
+| UtteranceSignal 路由字段 | 无 | `deliberate: bool`（信号总线路由） | ✅ 步骤1 |
+| PCM 流 key | `audio/pcm/{role}` | `audio/pcm/{source_name}` | ✅ 步骤2 |
+| 闸门作用 | 截断 PCM 消费（软件静音） | 不改 PCM，只改 deliberate 标签 | ⏳ 步骤3 |
+| 多麦双收去重 | 靠 `channel` 硬编码跳过（占位） | listener 侧同 deliberate 窗口 speaker_id 去重 | ⏳ 步骤4 |
+| 声纹的作用 | primary 上区分 known/anonymous | 所有源上区分，作为 deliberate 判定源之一 | ⏳ 步骤5 |
+| capture 职责 | 恒只采 primary（role=""） | 恒只采 PCM，发 `audio/pcm/{source}` | ✅ 步骤2 |
+| `AudioRole` 枚举 | StrEnum(DEFAULT/PRIMARY/AMBIENT) | 删除，改为任意 `str` source name | ✅ 步骤2 |
+| `ListenerConfig.roles()` | 返回 `["primary", "ambient"]` | 改为 `sources: list[str]` 显式配置要订阅的源 | ✅ 步骤2 |
+| `ListenerConfig.mic_mode` | `ptt / always_open` | 改为 `deliberate_mode: ptt / always_open / free_talk` | ⏳ 步骤3 |
+| gate 位置 | listener 内部 `MicGate`，per-role | listener 级共享 `MicGate`，所有 source 平等 | ✅ 步骤2 |
+| gate 行为 | 截断 PCM 流 | 控制 deliberate 标签 | ⏳ 步骤3 |
+| `HearingNucleus` 行为分支 | `if topic.channel == "ambient"` | `if not signal.deliberate` | ✅ 步骤1 |
+| `ArbitrationAdapter` | `_AMBIENT_CHANNEL = "ambient"` 常量 | 删除，改用 deliberate 判断 | ✅ 步骤1 |
 
 ## 实施顺序
 
@@ -197,19 +198,30 @@ Reachy 机体麦由 ghost 进程 host cell 发布 `audio/pcm/body` 流，见 `ro
 - listener pipeline 写 `topic.source` + `signal.deliberate`，删 `channel` 写
 - `HearingNucleus.add_signal` 改为读 `signal.deliberate`，删 `if topic.channel == _AMBIENT_CHANNEL` 分支
 - `ArbitrationAdapter` 删 `_AMBIENT_CHANNEL` / `_AMBIENT_BUFFER_MAX` 常量，ambient side-buffer 改名为 `_nondeliberate_buffer`
-- `ListenerConfig.ambient_channel` → `sources: list[str]`，删 `roles()` 方法
-- `run_pipeline` 不再按 role 分支（gate 是否传入不再由 channel 决定）
-- 冒烟：现有测试不破
+- 冒烟：82/82 tests pass
 
-### 步骤 2: AudioRole 退役 + PCM key 切 source_name
+### 步骤 2: AudioRole 退役 + PCM key 切 source_name ✅
 
-**依赖**：步骤 1 + robot-onboard-mic-capture 完成
+**状态**：done (2026-07-21)
 
-**改动**：
-- `RoleAudioTransport` 改为接受任意 `str` source name，`AudioRole` StrEnum 删
-- audio_capture `main.py` 发布 `audio/pcm/{source}`（如 `lapel` / `vpio`，来自 capture.yml 配置）
-- robot-onboard-mic-capture 发布 `audio/pcm/body`
-- listener `run_pipeline` 按 `ListenerConfig.sources` 列表订阅，不再按 `roles()`
+**依赖**：步骤 1
+
+**实际改动**（与规划有出入，见下注）：
+- `RoleAudioTransport` → `SourceAudioTransport`，参数 `role` → `source_name`；`AudioRole` StrEnum 删；`AUDIO_ROLES` 常量删
+- `audio_capture/main.py` 硬编码 `source_name="mac"`，不再从 capture.yml 推导（audio_capture 恒为 Mac 本地麦）
+- `ListenerConfig.ambient_channel: bool` + `roles()` → `sources: list[str]`（默认 `["mac"]`）
+- listener `run_pipeline` 参数 `role` → `source`，按 `sources` 列表订阅 `audio/pcm/{source}`
+- **Gate 提升为 listener 级共享**：一个 `MicGate` 实例所有 source pipeline 共同服从；不再有 "primary 才有 gate" 的特殊分支
+- `stale_seconds` 统一 3.0s，不再按 source 差异化
+- `listener.yml` 配置格式同步更新
+- `BodyMicCapture` 流 key 已是 `audio/pcm/reachy_mini`，无需改动
+- 冒烟：hearing + audio_capture + body_mic_capture 105/105 tests pass
+
+> **与规划的出入**：
+> 1. audio_capture source_name 不从 capture.yml 推导，直接硬编码 "mac"——此进程恒为 Mac 本地麦，不需要配置开关
+> 2. robot-onboard-mic-capture 步骤 2 未改——它的流 key 已是 `audio/pcm/reachy_mini`，不需要动
+> 3. gate 从 per-role 改为 listener 级共享——讨论结论：gate 控制的是用户意图，不是设备，天然跨 source
+> 4. source 命名：`mac` / `reachy_mini`（非原计划的 `lapel` / `vpio` / `body`）
 
 ### 步骤 3: gate 语义改标 deliberate，停止截断 PCM
 

@@ -1,8 +1,9 @@
-# Listener 部署开关 (app sensors/listener 的 listener_config:ListenerConfig)
+# Listener 部署开关 (app sensors/listener 的 ListenerConfig)
 
-# 是否有 ambient 通道(原 reachy_present)。
-# true = 双通道识别(primary + ambient); false = 只跑 primary。
-ambient_channel: false
+# 订阅的音频源列表，每个源对应 audio/pcm/{source} 流。
+# [mac] = 只本地麦; [mac, reachy_mini] = 双源部署。
+sources:
+  - mac
 
 # ASR 后端: funasr(5090 流式 WS, 团队标配) / volcengine(需 VOLCENGINE_BM_ASR_*)
 asr_backend: volcengine
