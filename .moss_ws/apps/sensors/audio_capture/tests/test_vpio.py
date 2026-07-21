@@ -80,7 +80,7 @@ async def _wait_for(cond, timeout: float = 10.0, what: str = "condition"):
 @pytest.mark.asyncio
 async def test_vpio_streams_self_described_chunks(fake_tool):
     transport = _FakeTransport()
-    source = VpioSource(tool_cmd=fake_tool(rate=16000))
+    source = VpioSource(logger=transport.logger, tool_cmd=fake_tool(rate=16000))
     await source.start(transport)
     try:
         await _wait_for(lambda: len(transport.packets) >= 3, what="3 pcm packets")
@@ -107,7 +107,7 @@ async def test_vpio_streams_self_described_chunks(fake_tool):
 async def test_vpio_restarts_on_tool_eof(fake_tool):
     """EOF = 工具崩溃 → 带退避重启; seq 跨重启连续; running=True 只发首启一条。"""
     transport = _FakeTransport()
-    source = VpioSource(tool_cmd=fake_tool(rate=16000, frames=1), restart_backoff=0.05, max_backoff=0.2)
+    source = VpioSource(logger=transport.logger, tool_cmd=fake_tool(rate=16000, frames=1), restart_backoff=0.05, max_backoff=0.2)
     await source.start(transport)
     try:
         await _wait_for(lambda: len(transport.packets) >= 2, what="packets across restart")
@@ -122,7 +122,7 @@ async def test_vpio_restarts_on_tool_eof(fake_tool):
 @pytest.mark.asyncio
 async def test_vpio_skips_start_when_lock_held(fake_tool):
     transport = _FakeTransport(lock_available=False)
-    source = VpioSource(tool_cmd=fake_tool())
+    source = VpioSource(logger=transport.logger, tool_cmd=fake_tool())
     await source.start(transport)
     await asyncio.sleep(0.1)
     assert transport.packets == []

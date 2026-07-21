@@ -27,45 +27,31 @@ do {
     exit(2)
 }
 
+// VPIO 开启后 outputFormat 变为多声道 deinterleaved(实测 9ch Float32)。
+// channel 0 是处理后的单声道人声信号,手动取第一路做 Float32→Int16。
 let hwFormat = input.outputFormat(forBus: 0)
 guard hwFormat.sampleRate > 0 else {
     log("input node reports zero sample rate — no input device? (mic permission?)")
     exit(3)
 }
 let rate = Int(hwFormat.sampleRate)
-
-guard let outFormat = AVAudioFormat(
-    commonFormat: .pcmFormatInt16, sampleRate: hwFormat.sampleRate,
-    channels: 1, interleaved: true
-), let converter = AVAudioConverter(from: hwFormat, to: outFormat) else {
-    log("failed to build int16 mono converter from \(hwFormat)")
-    exit(4)
-}
+log("VPIO enabled: hwFormat=\(hwFormat)")
 
 let stdout = FileHandle.standardOutput
 stdout.write("{\"rate\":\(rate),\"channels\":1,\"dtype\":\"s16le\"}\n".data(using: .utf8)!)
 
 input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { buffer, _ in
-    let capacity = AVAudioFrameCount(buffer.frameLength)
-    guard capacity > 0,
-          let out = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: capacity) else { return }
-    var consumed = false
-    var convError: NSError?
-    converter.convert(to: out, error: &convError) { _, status in
-        if consumed {
-            status.pointee = .noDataNow
-            return nil
-        }
-        consumed = true
-        status.pointee = .haveData
-        return buffer
+    guard let channelData = buffer.floatChannelData,
+          buffer.frameLength > 0 else { return }
+    // channel 0 = VPIO 处理后的干净单声道人声
+    let src = channelData[0]
+    let len = Int(buffer.frameLength)
+    var samples = [Int16](repeating: 0, count: len)
+    for i in 0..<len {
+        let f = src[i] * 32767.0
+        samples[i] = Int16(max(-32768, min(32767, f)))
     }
-    if let e = convError {
-        log("convert error: \(e)")
-        return
-    }
-    guard out.frameLength > 0, let ch = out.int16ChannelData else { return }
-    let data = Data(bytes: ch[0], count: Int(out.frameLength) * MemoryLayout<Int16>.size)
+    let data = samples.withUnsafeBytes { Data($0) }
     do {
         try stdout.write(contentsOf: data)
     } catch {

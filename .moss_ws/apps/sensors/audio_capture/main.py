@@ -34,7 +34,7 @@ from sources.miniaudio_source import MiniaudioMicSource
 def _create_source(capture: CaptureConfig, logger: logging.Logger) -> AudioSource:
     if capture.source == "vpio":
         logger.info("capture source=vpio (macOS AEC, 系统默认输入)")
-        return VpioSource()
+        return VpioSource(logger=logger)
     logger.info("capture source=miniaudio (device=%r)", capture.device)
     return MiniaudioMicSource(config=AudioCaptureConfig(), device_pattern=capture.device)
 
@@ -46,7 +46,7 @@ async def main(matrix: Matrix) -> None:
     cfg_store = YamlConfigStore(matrix.cell_workspace.configs())
     capture = cfg_store.get_or_create(CaptureConfig())
 
-    transport = RoleAudioTransport(matrix=matrix, role=AudioRole.PRIMARY)
+    transport = RoleAudioTransport(matrix=matrix, role="")
     source: AudioSource | None = _create_source(capture, logger)
     try:
         await source.start(transport)

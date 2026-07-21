@@ -67,13 +67,14 @@ class VpioSource(AudioSource):
         frame_ms: int = 50,
         restart_backoff: float = 0.5,
         max_backoff: float = 30.0,
+        logger: logging.Logger,
     ):
         self._tool_cmd = tool_cmd
         self._frame_ms = frame_ms
         self._initial_backoff = restart_backoff
         self._max_backoff = max_backoff
         self._transport: RoleAudioTransport | None = None
-        self._logger: logging.Logger = logging.getLogger("moss.hearing.vpio")
+        self._logger = logger
         self._format: PcmFormat | None = None
         self._proc: asyncio.subprocess.Process | None = None
         self._task: asyncio.Task | None = None
@@ -84,7 +85,6 @@ class VpioSource(AudioSource):
         if self._task is not None:
             return
         self._transport = transport
-        self._logger = transport.logger
         if not transport.acquire_lock():
             self._logger.warning("[vpio] capture lock held by another process, skipping start")
             return
