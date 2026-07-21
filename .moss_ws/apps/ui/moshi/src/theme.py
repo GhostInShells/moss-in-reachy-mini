@@ -18,7 +18,8 @@ IDLE_DOT = "#3a3a42"                       # 空闲指示点
 
 # ── Apple 系统色（dark mode 变体）────────────────────────────────
 ACCENT_BLUE = "#0A84FF"     # Mind Flow
-ACCENT_TEAL = "#64D2FF"     # Hearing
+ACCENT_TEAL = "#64D2FF"     # Hearing (primary)
+ACCENT_TEAL_LO = "#3A8FBF"  # Hearing (ambient)
 ACCENT_ORANGE = "#FF9F0A"   # Vision
 ACCENT_PINK = "#FF375F"     # Vision 2
 GOOD = "#30D158"

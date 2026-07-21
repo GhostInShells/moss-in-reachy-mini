@@ -426,10 +426,10 @@ class MoshiWindow(QMainWindow):
 _DEMO_FEED = (
     ("logos", "正在解析当前章节剧本… "),
     ("logos", "观众落座，灯光就绪。"),
-    ("voice", "你好，你是谁？"),
+    ("talk", "你好，你是谁？"),
     ("logos", "选定布局 circle，"),
     ("logos", "调用视频素材 peach_blossom/presto，"),
-    ("voice", "给我讲个故事吧。"),
+    ("talk", "给我讲个故事吧。"),
     ("logos", "推进到第 2 幕。情绪基调：昂扬。"),
 )
 
@@ -455,7 +455,7 @@ def _run_demo() -> None:
     feeder.start()
     window.bar.set_session("demo-0000")
     window.input_bar.submitted.connect(
-        lambda text: window.feed_slot("voice", f"你(输入): {text} ")
+        lambda text: window.feed_slot("talk", f"你(输入): {text} ")
     )
 
     if "--toolbox" in sys.argv:

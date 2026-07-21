@@ -30,7 +30,7 @@ from ghoshell_moss.core.concepts.channel import Channel
 from ghoshell_moss.core.concepts.command import Observe
 from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
-from ghoshell_moss.topics.audio import SpeechTopic
+from framework.topics.hearing import HearingTopic
 
 from course import Course, CourseMeta, _split_frontmatter, load_course as _load_course
 from src.browse_channel import build_browse_channel
@@ -75,27 +75,33 @@ async def _stream_logos(matrix: Matrix, window: MoshiWindow) -> None:
         window.subtitle.set_status("logos stream error")
 
 
-async def _stream_speech(matrix: Matrix, window: MoshiWindow) -> None:
-    """后台订阅 SpeechTopic，把人声转写喂入 voice 席位。
+async def _stream_hearing(matrix: Matrix, window: MoshiWindow) -> None:
+    """订阅 HearingTopic，按 deliberate 标志区分路由：
 
-    ghost role 忽略——Ghost 输出已由 logos 流承载，避免双显。
+    - deliberate=True（PTT 按下，对 Ghost 说话）：字幕 + talk 时间线槽
+    - deliberate=False（环境音/背景人声）：ambient 时间线槽
+
+    只处理 kind="final" 的完整 utterance，避免 partial 累积文本去重。
     """
-    _log = logging.getLogger("moshi.speech")
+    _log = logging.getLogger("moshi.hearing")
     try:
-        subscriber = matrix.session.topics.subscribe_model(SpeechTopic)
+        subscriber = matrix.session.topics.subscribe_model(HearingTopic)
         async with subscriber:
             while True:
                 topic = await subscriber.poll_model()
-                if topic is None or not topic.text:
+                if topic is None:
                     continue
-                if topic.role and topic.role != "human":
+                if topic.kind != "final" or not topic.text:
                     continue
-                prefix = f"{topic.speaker_name}: " if topic.speaker_name else ""
-                window.feed_slot("voice", f"{prefix}{topic.text} ")
+                if topic.deliberate:
+                    window.subtitle.append_text(topic.text + " ")
+                    window.feed_slot("talk", f"[{topic.source}] {topic.text}")
+                else:
+                    window.feed_slot("ambient", f"[{topic.source}] {topic.text}")
     except asyncio.CancelledError:
         pass
     except Exception:
-        _log.exception("speech topic stream error")
+        _log.exception("hearing topic stream error")
 
 
 async def _poll_apps(matrix: Matrix, window: MoshiWindow) -> None:
@@ -548,7 +554,7 @@ async def _run():
             description="moshi:text_input",
             priority=Priority.WARNING,
         )
-        window.feed_slot("voice", f"你(输入): {text} ")
+        window.feed_slot("talk", f"你(输入): {text} ")
 
     window.input_bar.submitted.connect(_on_text_input)
 
@@ -556,7 +562,7 @@ async def _run():
         await asyncio.gather(
             main(m, window),
             _stream_logos(m, window),
-            _stream_speech(m, window),
+            _stream_hearing(m, window),
             _poll_apps(m, window),
         )
 

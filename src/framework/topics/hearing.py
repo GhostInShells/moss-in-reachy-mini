@@ -48,6 +48,7 @@ class HearingTopic(TopicModel):
     ts_start: float = 0.0          # onset,primary 锚按键时刻
     ts: float = 0.0
     abort_reason: str = ""         # gate_closed | silence_timeout | no_text
+    deliberate: bool = False       # PTT 按下/脑可见（MicGate.is_open）
 
     @classmethod
     def topic_type(cls) -> str:

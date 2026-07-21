@@ -34,8 +34,10 @@ class StreamSlot:
 DEFAULT_SLOTS: tuple[StreamSlot, ...] = (
     StreamSlot(id="logos", title="Logos", kind=SlotKind.TEXT,
                accent=theme.ACCENT_BLUE, topic="logos"),
-    StreamSlot(id="voice", title="Voice", kind=SlotKind.TEXT,
-               accent=theme.ACCENT_TEAL, topic="speech"),
+    StreamSlot(id="talk", title="Talk", kind=SlotKind.TEXT,
+               accent=theme.ACCENT_TEAL, topic="hearing"),
+    StreamSlot(id="ambient", title="Ambient", kind=SlotKind.TEXT,
+               accent=theme.ACCENT_TEAL_LO, topic="hearing"),
     StreamSlot(id="vision", title="Vision", kind=SlotKind.VISION,
                accent=theme.ACCENT_ORANGE),
 )

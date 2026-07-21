@@ -598,3 +598,25 @@ hearing-app-migration 与 listener-main-simplify 两 feature 落地后,做了一
   `(first, held_audio)`,内部直接 `await self._read_chunk()`。
 
 **测试**:hearing/mindflow 147 绿 + listener 8 绿,无回归。
+
+### HearingTopic 加 deliberate 字段 + MOSHI 路由切换 (2026-07-21)
+
+原设计假设 UI 用 `source` 区分语音类型（私麦 "mac" → 脑可见，机体麦 "reachy_mini" → 环境音），
+但单麦部署时两类语音同 source 无法区分——PTT 按下和不按下都是同一个物理源。
+
+**修改**:
+
+1. **`HearingTopic` 加 `deliberate: bool = False`** — PTT 按下/脑可见状态
+   (`MicGate.is_open`) 现在随 topic 一起上 Zenoh 总线。`deliberate` 是 utterance
+   的领域事实（是否刻意对 Ghost 说话），比物理 `source` 更准确地表达路由语义。
+
+2. **Pipeline 全量传 `deliberate`** — `_emit()`(started/partial)、`_finalize()`、
+   `_abort()` 全部 5 个 HearingTopic 构造点传入 `deliberate=deliberate`。
+   Pipeline 内使用 `deliberate = deliberate or self._gate.is_open` 模式：
+   一旦 PTT 在 utterance 生命周期内按下过，整个 utterance 始终标记为 deliberate。
+
+3. **MOSHI `_stream_hearing()` 切换路由**:
+   - `topic.deliberate` → "talk" 槽 + 字幕
+   - `!topic.deliberate` → "ambient" 槽
+   - 时间线文字保留 `[source]` 前缀，可追踪物理来源
+   - 删除 `_PRIMARY_SOURCES = frozenset({"mac"})` 常量

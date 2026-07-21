@@ -92,15 +92,16 @@ class HearingPipeline:
             last_activity = time.monotonic()
 
         utterance_id = ""
+        deliberate = False
         started = False
         ts_start = 0.0
         held_audio: list[np.ndarray] = []
         last_activity = time.monotonic()
 
         while True:
-            deliberate = self._gate.is_open
-
             try:
+                deliberate = deliberate or self._gate.is_open
+
                 if started:
                     silence = time.monotonic() - last_activity
                     if silence >= self._silence_timeout:
@@ -108,10 +109,11 @@ class HearingPipeline:
                         if decision.complete and decision.text:
                             await self._finalize(
                                 utterance_id, decision.text, held_audio, ts_start,
-                                deliberate=deliberate,
+                                deliberate=deliberate or self._gate.is_open,
                             )
                         else:
-                            await self._abort(utterance_id, "silence_timeout", deliberate=deliberate)
+                            await self._abort(utterance_id, "silence_timeout",
+                                              deliberate=deliberate or self._gate.is_open)
                         _reset()
                         continue
 
@@ -124,6 +126,7 @@ class HearingPipeline:
                     utterance_id = _new_id()
                     self._turn_policy.reset()
                     last_activity = time.monotonic()
+                    deliberate = self._gate.is_open
 
                 held_audio.append(peek)
 
@@ -134,6 +137,7 @@ class HearingPipeline:
                     last_activity = time.monotonic()
 
                     if not result.is_final:
+                        deliberate = deliberate or self._gate.is_open
                         if not started:
                             started = True
                             ts_start = time.time()
@@ -141,6 +145,7 @@ class HearingPipeline:
                                 utterance_id=utterance_id, kind="started", text="",
                                 source=self._source,
                                 ts_start=ts_start, ts=ts_start,
+                                deliberate=deliberate,
                             ), deliberate=deliberate)
                         if result.text:
                             self._logger.info("partial: %s", result.text)
@@ -148,6 +153,7 @@ class HearingPipeline:
                                 utterance_id=utterance_id, kind="partial",
                                 text=result.text, source=self._source,
                                 ts_start=ts_start, ts=time.time(),
+                                deliberate=deliberate,
                             ), deliberate=deliberate)
                     else:
                         segment_text = result.text
@@ -156,6 +162,7 @@ class HearingPipeline:
                 if not segment_text:
                     continue
 
+                deliberate = deliberate or self._gate.is_open
                 self._logger.info("segment: %s", segment_text)
 
                 if not started:
@@ -165,13 +172,14 @@ class HearingPipeline:
                         utterance_id=utterance_id, kind="started", text="",
                         source=self._source,
                         ts_start=ts_start, ts=ts_start,
+                        deliberate=deliberate,
                     ), deliberate=deliberate)
 
                 decision = await self._turn_policy.on_segment(segment_text, time.time())
                 if decision.complete:
                     await self._finalize(
                         utterance_id, decision.text, held_audio, ts_start,
-                        deliberate=deliberate,
+                        deliberate=deliberate or self._gate.is_open,
                     )
                     _reset()
 
@@ -182,7 +190,8 @@ class HearingPipeline:
                     "Recognition failed for this utterance, dropping (pipeline stays up)"
                 )
                 if started:
-                    await self._abort(utterance_id, "silence_timeout", deliberate=deliberate)
+                    await self._abort(utterance_id, "silence_timeout",
+                                      deliberate=deliberate or self._gate.is_open)
                 _reset()
 
     # -- private --
@@ -249,6 +258,7 @@ class HearingPipeline:
             speaker_status=speaker_status,
             ts_start=ts_start,
             ts=time.time(),
+            deliberate=deliberate,
         )
 
         speech = SpeechTopic(
@@ -276,6 +286,7 @@ class HearingPipeline:
             abort_reason=reason,
             source=self._source,
             ts=time.time(),
+            deliberate=deliberate,
         )
         self._logger.info("Utterance aborted: reason=%s", reason)
 
