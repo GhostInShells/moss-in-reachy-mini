@@ -14,8 +14,10 @@ from pathlib import Path
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_container import IoCContainer
 from ghoshell_moss import PyChannel
+from ghoshell_moss.contracts.speech import StreamAudioPlayer
 from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 from PIL import Image
 from reachy_mini import ReachyMini
 
@@ -24,6 +26,8 @@ from framework.identity import IdentityService
 from moss_in_reachy_mini.audio.body_mic_capture import BodyMicCapture
 from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
 from moss_in_reachy_mini.audio.mixer import AudioMixer
+from moss_in_reachy_mini.audio.player import ReachyMiniStreamPlayer
+from moss_in_reachy_mini.camera.frame_source import ReachyFrameSource
 from moss_in_reachy_mini.components.antennas import Antennas
 from moss_in_reachy_mini.components.body import Body
 from moss_in_reachy_mini.components.head import Head
@@ -91,9 +95,18 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     """Initialise all ReachyMini components and wire them into *channel*."""
     ws = container.force_fetch(Workspace)
     log = container.force_fetch(LoggerItf)
-    mini = container.force_fetch(ReachyMini)
+    mini = ReachyMini(log_level="WARNING")
     matrix = container.force_fetch(Matrix)
     mode_name = matrix.mode_name
+
+    # -- hardware objects (direct construction, no IoC providers) --
+    frame_source = ReachyFrameSource(mini, logger=log)
+    mixer = AudioMixer(mini, logger=log)
+
+    # Register StreamAudioPlayer for downstream IoC consumers (PatchedTTSSpeechProvider).
+    transport = MatrixAudioTransport(matrix=matrix)
+    player = ReachyMiniStreamPlayer(mini, mixer, logger=log, transport=transport)
+    container.set(StreamAudioPlayer, player)
 
     # -- 统一身份栈(unified-identity):从 IoC 拿共享单例,不在此新建 --
     # IdentityService 由 IdentityServiceProvider 造成单例(body-agnostic 认知底座,自带
@@ -110,11 +123,8 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
         try:
             from framework.vision.backends.face import create_face_backend
             from framework.vision.backends.gesture import create_gesture_backend
-            from framework.vision.frame_source import FrameSource
             from framework.vision.perceiver import Perceiver
             from framework.vision.recognizer import FaceRecognizer
-
-            frame_source = container.force_fetch(FrameSource)
 
             # -- face backend selection (env: MOSS_FACE_BACKEND) --
             # 判断逻辑收敛在工厂里;这里只拿结果,backend 与对应 embeddings 文件配套返回。
@@ -185,7 +195,6 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     antennas = Antennas(mini)
 
     # -- audio pipeline --
-    mixer = container.force_fetch(AudioMixer)
     player = ReachyMiniAudioFilePlayer(mini, mixer=mixer, logger=log)
 
     # -- sound --
@@ -220,22 +229,19 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
         try:
             from moss_in_reachy_mini.video.recorder_worker import VideoRecorderWorker
             from moss_in_reachy_mini.video.settings import VideoRecordSettings
-            from framework.vision.frame_source import FrameSource
             from ghoshell_moss.contracts.configs import ConfigStore
 
             _vr_config_store = container.force_fetch(ConfigStore)
             _vr_cfg = _vr_config_store.get_or_create(VideoRecordSettings())
 
-            # FrameSource lives in IoC (needed by vision pipeline too); fetch it
-            # outside the vision block so the recorder works even without vision.
-            _vr_frame_source = container.force_fetch(FrameSource)
+            # FrameSource is constructed above unconditionally — reuse it.
             _vr_storage = ws.runtime().sub_storage("video_records")
             _vr_matrix = container.force_fetch(Matrix)
             _vr_output_sub = mixer.subscribe_output("video_recorder")
 
             recorder_worker = VideoRecorderWorker(
                 mini=mini,
-                frame_source=_vr_frame_source,
+                frame_source=frame_source,
                 storage=_vr_storage,
                 fps=_vr_cfg.video_record_fps,
                 mic_enabled=_vr_cfg.video_record_mic_enabled,

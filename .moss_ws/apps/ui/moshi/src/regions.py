@@ -1,6 +1,6 @@
-"""布局区域 — 顶部状态栏 + 舞台浮层（Apple 式无框）。
+"""布局区域 — 舞台浮层（Apple 式无框）。
 
-StatusBar：38px 顶栏，窗控点 / 字标 / session 诊断。
+TrafficLights：左上角悬浮窗控三灯（关闭/最小化/全屏）。
 FlowTimeline：TEXT 流正文的半透明合并时间线，浮在舞台内容上层，
 无背景框、老行渐隐——文字本身就是界面。
 SubtitleOverlay：tvOS 风字幕。AppRail：右缘 app 状态铭文。
@@ -21,51 +21,29 @@ from . import theme
 from .panel_spec import SlotKind, StreamSlot, slots_of
 
 
-class StatusBar(QWidget):
-    """顶部状态栏（menu bar 隐喻），兼作无边框窗口的拖拽区：
-
-    ●● MOSHI                                          session
-
-    流正文在舞台的 FlowTimeline 浮层。
-    """
+class TrafficLights(QWidget):
+    """左上角悬浮窗控三灯（红黄绿），无框窗口的关闭/最小化/全屏。"""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setFixedHeight(theme.BAR_HEIGHT)
-
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 0, 16, 0)
-        layout.setSpacing(20)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
 
-        # 窗口控件（无边框窗口的红黄灯）
-        controls = QHBoxLayout()
-        controls.setSpacing(8)
-        close_btn = self._traffic_dot("#FF5F57", "#FF7B73")
+        close_btn = self._dot("#FF5F57", "#FF7B73")
         close_btn.setToolTip("关闭")
         close_btn.clicked.connect(lambda: self.window().close())
-        controls.addWidget(close_btn)
-        min_btn = self._traffic_dot("#FEBC2E", "#FFD059")
+        layout.addWidget(close_btn)
+        min_btn = self._dot("#FEBC2E", "#FFD059")
         min_btn.setToolTip("最小化")
         min_btn.clicked.connect(lambda: self.window().showMinimized())
-        controls.addWidget(min_btn)
-        full_btn = self._traffic_dot("#28C840", "#5FD675")
+        layout.addWidget(min_btn)
+        full_btn = self._dot("#28C840", "#5FD675")
         full_btn.setToolTip("全屏 / 还原")
         full_btn.clicked.connect(self._toggle_fullscreen)
-        controls.addWidget(full_btn)
-        layout.addLayout(controls)
+        layout.addWidget(full_btn)
 
-        logo = QLabel("MOSHI")
-        logo.setStyleSheet(
-            f"color: {theme.TEXT_HI}; font-size: 12px; font-weight: 600;"
-            "letter-spacing: 3px; background: transparent; border: none;"
-        )
-        layout.addWidget(logo)
-
-        layout.addStretch()
-
-        self._session = QLabel("")
-        self._session.setStyleSheet(theme.mono_qss(size=9, color=theme.TEXT_LO))
-        layout.addWidget(self._session)
+        self.adjustSize()
 
     def _toggle_fullscreen(self) -> None:
         win = self.window()
@@ -75,7 +53,7 @@ class StatusBar(QWidget):
             win.showFullScreen()
 
     @staticmethod
-    def _traffic_dot(color: str, hover: str) -> QPushButton:
+    def _dot(color: str, hover: str) -> QPushButton:
         btn = QPushButton()
         btn.setFixedSize(12, 12)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -84,22 +62,6 @@ class StatusBar(QWidget):
             f"QPushButton:hover {{ background: {hover}; }}"
         )
         return btn
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        if event.button() == Qt.MouseButton.LeftButton:
-            handle = self.window().windowHandle()
-            if handle:
-                handle.startSystemMove()
-        super().mousePressEvent(event)
-
-    def set_session(self, text: str) -> None:
-        self._session.setText(text)
-
-    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        super().paintEvent(event)
-        painter = QPainter(self)
-        painter.setPen(QColor(255, 255, 255, 18))
-        painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
 
 
 _TL_MAX_ROWS = 6

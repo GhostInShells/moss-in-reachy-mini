@@ -29,7 +29,7 @@ BAD = "#FF453A"
 BAR_HEIGHT = 38      # 顶部状态栏（menu bar）
 RADIUS = 12          # 浮层圆角
 RADIUS_SM = 8
-PIP_WIDTH = 200      # 画中画视觉小窗宽（16:9）
+PIP_WIDTH = 280      # 画中画视觉小窗宽（16:9），与 RosterPanel 同宽对齐
 PIP_INSET = 16       # PiP 距舞台边缘
 SUBTITLE_HEIGHT = 72
 

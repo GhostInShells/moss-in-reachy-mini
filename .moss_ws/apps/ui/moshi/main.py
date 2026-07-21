@@ -18,8 +18,10 @@
 import asyncio
 import logging
 import sys
+from pathlib import Path
 from typing import Callable
 
+import aiohttp
 import qasync
 from PySide6.QtWidgets import QApplication
 from ghoshell_moss.core.blueprint.matrix import Matrix
@@ -30,6 +32,7 @@ from ghoshell_moss.core.concepts.channel import Channel
 from ghoshell_moss.core.concepts.command import Observe
 from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
+from framework.identity import PersonRegistry, ProfileStore
 from framework.topics.hearing import HearingTopic
 
 from course import Course, CourseMeta, _split_frontmatter, load_course as _load_course
@@ -538,6 +541,84 @@ def build_moshi_channel(
 
 
 
+_IMG_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_VOICE_EMB = "voice_ecapa.json"
+
+
+def _list_identity_people(identity: Storage) -> list[dict]:
+    """从 identity 名册读取在场身份列表（与 identity app 同逻辑，不依赖其进程）。"""
+    registry = PersonRegistry(identity)
+    profiles = ProfileStore(identity)
+    people: list[dict] = []
+    for ref in registry.list(enabled_only=True):
+        pid = ref.person_id
+        profile = profiles.load(pid)
+        name = profile.meta.name if profile and profile.meta.name else pid
+        has_voice = _has_voice_embedding(identity, pid) or bool(
+            profile and profile.meta.voice
+        )
+        faces = _list_media(identity, pid, "faces", _IMG_EXT)
+        people.append({
+            "person_id": pid,
+            "name": name,
+            "has_voice": has_voice,
+            "faces": faces,
+        })
+    people.sort(key=lambda p: (not p["has_voice"], p["name"]))
+    return people
+
+
+def _has_voice_embedding(identity: Storage, pid: str) -> bool:
+    d = identity.sub_storage(pid).sub_storage("embeddings")
+    try:
+        return d.exists(_VOICE_EMB)
+    except Exception:
+        return False
+
+
+def _list_media(identity: Storage, pid: str, sub: str, exts: set[str]) -> list[str]:
+    d = Path(identity.sub_storage(pid).sub_storage(sub).abspath())
+    if not d.is_dir():
+        return []
+    return sorted(
+        str(d / p.name) for p in d.iterdir()
+        if p.is_file() and p.suffix.lower() in exts
+    )
+
+
+async def _poll_roster(matrix: Matrix, window: MoshiWindow) -> None:
+    """周期刷新身份名册 + 视觉在场态。"""
+    _log = logging.getLogger("moshi.roster")
+    identity = matrix.workspace.runtime().sub_storage("identity")
+    _VISION_URL = "http://127.0.0.1:8088/present"
+    while True:
+        try:
+            people = _list_identity_people(identity)
+            # 视觉在场态探测
+            present_keys: set = set()
+            strangers = 0
+            vision_ready = False
+            try:
+                timeout = aiohttp.ClientTimeout(total=1.5)
+                async with aiohttp.ClientSession(timeout=timeout) as sess:
+                    async with sess.get(_VISION_URL) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            vision_ready = True
+                            for p in data.get("present", []):
+                                present_keys.add(p.get("person_id") or p.get("name", ""))
+                            strangers = data.get("strangers", 0)
+            except Exception:
+                pass
+            window.stage.roster.refresh(people)
+            window.stage.roster.update_presence(present_keys, strangers, vision_ready)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.exception("roster poll error")
+        await asyncio.sleep(5)
+
+
 async def _run():
     app = QApplication.instance()
     window = MoshiWindow()
@@ -564,6 +645,7 @@ async def _run():
             _stream_logos(m, window),
             _stream_hearing(m, window),
             _poll_apps(m, window),
+            _poll_roster(m, window),
         )
 
     await matrix.arun(_combined)

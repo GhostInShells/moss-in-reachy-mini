@@ -145,23 +145,3 @@ class ReachyMiniStreamPlayer(BaseAudioStreamPlayer):
             rate=self.sample_rate,
             channels=int(data.shape[1]) if data.ndim == 2 else 1,
         )
-
-
-from ghoshell_container import IoCContainer, Provider
-from ghoshell_moss.contracts.speech import StreamAudioPlayer
-from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
-
-
-class ReachyMiniStreamPlayerProvider(Provider[StreamAudioPlayer]):
-
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> StreamAudioPlayer:
-        logger = con.force_fetch(LoggerItf)
-        mini = con.force_fetch(ReachyMini)
-        mixer = con.force_fetch(AudioMixer)
-        matrix = con.force_fetch(Matrix)
-        transport = MatrixAudioTransport(matrix=matrix)
-        return ReachyMiniStreamPlayer(mini, mixer, logger=logger, transport=transport)

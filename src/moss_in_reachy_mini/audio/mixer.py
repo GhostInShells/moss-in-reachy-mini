@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_container import IoCContainer, Provider
+
 from reachy_mini import ReachyMini
 
 from moss_in_reachy_mini.audio.pcm_utils import ensure_2d_f32, ensure_channels, resample_f32, safe_int
@@ -524,16 +524,3 @@ class AudioMixer:
                 time.sleep(0.05)
 
 
-class AudioMixerProvider(Provider[AudioMixer]):
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> AudioMixer:
-        mini = con.force_fetch(ReachyMini)
-        mixer = AudioMixer(mini, logger=con.get(LoggerItf))
-        mixer.start()
-        # Lazy start: do not open the PortAudio output stream at process boot.
-        # On some platforms, keeping an output stream open can prevent other
-        # PortAudio clients (e.g. PyAudio microphone capture for ASR/PTT) from
-        # starting properly. Mixer starts automatically on first `push()`.
-        return mixer

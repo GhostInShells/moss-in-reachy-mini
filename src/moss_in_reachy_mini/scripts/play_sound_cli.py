@@ -19,10 +19,13 @@ import asyncio
 import logging
 from pathlib import Path
 
+from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_moss_contrib.example_ws import workspace_container
 from reachy_mini import ReachyMini
 
-from moss_in_reachy_mini.components.sound import Sound, SoundProvider
+from moss_in_reachy_mini.audio.file_player import ReachyMiniAudioFilePlayer
+from moss_in_reachy_mini.audio.mixer import AudioMixer
+from moss_in_reachy_mini.components.sound import Sound
 
 
 async def _amain() -> int:
@@ -50,12 +53,12 @@ async def _amain() -> int:
 
     ws_dir = Path(args.ws).resolve()
     with workspace_container(ws_dir) as container:
-        # Bind the robot.
+        ws = container.force_fetch(Workspace)
         mini = ReachyMini(media_backend=args.backend)
-        container.set(ReachyMini, mini)
-        container.register(SoundProvider())
-
-        sound = container.force_fetch(Sound)
+        mixer = AudioMixer(mini)
+        player = ReachyMiniAudioFilePlayer(mini, mixer=mixer)
+        storage = ws.assets().sub_storage("audio")
+        sound = Sound(mini, player, mixer, storage)
 
         # Ensure media subsystem is open.
         mini.__enter__()

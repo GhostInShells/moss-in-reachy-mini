@@ -24,6 +24,7 @@ from framework.channels.editor import (
     build_editor_channel,
 )
 from framework.desktop import desktop_chan
+from moss_in_reachy_mini.channel import reachy_mini_chan
 
 from MOSS.manifests.channels import main
 
@@ -45,6 +46,7 @@ editor_chan.on_bootstrap(_wire_editor)
 main.import_channels(
     editor_chan,
     desktop_chan,
+    reachy_mini_chan,
     # new_mac_control_channel(name='mac'),
     # new_mermaid_channel(name='mermaid'),
     # new_terminal_channel(name='bash'),

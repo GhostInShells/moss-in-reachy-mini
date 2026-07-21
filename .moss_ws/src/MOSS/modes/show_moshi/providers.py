@@ -6,4 +6,5 @@ from MOSS.manifests.providers import *  # noqa: F403
 # mode 专属追加:
 # my_provider = MyProvider()
 #
-# 参考: moss manifests providers
+# ReachyMini 硬件对象不在 IoC 中注入，而是在 channel.py 的 _bootstrap_reachy_mini
+# 中直接构造并通过 container.set() 注册给下游消费者（如 PatchedTTSSpeechProvider）。

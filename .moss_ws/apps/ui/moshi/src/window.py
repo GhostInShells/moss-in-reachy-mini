@@ -3,9 +3,7 @@
 构型（macOS 隐喻）：
 
     ┌──────────────────────────────────────────────┐
-    │ MOSHI  ● Mind Flow …   ● Hearing    apps  ⋯  │ ← StatusBar 38px
-    ├──────────────────────────────────────────────┤
-    │                                       ┌────┐ │
+    │●●●                                    ┌────┐ │
     │                                       │PiP │ │ ← 视觉流悬浮小窗
     │              Stage（边到边）            └────┘ │
     │                                              │
@@ -38,9 +36,10 @@ from .cards import PiPCard
 from .input_bar import InputBar
 from .panel_spec import DEFAULT_SLOTS, SlotKind, StreamSlot, slots_of
 from .regions import (
-    AppRail, FlowTimeline, RailDivider, ShellButtons, StateGlyph, StatusBar,
-    SubtitleOverlay,
+    AppRail, FlowTimeline, RailDivider, ShellButtons, StateGlyph,
+    SubtitleOverlay, TrafficLights,
 )
+from .roster import RosterPanel
 from .toolbox import ToolboxDrawer
 
 
@@ -182,6 +181,8 @@ class StageContainer(QWidget):
         self.rail = AppRail(self)
         self.rail_divider = RailDivider(self)
         self.state_glyph = StateGlyph(self)
+        self.traffic_lights = TrafficLights(self)
+        self.roster = RosterPanel(self)
         self.shell_buttons = ShellButtons(self)
         self.timeline = FlowTimeline(slots, self)
         self.subtitle = SubtitleOverlay(self)
@@ -247,7 +248,34 @@ class StageContainer(QWidget):
         return super().eventFilter(obj, event)
 
     def _layout_overlays(self) -> None:
-        """左下列（时间线/字幕）+ 输入条布局，只给实际可见的浮层让位。"""
+        """左下列（时间线/字幕）+ 输入条 + 左上窗控灯布局，只给实际可见的浮层让位。"""
+        # 窗控三灯：左上角悬浮
+        self.traffic_lights.move(theme.PIP_INSET, theme.PIP_INSET)
+        self.traffic_lights.raise_()
+
+        # 身份名册：右侧浮层，PiP 下方与 ShellButtons 之间
+        w = self.width()
+        h = self.height()
+        x_roster = w - self.roster.width() - theme.PIP_INSET
+        # PiP 区底缘
+        pip_bottom = theme.PIP_INSET
+        for pip in self.pips.values():
+            pip_bottom = pip.y() + pip.height() + 10
+        # 右下区顶缘（ShellButtons 往上：buttons → rail → divider → glyph）
+        shelf_top = h - theme.PIP_INSET - self.shell_buttons.height()
+        if self.rail.isVisible():
+            shelf_top = min(shelf_top, self.rail.y() - 14)
+        if self.rail_divider.isVisible():
+            shelf_top = min(shelf_top, self.rail_divider.y() - 8)
+        if self.state_glyph.isVisible():
+            shelf_top = min(shelf_top, self.state_glyph.y() - 6)
+        roster_h = max(120, shelf_top - pip_bottom - 16)
+        self.roster.setGeometry(
+            x_roster, pip_bottom + 8,
+            self.roster.width(), roster_h,
+        )
+        self.roster.raise_()
+
         col_width = min(int(self.width() * 0.32), 460)
         bottom = self.height() - 20
         # 字幕：左下角贴底（与时间线同列同宽）
@@ -278,7 +306,7 @@ class StageContainer(QWidget):
 
 
 class MoshiWindow(QMainWindow):
-    """状态栏 + 全屏舞台的壳窗口，内嵌 Chromium webview，带启动加载检测。"""
+    """全屏舞台壳窗口，内嵌 Chromium webview，带启动加载检测。"""
 
     def __init__(
         self,
@@ -308,9 +336,7 @@ class MoshiWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        self.bar = StatusBar()
         self.stage = StageContainer(slots)
-        layout.addWidget(self.bar)
         layout.addWidget(self.stage, stretch=1)
 
         # ---- Reflex 健康检查（就绪后仍等 loading 轮播完当前一轮再切入） ----
@@ -453,7 +479,6 @@ def _run_demo() -> None:
     feeder.setInterval(400)
     feeder.timeout.connect(feed)
     feeder.start()
-    window.bar.set_session("demo-0000")
     window.input_bar.submitted.connect(
         lambda text: window.feed_slot("talk", f"你(输入): {text} ")
     )

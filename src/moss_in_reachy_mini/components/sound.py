@@ -219,19 +219,3 @@ class Sound:
 
         return chan
 
-
-from ghoshell_container import IoCContainer, Provider
-
-
-class SoundProvider(Provider[Sound]):
-
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> Sound:
-        mini = con.force_fetch(ReachyMini)
-        player = con.force_fetch(ReachyMiniAudioFilePlayer)
-        mixer = con.force_fetch(AudioMixer)
-        storage = con.force_fetch(Storage)
-        logger = con.force_fetch(LoggerItf)
-        return Sound(mini, player, mixer, storage, logger=logger)
