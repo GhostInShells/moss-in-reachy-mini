@@ -27,26 +27,19 @@ import logging
 import threading
 
 import dotenv
-dotenv.load_dotenv()
 
 from ghoshell_moss.contracts.asr import ASR
-from ghoshell_moss.contracts.audio import AudioCaptureConfig
 from ghoshell_moss.contracts.configs import YamlConfigStore
-from ghoshell_moss.host.speech.capture.audio_transport import AudioTransport
 from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_moss.host.speech.capture.miniaudio_capture import MiniAudioCaptureSource
 from ghoshell_moss.core.blueprint.mindflow import unique_id
+from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 
 from recognize.backends import (
     ContextualVolcengineASR,
     ContextualVolcengineASRConfig,
 )
 
-from framework.audio import (
-    RoleAudioTransport,
-)
-
-from gate import MicGate, start_hotkeys, run_stdin_reader
+from gate import MicGate
 
 from listener_config import ListenerConfig
 
@@ -58,13 +51,13 @@ from framework.identity.attribution import (
     SpeakerIdentityService,
     UtteranceAudio,
 )
-from framework.mindflow.hearing_nucleus import UtteranceSignal
 from framework.identity import VoiceRecognizer
 
 from policy.asr_hotwords import AsrHotwordsConfig
 
-from pipeline_assembly import _ChunkFeeder, create_pipeline
-from sinks import create_sink
+from _pcm import _resample, _unpack_pcm
+from recognize.pipeline import UtterancePipeline
+from recognize.turn_policy import SilenceThresholdPolicy
 
 
 class _RolePrefixLogger(logging.LoggerAdapter):
@@ -95,12 +88,22 @@ def _create_asr_backend(
     backend: str,
     cfg_store: YamlConfigStore,
     logger,
-    static_hotwords: list[str],
+    person_registry: PersonRegistry,
+    resolve_name,
 ) -> ASR:
     """根据配置选择 ASR 后端: funasr (LAN streaming) 或 volcengine (cloud)。
 
-    两后端共享同一份 static_hotwords(人名 + asr_hotwords.yml),行为一致。
+    两后端共享同一份 hotwords(已注册人名 + asr_hotwords.yml),内部构造。
     """
+    hotwords: list[str] = []
+    for ref in person_registry.list(enabled_only=True):
+        name = resolve_name(ref.person_id)
+        if name:
+            hotwords.append(name)
+    hotwords.extend(cfg_store.get(AsrHotwordsConfig).words)
+    hotwords = list(dict.fromkeys(hotwords))
+    logger.info("Hotwords (%d): %s", len(hotwords), ", ".join(hotwords))
+
     if backend == "funasr":
         from recognize.backends import FunASRConfig, FunASRWebSocket
 
@@ -108,20 +111,22 @@ def _create_asr_backend(
         logger.info("ASR backend: funasr (LAN streaming)")
         return FunASRWebSocket(
             config=config,
-            hotwords=static_hotwords,
+            hotwords=hotwords,
             logger=logger,
         )
 
     volcengine_config = ContextualVolcengineASRConfig(
         sample_rate=16000,
         end_window_size=700,
-        hotwords=static_hotwords,
+        hotwords=hotwords,
     )
     logger.info("ASR backend: volcengine (cloud)")
     return ContextualVolcengineASR(config=volcengine_config, logger=logger)
 
 
 async def main(matrix: Matrix) -> None:
+    dotenv.load_dotenv()
+
     base_logger = matrix.logger or logging.getLogger("moss.listener")
     base_logger.info("Listener app starting")
 
@@ -147,19 +152,6 @@ async def main(matrix: Matrix) -> None:
     profile_store = ProfileStore(identity_storage)
     voice_recognizer = VoiceRecognizer(identity_storage, person_registry)
     identity_service = IdentityService(profile_store, [voice_recognizer], person_registry)
-
-    # 默认热词 = 已注册人名(PersonRegistry) + asr_hotwords.yml(术语/专名),
-    # 去重保序。两后端共享同一份,per-connection 下发。要加词改 asr_hotwords.yml。
-    static_hotwords: list[str] = []
-    for ref in person_registry.list(enabled_only=True):
-        name = identity_service.resolve_name(ref.person_id)
-        if name:
-            static_hotwords.append(name)
-    static_hotwords.extend(cfg_store.get(AsrHotwordsConfig).words)
-    static_hotwords = list(dict.fromkeys(static_hotwords))
-    base_logger.info(
-        "Default hotwords (%d): %s", len(static_hotwords), ", ".join(static_hotwords)
-    )
 
     # -- speaker attribution (ECAPA 声纹): 全进程只加载一份 --
     # 重模型(~235MB)启动时加载一次, app 合并(5→3)后双 role pipeline 共享;
@@ -195,46 +187,12 @@ async def main(matrix: Matrix) -> None:
     # MicGate 不再发布 topic, 只持内部状态机; 边沿检测在 _gate_loop 内 is_open
     # 前后对比完成。
     gate: MicGate | None = None
-    gate_open_event: asyncio.Event | None = None
-    gate_close_event: asyncio.Event | None = None
-    gate_tasks: list[asyncio.Task] = []
-    hotkey_listeners: list = []
     if "primary" in roles:
         gate = MicGate(
             logger=base_logger,
             initial_open=(listener_cfg.mic_mode == "always_open"),
         )
-        loop = asyncio.get_running_loop()
-        gate_events: asyncio.Queue[str] = asyncio.Queue()
-        gate_open_event = asyncio.Event()
-        gate_close_event = asyncio.Event()
-        if gate.is_open:
-            gate_open_event.set()
-        else:
-            gate_close_event.set()
-
-        def emit(cmd: str) -> None:
-            # pynput 回调在自己线程里, 必须线程安全投递回事件循环。
-            loop.call_soon_threadsafe(gate_events.put_nowait, cmd)
-
-        async def _gate_loop() -> None:
-            while True:
-                cmd = await gate_events.get()
-                was_open = gate.is_open
-                gate.apply(cmd)
-                if gate.is_open != was_open:
-                    if gate.is_open:
-                        gate_open_event.set()
-                        gate_close_event.clear()
-                    else:
-                        gate_close_event.set()
-                        gate_open_event.clear()
-
-        hotkey_listeners = start_hotkeys(emit, base_logger)
-        gate_tasks = [
-            asyncio.create_task(_gate_loop()),
-            asyncio.create_task(run_stdin_reader(emit, base_logger)),
-        ]
+        await gate.start()
         base_logger.info(
             "Mic gate (listener): mode=%s, initial state=%s — "
             "F1/page_up=常开, F2/page_down=静音, hold right-Option=PTT, stdin o/m",
@@ -255,20 +213,17 @@ async def main(matrix: Matrix) -> None:
                     speaker_service=SpeakerIdentityService(
                         shared_backend, repo=voiceprint_repo, session_id=unique_id()
                     ),
-                    static_hotwords=static_hotwords,
+                    person_registry=person_registry,
+                    resolve_name=identity_service.resolve_name,
                     gate=gate if role == "primary" else None,
-                    gate_open_event=gate_open_event if role == "primary" else None,
-                    gate_close_event=gate_close_event if role == "primary" else None,
                 )
                 for role in roles
             ),
             return_exceptions=True,
         )
     finally:
-        for task in gate_tasks:
-            task.cancel()
-        for listener in hotkey_listeners:
-            listener.stop()
+        if gate:
+            gate.stop()
     base_logger.info("Listener app stopped")
 
 
@@ -282,10 +237,9 @@ async def run_pipeline(
     stale_seconds: float,
     attribution_timeout: float,
     speaker_service: SpeakerIdentityService,
-    static_hotwords: list[str],
+    person_registry: PersonRegistry,
+    resolve_name,
     gate: MicGate | None = None,
-    gate_open_event: asyncio.Event | None = None,
-    gate_close_event: asyncio.Event | None = None,
 ) -> None:
     """一条 role pipeline: 订阅 audio/pcm/{role} → ASR → SpeechTopic/UtteranceSignal。
 
@@ -295,37 +249,32 @@ async def run_pipeline(
     ambient 才有匿名观众命名。双麦同收不去重——开放麦收到就发,佩戴者说话双发
     由 ghost 侧处理(或后续声纹预筛根治)。
     """
-    # -- transport & source (consumer only, do not start capture) --
-    transport: AudioTransport = RoleAudioTransport(matrix=matrix, role=role)
-    if role:
-        logger.info("Listener role=%s (subscribing audio/pcm/%s)", role, role)
-    capture_config = AudioCaptureConfig()
-    source = MiniAudioCaptureSource(transport=transport, config=capture_config)
-    consumer = source.new_sequential_consumer(max_queue_frames=128)
-    await consumer.start()
-    logger.info("Audio sequential consumer started")
+    # -- PCM stream: 直接订阅 audio_capture 发布的流 --
+    stream_key = f"audio/pcm/{role}" if role else "audio/pcm"
+    logger.info("Listener role=%s (subscribing %s)", role, stream_key)
+    stream = matrix.session.get_stream(stream_key, maxsize=128)
+    await stream.__aenter__()
 
     # -- ASR backend selection (all implement the ASR contract) --
     backend = listener_cfg.asr_backend.strip().lower()
     asr = _create_asr_backend(
-        backend=backend, cfg_store=cfg_store, logger=logger, static_hotwords=static_hotwords,
+        backend=backend, cfg_store=cfg_store, logger=logger,
+        person_registry=person_registry, resolve_name=resolve_name,
     )
 
-    def _on_signal(sig: UtteranceSignal) -> None:
-        """将 UtteranceSignal 发布到 mindflow 信号总线,
-        ghost 侧 HearingNucleus 消费后翻译为 wheel Impulse。"""
-        signal = sig.to_signal(stale_timeout=stale_seconds)
-        matrix.session.add_signal(signal)
+    # -- transport for SpeechTopic publishing only (PCM stream is stream above) --
+    pub_transport = MatrixAudioTransport(matrix=matrix)
 
-    sink = create_sink(role=role, transport=transport, logger=logger)
-
-    pipeline = create_pipeline(
+    pipeline = UtterancePipeline(
         asr=asr,
-        role=role,
-        speaker_service=speaker_service,
+        turn_policy=SilenceThresholdPolicy(),
+        attributor=speaker_service,
+        transport=pub_transport,
+        session=matrix.session,
+        channel=role or "primary",
+        stale_seconds=stale_seconds,
+        silence_timeout=5.0,
         attribution_timeout=attribution_timeout,
-        on_topic=sink.on_topic,
-        on_signal=_on_signal,
     )
 
     # -- main recognition loop --
@@ -339,38 +288,29 @@ async def run_pipeline(
                     "Mic gate closed — waiting for open "
                     "(F1/page_up=常开, hold right-Option=PTT)"
                 )
-                await gate_open_event.wait()
+                await gate.wait_open()
                 logger.info("Mic gate opened — starting utterance cycle")
 
             # Per-utterance state
             abort_event = asyncio.Event()
-            close_watcher: asyncio.Task | None = None
             if gate is not None:
-                # gate close 边沿直接 set abort_event, pipeline 在下个 ASR
-                # segment 边界 abort 当前 utterance(reason="gate_closed")。
-                # 替代旧 MicKeyTopic mic_mute 边沿 + feeder flush 机制。
-                # 每 utterance 起新 watcher, 结束 cancel。
-                async def _watch_close() -> None:
-                    await gate_close_event.wait()
-                    abort_event.set()
+                gate.on_close(lambda: abort_event.set())
 
-                close_watcher = asyncio.create_task(_watch_close())
-
-            feeder = _ChunkFeeder(
-                consumer,
-                capture_config.sample_rate,
-                abort_event,
-                logger,
-            )
-            await feeder.start()
+            async def read_chunk():
+                try:
+                    sample = await stream.__anext__()
+                except StopAsyncIteration:
+                    return None
+                samples, rate = _unpack_pcm(sample.payload)
+                return _resample(samples, rate)
 
             # 逐句 try（volcengine-asr-resilience，纯防御）
-            # run_once 期间所有 kind(started/partial/final/aborted)已通过
-            # on_topic 回调喂给 sink; 返回值仅用于判断 continue。
+            # run_once 期间 pipeline 内部直接发 SpeechTopic + Signal;
+            # 返回值仅用于判断 continue。
             utterance_failed = False
             try:
                 await pipeline.run_once(
-                    feeder.read,
+                    read_chunk,
                     abort_event=abort_event,
                 )
             except asyncio.CancelledError:
@@ -381,9 +321,8 @@ async def run_pipeline(
                 )
                 utterance_failed = True
             finally:
-                if close_watcher is not None:
-                    close_watcher.cancel()
-                await feeder.stop()
+                if gate is not None:
+                    gate.on_close(None)
 
             if utterance_failed:
                 await asyncio.sleep(1.0)
@@ -393,7 +332,7 @@ async def run_pipeline(
     except Exception:
         logger.exception("Listener pipeline error")
     finally:
-        await consumer.close()
+        await stream.__aexit__(None, None, None)
         await asr.close()
         logger.info("Listener pipeline stopped")
 

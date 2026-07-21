@@ -1,14 +1,13 @@
 """UtterancePipeline 测试——真链路原则:真 TurnPolicy + 脚本化 ASR 验证管道行为。
 
-不 mock 框架内部状态机;ASR 后端用脚本替身(与 StreamingASRContractSuite selfcheck 同模式),
-TurnPolicy 用真 S0 实现,ArbitrationPort 用录调用序的替身。
+ASR 后端用脚本替身,TurnPolicy 用真 S0 实现。
+pipeline 输出经 _FakeTransport / _FakeSession 替身观察。
+仲裁/停用词/应和测试已随 Phase 5 移入 ghost 侧 HearingNucleus。
 """
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import AsyncIterable
-from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -16,18 +15,11 @@ import pytest
 from ghoshell_moss.contracts.asr import ASR, ASRResult
 
 from contracts.asr import TurnDecision, TurnPolicy
-from framework.mindflow.hearing_nucleus import ArbitrationPort, UtteranceSignal
-from framework.mindflow.hearing_nucleus.policy import (
-    InterjectDecision,
-    InterjectPolicy,
-    StopWordMatcher,
-)
 from framework.identity.attribution import (
     SpeakerAttribution,
     SpeakerAttributor,
     UtteranceAudio,
 )
-from framework.topics.utterance import UtteranceTopic
 from recognize.pipeline import ChunkReader, UtterancePipeline
 from recognize.turn_policy import SilenceThresholdPolicy
 
@@ -50,62 +42,24 @@ class _ScriptedASR(ASR):
         pass
 
 
-class _RecordingPort(ArbitrationPort):
-    """录调用序的端口替身(与 contracts suite selfcheck 同模式)。"""
+class _FakeTransport:
+    """记录 pub_topic 调用的替身——SpeechTopic 经此发布到 Zenoh。"""
 
     def __init__(self):
-        self.calls: list[str] = []
+        self.topics: list = []
 
-    async def user_turn_opened(self, utterance_id: str) -> None:
-        self.calls.append(f"opened:{utterance_id}")
-
-    async def user_turn_closed(self, utterance: UtteranceTopic, opening_logos: str, context=()) -> None:
-        self.calls.append(f"closed:{utterance.utterance_id}")
-
-    async def user_turn_abandoned(self, utterance_id: str, reason: str) -> None:
-        self.calls.append(f"abandoned:{utterance_id}:{reason}")
-
-    async def meta_command(self, cmd: str) -> None:
-        self.calls.append(f"meta:{cmd}")
-
-    async def interject(self, logos: str) -> None:
-        self.calls.append(f"interject:{logos}")
+    def pub_topic(self, topic) -> None:
+        self.topics.append(topic)
 
 
-class _SimpleStopWords(StopWordMatcher):
-    """简单子串匹配(与 production SubstringStopWordMatcher 同行为)。"""
-
-    def __init__(self, words: list[str]):
-        import re
-        self._words = words
-
-    def match(self, text: str) -> bool:
-        import re
-        cleaned = re.sub(r"[^一-鿿\w]", "", text).lower()
-        for w in self._words:
-            wc = re.sub(r"[^一-鿿\w]", "", w).lower()
-            if wc and wc in cleaned:
-                return True
-        return False
-
-
-class _FakeInterject(InterjectPolicy):
-    """固定节奏应和:每 3 秒触发一次。"""
+class _FakeSession:
+    """记录 add_signal 调用的替身——Signal 经此进 mindflow。"""
 
     def __init__(self):
-        self._count = 0
-        self._last_fire = 0.0
+        self.signals: list = []
 
-    def decide(self, *, speaking_seconds: float, ghost_state: str) -> InterjectDecision:
-        if speaking_seconds - self._last_fire >= 3.0:
-            self._last_fire = speaking_seconds
-            self._count += 1
-            return InterjectDecision(interject=True, logos="嗯")
-        return InterjectDecision(interject=False)
-
-    def reset(self) -> None:
-        self._count = 0
-        self._last_fire = 0.0
+    def add_signal(self, signal) -> None:
+        self.signals.append(signal)
 
 
 class _FakeAttributor(SpeakerAttributor):
@@ -156,9 +110,9 @@ class TestPipelineBasic:
 
     @pytest.mark.asyncio
     async def test_single_segment_finalizes(self):
-        """正常单 segment:ASR 出一个 final → pipeline 发 started+final。"""
-        topics: list[UtteranceTopic] = []
-        signals: list[UtteranceSignal] = []
+        """正常单 segment:ASR 出一个 final → pipeline 发 started+partial+final。"""
+        transport = _FakeTransport()
+        session = _FakeSession()
 
         asr = _ScriptedASR([
             ASRResult(text="今天天", is_final=False),
@@ -166,9 +120,9 @@ class TestPipelineBasic:
         ])
         pipeline = UtterancePipeline(
             asr=asr,
-            turn_policy=SilenceThresholdPolicy(0.1),  # 短阈值让测试不等待
-            on_topic=lambda t: (topics.append(t), None)[1] or asyncio.sleep(0),
-            on_signal=lambda s: (signals.append(s), None)[1] or asyncio.sleep(0),
+            turn_policy=SilenceThresholdPolicy(0.1),
+            transport=transport,
+            session=session,
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))
@@ -177,26 +131,23 @@ class TestPipelineBasic:
         assert result.kind == "final"
         assert "天气" in result.text
         # 验证事件顺序:started → partial → final
-        kinds = [t.kind for t in topics]
+        kinds = [s.metadata["utterance"]["kind"] for s in session.signals]
         assert kinds == ["started", "partial", "final"]
 
     @pytest.mark.asyncio
     async def test_abort_on_gate_closed(self):
         """gate close 边沿 set abort_event → pipeline 发 aborted。"""
-        topics: list[UtteranceTopic] = []
-
         asr = _ScriptedASR([
             ASRResult(text="今天天", is_final=False),
-            # 不发 final——模拟中途被中止
         ])
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(),
-            on_topic=lambda t: (topics.append(t), None)[1] or asyncio.sleep(0),
+            session=_FakeSession(),
         )
 
         abort = asyncio.Event()
-        abort.set()  # 提前置位
+        abort.set()
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(20)), abort_event=abort)
 
@@ -206,114 +157,16 @@ class TestPipelineBasic:
 
     @pytest.mark.asyncio
     async def test_no_text_aborts(self):
-        """空 final → aborted(no_text)。"""
-        topics: list[UtteranceTopic] = []
-
+        """空 final → 无声返回 None。"""
         asr = _ScriptedASR([ASRResult(text="", is_final=True)])
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(),
-            on_topic=lambda t: (topics.append(t), None)[1] or asyncio.sleep(0),
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(10)))
 
-        assert result is None  # 没 started 过,无声
-
-
-class TestPipelineArbitration:
-    """pipeline × ArbitrationPort 交互。"""
-
-    @pytest.mark.asyncio
-    async def test_turn_lifecycle_calls_port(self):
-        """started → user_turn_opened; final → user_turn_closed。"""
-        port = _RecordingPort()
-        asr = _ScriptedASR([
-            ASRResult(text="你好", is_final=True),
-        ])
-        pipeline = UtterancePipeline(
-            asr=asr,
-            turn_policy=SilenceThresholdPolicy(0.1),
-            arbitration=port,
-        )
-
-        await pipeline.run_once(_chunk_reader(_make_chunks(30)))
-
-        assert any("opened:" in c for c in port.calls)
-        # user_turn_closed 目前未调——finalize 不会自动调。
-        # 该调用由 app.py 在收到 final 后执行(SpeechTopic + closed)。
-
-    @pytest.mark.asyncio
-    async def test_stop_word_triggers_meta_command(self):
-        """partial 命中停止词 → meta_command("stop")。"""
-        port = _RecordingPort()
-        stop_words = _SimpleStopWords(["停下", "别说了"])
-        asr = _ScriptedASR([
-            ASRResult(text="快停下", is_final=False),
-            ASRResult(text="快停下吧", is_final=True),
-        ])
-        pipeline = UtterancePipeline(
-            asr=asr,
-            turn_policy=SilenceThresholdPolicy(0.1),
-            arbitration=port,
-            stop_words=stop_words,
-        )
-
-        await pipeline.run_once(_chunk_reader(_make_chunks(30)))
-
-        assert any("meta:stop" in c for c in port.calls), f"calls={port.calls}"
-
-    @pytest.mark.asyncio
-    async def test_interject_calls_port(self):
-        """说话超过应和阈值 → interject()。"""
-        port = _RecordingPort()
-        interject = _FakeInterject()
-        asr = _ScriptedASR([
-            ASRResult(text="我觉得这个事情是这样的，首先我们需要考虑", is_final=False),
-            ASRResult(text="我觉得这个事情是这样的，首先我们需要考虑很多方面", is_final=False),
-            ASRResult(text="我觉得这个事情是这样的，首先我们需要考虑很多方面的问题", is_final=True),
-        ])
-        pipeline = UtterancePipeline(
-            asr=asr,
-            turn_policy=SilenceThresholdPolicy(0.1),
-            arbitration=port,
-            interject=interject,
-        )
-
-        class _AlwaysInterject(InterjectPolicy):
-            def decide(self, *, speaking_seconds: float, ghost_state: str) -> InterjectDecision:
-                return InterjectDecision(interject=True, logos="嗯")
-            def reset(self) -> None:
-                pass
-
-        port2 = _RecordingPort()
-        pipeline2 = UtterancePipeline(
-            asr=asr,
-            turn_policy=SilenceThresholdPolicy(0.1),
-            arbitration=port2,
-            interject=_AlwaysInterject(),
-        )
-
-        await pipeline2.run_once(_chunk_reader(_make_chunks(30)))
-
-        assert any("interject" in c for c in port2.calls), f"calls={port2.calls}"
-
-    @pytest.mark.asyncio
-    async def test_abort_calls_abandoned(self):
-        """aborted → user_turn_abandoned。"""
-        port = _RecordingPort()
-        asr = _ScriptedASR([ASRResult(text="嗯", is_final=False)])
-        pipeline = UtterancePipeline(
-            asr=asr,
-            turn_policy=SilenceThresholdPolicy(),
-            arbitration=port,
-        )
-
-        abort = asyncio.Event()
-        abort.set()
-        await pipeline.run_once(_chunk_reader(_make_chunks(10)), abort_event=abort)
-
-        assert any("abandoned" in c for c in port.calls), f"calls={port.calls}"
+        assert result is None
 
 
 class TestPipelineAttribution:
@@ -396,13 +249,13 @@ class TestMultiSegmentTurn:
     @pytest.mark.asyncio
     async def test_two_segments_merged_into_one_turn(self):
         """两个 ASR segment 被 TurnPolicy 拼成一个 turn 的 final。"""
-        topics: list[UtteranceTopic] = []
+        session = _FakeSession()
 
         asr = _MultiSegmentASR(["今天天气", "怎么样"], chunks_per_segment=5)
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=_SlowReleasePolicy(release_on_segment=2),
-            on_topic=lambda t: (topics.append(t), None)[1] or asyncio.sleep(0),
+            session=session,
             silence_timeout=0.2,
         )
 
@@ -412,8 +265,7 @@ class TestMultiSegmentTurn:
         assert result.kind == "final"
         assert "今天天气" in result.text
         assert "怎么样" in result.text
-        # 只发了一次 started 和一次 final
-        kinds = [t.kind for t in topics]
+        kinds = [s.metadata["utterance"]["kind"] for s in session.signals]
         assert kinds.count("started") == 1
         assert kinds.count("final") == 1
 
@@ -449,7 +301,7 @@ class TestEquivalenceVerification:
     @pytest.mark.asyncio
     async def test_event_sequence_invariants(self):
         """事件序列不变式:started → partial* → final,恰好一个终态。"""
-        topics: list[UtteranceTopic] = []
+        session = _FakeSession()
 
         asr = _ScriptedASR([
             ASRResult(text="你好", is_final=False),
@@ -459,35 +311,27 @@ class TestEquivalenceVerification:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
-            on_topic=lambda t: (topics.append(t), None)[1] or asyncio.sleep(0),
+            session=session,
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))
 
-        # 不变式:恰好一个终态
         assert result is not None
         assert result.kind == "final"
-        # 不变式:started 在最前
-        kinds = [t.kind for t in topics]
+        kinds = [s.metadata["utterance"]["kind"] for s in session.signals]
         assert kinds[0] == "started", f"expected started first, got {kinds}"
-        # 不变式:final 在最后
         assert kinds[-1] == "final", f"expected final last, got {kinds}"
-        # 不变式:partial 在 started 和 final 之间
         for k in kinds[1:-1]:
             assert k == "partial", f"expected only partials between, got {k}"
-        # 不变式:final text 包含全部 partial 内容(全量替换语义)
         assert "你好吗今天" in result.text
 
     @pytest.mark.asyncio
     async def test_final_text_matches_asr_output(self):
         """final text = TurnPolicy 拼接的所有 segment 文本——不丢字。"""
-        topics: list[UtteranceTopic] = []
-
         asr = _ScriptedASR([ASRResult(text="完整的一句话", is_final=True)])
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
-            on_topic=lambda t: (topics.append(t), None)[1] or asyncio.sleep(0),
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))

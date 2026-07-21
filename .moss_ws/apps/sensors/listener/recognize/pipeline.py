@@ -1,12 +1,12 @@
 """UtterancePipeline——recognize 层单状态机。
 
-PCM 流入 → ASR 转写 → TurnPolicy 判停 → 声纹归因 → 双发 UtteranceTopic + Signal。
+PCM 流入 → ASR 转写 → TurnPolicy 判停 → 声纹归因 → 双发 SpeechTopic + Signal。
 
 替代旧 1157 行 listener/main.py 的 run_pipeline 千行循环。与旧循环的核心区别:
 - 回声防御:整体删除(AEC 在 capture 层物理解决)
 - 字幕/音量:不发(消费方自理)
 - 判停:归 TurnPolicy,ASR 后端纯 segment 供应商
-- 输出:UtteranceTopic(生命周期观测) + UtteranceSignal(仲裁输入),双发
+- 输出:SpeechTopic(Zenoh topic 总线) + UtteranceSignal(mindflow 信号总线),双发
 - 多 segment 拼装:TurnPolicy 判"未完"→ pipeline 继续启动新 ASR session 读后续音频
 """
 from __future__ import annotations
@@ -14,15 +14,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 import numpy as np
 
 from ghoshell_moss.contracts.asr import ASR
+from ghoshell_moss.topics.audio import SpeechTopic
 
 from contracts.asr import TurnPolicy
-from framework.mindflow.hearing_nucleus import ArbitrationPort, UtteranceSignal
-from framework.mindflow.hearing_nucleus.policy import InterjectPolicy, StopWordMatcher
+from framework.mindflow.hearing_nucleus import UtteranceSignal
 from framework.identity.attribution import SpeakerAttributor, UtteranceAudio
 from framework.topics.utterance import UtteranceTopic
 
@@ -32,9 +32,6 @@ _LOGGER = logging.getLogger("moss.hearing.recognize")
 
 # chunk 读取回调:返回下一块 int16 PCM,None=流结束
 ChunkReader = Callable[[], Awaitable[np.ndarray | None]]
-# 发布回调:app.py 注入 Matrix 发布能力
-TopicPublisher = Callable[[UtteranceTopic], Awaitable[None]]
-SignalEmitter = Callable[[UtteranceSignal], Awaitable[None]]
 
 # 默认值(议题3 定稿的 S0 基线参数)
 DEFAULT_SILENCE_TIMEOUT = 5.0       # 防丢失兜底
@@ -45,8 +42,8 @@ class UtterancePipeline:
     """识别层单状态机:空闲→听写中→收尾→空闲。
 
     层间只经 contracts/ 通信,不跨层 import。
-    policy 层组件(stop_words / interject / attributor)由 app.py 装配时注入,可选——
-    不传则对应功能关闭,纯转写。
+    声纹归因组件由装配时注入,可选——不传则跳过声纹,纯转写。
+    transport/session 可选(测试可不传),不传则跳过发布。
     """
 
     def __init__(
@@ -55,26 +52,23 @@ class UtterancePipeline:
         asr: ASR,
         turn_policy: TurnPolicy,
         attributor: SpeakerAttributor | None = None,
-        arbitration: ArbitrationPort | None = None,
-        stop_words: StopWordMatcher | None = None,
-        interject: InterjectPolicy | None = None,
-        on_topic: TopicPublisher | None = None,
-        on_signal: SignalEmitter | None = None,
+        transport: Any = None,
+        session: Any = None,
         channel: str = "primary",
+        stale_seconds: float = 3.0,
         silence_timeout: float = DEFAULT_SILENCE_TIMEOUT,
         attribution_timeout: float = DEFAULT_ATTRIBUTION_TIMEOUT,
     ):
         self._asr = asr
         self._turn_policy = turn_policy
         self._attributor = attributor
-        self._arbitration = arbitration
-        self._stop_words = stop_words
-        self._interject = interject
-        self._on_topic = on_topic
-        self._on_signal = on_signal
+        self._transport = transport
+        self._session = session
         self._channel = channel
+        self._stale_seconds = stale_seconds
         self._silence_timeout = silence_timeout
         self._attribution_timeout = attribution_timeout
+        self._logger = _LOGGER.getChild(channel)
 
     # -- public API --
 
@@ -96,12 +90,9 @@ class UtterancePipeline:
         """
         utterance_id = _new_id()
         self._turn_policy.reset()
-        if self._interject:
-            self._interject.reset()
 
         started = False
         ts_start = 0.0
-        stopped_fast = False
         held_audio: list[np.ndarray] = []  # 归因用音频
         last_activity = time.monotonic()
 
@@ -142,36 +133,17 @@ class UtterancePipeline:
                         if not started:
                             started = True
                             ts_start = time.time()
-                            await self._emit(UtteranceTopic(
+                            self._emit(UtteranceTopic(
                                 utterance_id=utterance_id, kind="started", text="",
                                 channel=self._channel,
                                 ts_start=ts_start, ts=ts_start,
                             ))
-                            if self._arbitration:
-                                await self._arbitration.user_turn_opened(utterance_id)
-
                         if result.text:
-                            await self._emit(UtteranceTopic(
+                            self._emit(UtteranceTopic(
                                 utterance_id=utterance_id, kind="partial",
                                 text=result.text, channel=self._channel,
                                 ts_start=ts_start, ts=time.time(),
                             ))
-
-                        # 停止词(partial 上做,最快响应;同 turn 只触发一次)
-                        if self._stop_words and result.text and not stopped_fast:
-                            if self._stop_words.match(result.text):
-                                stopped_fast = True
-                                if self._arbitration:
-                                    await self._arbitration.meta_command("stop")
-
-                        # 句中应和
-                        if self._interject and started and result.text:
-                            decision = self._interject.decide(
-                                speaking_seconds=time.time() - ts_start,
-                                ghost_state="",
-                            )
-                            if decision.interject and self._arbitration:
-                                await self._arbitration.interject(decision.logos)
                     else:
                         # -- SEGMENT FINAL --
                         segment_text = result.text
@@ -186,13 +158,11 @@ class UtterancePipeline:
                     # 后端无 partial 直接出 final
                     started = True
                     ts_start = time.time()
-                    await self._emit(UtteranceTopic(
+                    self._emit(UtteranceTopic(
                         utterance_id=utterance_id, kind="started", text="",
                         channel=self._channel,
                         ts_start=ts_start, ts=ts_start,
                     ))
-                    if self._arbitration:
-                        await self._arbitration.user_turn_opened(utterance_id)
 
                 decision = await self._turn_policy.on_segment(segment_text, time.time())
                 if decision.complete:
@@ -234,7 +204,7 @@ class UtterancePipeline:
         held_audio: list[np.ndarray],
         ts_start: float,
     ) -> UtteranceTopic:
-        """TurnPolicy 判定完成:声纹归因 → 发布 final。"""
+        """TurnPolicy 判定完成:声纹归因 → 发 SpeechTopic + Signal。"""
         speaker_id = ""
         speaker_name = ""
         speaker_status = "skipped"
@@ -257,6 +227,15 @@ class UtterancePipeline:
             except asyncio.TimeoutError:
                 _LOGGER.warning("Speaker attribution timed out for %s", utterance_id)
 
+        # ambient 匿名命名(cluster:N → 现场观众N+1)
+        if self._channel == "ambient" and not speaker_name:
+            sid = speaker_id or "unknown"
+            if sid.startswith("cluster:"):
+                idx = sid.rsplit(":", 1)[-1]
+                speaker_name = f"现场观众{int(idx) + 1}" if idx.isdigit() else "现场观众"
+            else:
+                speaker_name = "现场旁人"
+
         topic = UtteranceTopic(
             utterance_id=utterance_id,
             kind="final",
@@ -268,11 +247,29 @@ class UtterancePipeline:
             ts_start=ts_start,
             ts=time.time(),
         )
-        await self._emit(topic)
+
+        # SpeechTopic → Zenoh topic 总线
+        if self._transport is not None:
+            speech = SpeechTopic(
+                text=text,
+                speaker_id=speaker_id or "unknown",
+                speaker_name=speaker_name or "",
+                role="human",
+                timestamp=time.monotonic(),
+            )
+            if self._channel:
+                speech.meta.creator = f"listener/{self._channel}"
+            self._transport.pub_topic(speech)
+            self._logger.info("Published SpeechTopic: %s", text)
+
+        # UtteranceSignal → mindflow 信号总线
+        if self._session is not None:
+            signal = UtteranceSignal(utterance=topic)
+            self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
+
         return topic
 
     async def _abort(self, utterance_id: str, reason: str) -> UtteranceTopic:
-        """发布 aborted + 通知仲裁归还发言权。"""
         topic = UtteranceTopic(
             utterance_id=utterance_id,
             kind="aborted",
@@ -280,17 +277,19 @@ class UtterancePipeline:
             channel=self._channel,
             ts=time.time(),
         )
-        await self._emit(topic)
-        if self._arbitration:
-            await self._arbitration.user_turn_abandoned(utterance_id, reason)
+        self._logger.info("Utterance aborted: reason=%s", reason)
+
+        if self._session is not None:
+            signal = UtteranceSignal(utterance=topic)
+            self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
+
         return topic
 
-    async def _emit(self, topic: UtteranceTopic) -> None:
-        """双发 topic + signal(镜像)。"""
-        if self._on_topic:
-            await self._on_topic(topic)
-        if self._on_signal:
-            await self._on_signal(UtteranceSignal(utterance=topic))
+    def _emit(self, topic: UtteranceTopic) -> None:
+        """发 UtteranceSignal(started/partial → mindflow 信号总线)。"""
+        if self._session is not None:
+            signal = UtteranceSignal(utterance=topic)
+            self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
 
 
 def _new_id() -> str:

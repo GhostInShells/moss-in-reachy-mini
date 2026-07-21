@@ -33,7 +33,7 @@ import asyncio
 import sys
 from typing import Callable
 
-__all__ = ["MicGate", "start_hotkeys", "run_stdin_reader"]
+__all__ = ["MicGate"]
 
 # 状态常量。闸门开 ⟺ 状态 != MUTED。
 MUTED = "muted"
@@ -48,15 +48,30 @@ class MicGate:
     不消费 PCM) —— bool 赋值/读取 GIL 原子, 无锁。状态迁移只发生在
     asyncio 侧(apply), 无并发写。
 
-    mic-key-retirement 后不再发布 MicKeyTopic: 边沿检测由调用方(listener
-    的 _gate_loop)在 apply 前后对比 is_open 自行完成, 触发 gate_open_event
-    / gate_close_event。
+    封装 pynput 热键、stdin 控制台输入、事件同步、边沿回调, 调用方只看到:
+        gate = MicGate(logger, initial_open=...)
+        await gate.start()
+        await gate.wait_open()
+        gate.on_close(lambda: abort_event.set())
+        await gate.stop()
     """
 
     def __init__(self, logger, *, initial_open: bool):
         self._logger = logger
         self._state = OPEN if initial_open else MUTED
         self._open = initial_open
+        self._open_event = asyncio.Event()
+        self._close_event = asyncio.Event()
+        if initial_open:
+            self._open_event.set()
+        else:
+            self._close_event.set()
+        self._cmd_queue: asyncio.Queue[str] = asyncio.Queue()
+        self._tasks: list[asyncio.Task] = []
+        self._hotkey_listeners: list = []
+        self._on_close_cb: Callable[[], None] | None = None
+
+    # -- 状态机(向后兼容, 测试直接调用) --
 
     @property
     def is_open(self) -> bool:
@@ -69,7 +84,7 @@ class MicGate:
     def apply(self, cmd: str) -> None:
         """施加输入: open_key / mute_key / ptt_press / ptt_release。
 
-        真值表见模块 docstring。
+        真值表见模块 docstring。调用方也可通过 start() 让热键/stdin 间接触发。
         """
         old = self._state
         if cmd == "open_key":
@@ -79,8 +94,6 @@ class MicGate:
         elif cmd == "ptt_press":
             self._state = PTT_OPEN
         elif cmd == "ptt_release":
-            # 打穿常开: 松开就是静音, 不管麦是谁打开的(顺带当快速关麦)。
-            # MUTED 态收到 release 是防御分支(去重失效时), 原地不动。
             self._state = MUTED
         else:
             self._logger.warning("[mic_gate] unknown command %r ignored", cmd)
@@ -92,6 +105,51 @@ class MicGate:
                 "[mic_gate] %s --%s--> %s (gate %s)",
                 old, cmd, self._state, "open" if self._open else "closed",
             )
+
+    # -- 封装 API(替代 main.py 的手工接线) --
+
+    async def start(self) -> None:
+        """启动热键监听 + stdin reader + 内部状态机 task。"""
+        loop = asyncio.get_running_loop()
+
+        def _emit(cmd: str) -> None:
+            loop.call_soon_threadsafe(self._cmd_queue.put_nowait, cmd)
+
+        async def _gate_loop() -> None:
+            while True:
+                cmd = await self._cmd_queue.get()
+                was_open = self._open
+                self.apply(cmd)
+                if self._open != was_open:
+                    if self._open:
+                        self._open_event.set()
+                        self._close_event.clear()
+                    else:
+                        self._close_event.set()
+                        self._open_event.clear()
+                        if self._on_close_cb is not None:
+                            self._on_close_cb()
+
+        self._hotkey_listeners = start_hotkeys(_emit, self._logger)
+        self._tasks = [
+            asyncio.create_task(_gate_loop()),
+            asyncio.create_task(run_stdin_reader(_emit, self._logger)),
+        ]
+
+    async def wait_open(self) -> None:
+        """阻塞直到闸门开启。"""
+        await self._open_event.wait()
+
+    def on_close(self, cb: Callable[[], None] | None) -> None:
+        """注册(或清除)关闸边沿回调。再次调用替换前一次注册。"""
+        self._on_close_cb = cb
+
+    def stop(self) -> None:
+        """取消所有内部 task + 停止热键监听。"""
+        for task in self._tasks:
+            task.cancel()
+        for listener in self._hotkey_listeners:
+            listener.stop()
 
 
 def start_hotkeys(emit: Callable[[str], None], logger) -> list:
