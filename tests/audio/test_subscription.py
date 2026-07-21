@@ -43,6 +43,9 @@ class _TestMixer(AudioMixer):
     def _output_to_hardware(self, mixed: np.ndarray) -> None:
         pass  # Test doesn't need hardware output.
 
+    def _audio_backend(self):  # type: ignore[no-untyped-def]
+        return True  # dummy truthy to bypass hardware check in _loop
+
     def _logger_warning(self, *args, **kwargs) -> None:
         pass  # Suppress log noise.
 

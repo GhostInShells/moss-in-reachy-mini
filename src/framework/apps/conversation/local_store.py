@@ -127,8 +127,11 @@ class LocalConversation(Conversation):
             result.append(moment)
         return result
 
-    def save(self, compact: bool | None = None) -> asyncio.Future[ConversationMeta]:
-        loop = asyncio.get_event_loop()
+    def save(self, compact: bool | None = None) -> asyncio.Future[ConversationMeta] | ConversationMeta:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return self._sync_save()
         return loop.run_in_executor(None, self._sync_save)
 
     def _sync_save(self) -> ConversationMeta:
