@@ -19,8 +19,15 @@ from framework.identity.attribution import (
     SpeakerAttributor,
     UtteranceAudio,
 )
+from listener_config import ListenerConfig
 from recognize.pipeline import ChunkReader, UtterancePipeline
 from recognize.turn_policy import SilenceThresholdPolicy
+
+
+def _cfg(**overrides) -> ListenerConfig:
+    """测试用 ListenerConfig, 默认静音/归属超时极短。"""
+    defaults = {"silence_timeout": 0.1, "attribution_timeout": 0.1}
+    return ListenerConfig(**(defaults | overrides))
 
 
 # -- 测试替身 --
@@ -120,6 +127,8 @@ class TestPipelineBasic:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(),
+            source="test",
             transport=transport,
             session=session,
         )
@@ -140,6 +149,8 @@ class TestPipelineBasic:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(),
+            config=_cfg(),
+            source="test",
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(10)))
@@ -157,6 +168,8 @@ class TestPipelineAttribution:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(),
+            source="test",
             attributor=_FakeAttributor(),
         )
 
@@ -233,8 +246,9 @@ class TestMultiSegmentTurn:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=_SlowReleasePolicy(release_on_segment=2),
+            config=_cfg(silence_timeout=0.2),
+            source="test",
             session=session,
-            silence_timeout=0.2,
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(30)))
@@ -254,7 +268,8 @@ class TestMultiSegmentTurn:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=_SlowReleasePolicy(release_on_segment=99),  # 永远不会自发释放
-            silence_timeout=0.1,
+            config=_cfg(silence_timeout=0.1),
+            source="test",
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(20)))
@@ -289,6 +304,8 @@ class TestEquivalenceVerification:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(),
+            source="test",
             session=session,
         )
 
@@ -310,6 +327,8 @@ class TestEquivalenceVerification:
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(),
+            source="test",
         )
 
         result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))

@@ -17,7 +17,7 @@ from framework.identity.attribution.embedding import (
     SpeakerEmbeddingBackend,
     trim_to_voiced,
 )
-from framework.identity.attribution.service import SpeakerIdentityService
+from framework.identity.attribution.service import VoiceprintSpeakerAttributor
 from framework.identity.attribution.speaker_index import (
     CLUSTER_THRESHOLD,
     VERIFY_THRESHOLD,
@@ -42,7 +42,7 @@ __all__ = [
     "CLUSTER_THRESHOLD",
     "VERIFY_THRESHOLD",
     "SpeakerIndex",
-    "SpeakerIdentityService",
+    "VoiceprintSpeakerAttributor",
     "NullVoiceprintRepository",
     "VoiceprintProfile",
     "VoiceprintRepository",

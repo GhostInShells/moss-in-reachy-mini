@@ -8,7 +8,11 @@ description: listener main.py 重构:main 嵌套太深(main→gather→pipeline�
 milestone: null
 priority: P1
 status: completed
-status_note: 所有步骤已交付，main.py 简化为 ~100 行步骤式结构
+status_note: '2026-07-21 深度简化: run_pipeline 消除→main 内直接装配+run; Pipeline 自持
+  stream/ASR/gate/read_chunk 生命周期,run() 零参数; _create_asr_backend 去耦合
+  PersonRegistry→hotwords 外部构建传入; SpeakerIdentityService→VoiceprintSpeakerAttributor
+  显式继承 SpeakerAttributor; unique_id 删除; ListenerConfig 新增 stale_seconds/
+  silence_timeout 字段; Pipeline 收 config 替代散 float 参数。76 绿。'
 title: Listener Main Simplify
 updated: '2026-07-21'
 ---
@@ -404,12 +408,55 @@ async def read_chunk():
 
 ### 最终 main.py 状态
 
-- `main()`: ~100 行，全局装配(identity/ECAPA/gate) + `asyncio.gather(run_pipeline(...))`
-- `run_pipeline()`: ~110 行，清晰两段式——前半装配(PCM stream/ASR/pipeline)，后半 `while True` 主循环
-- 测试: 60 passed
+- `main()`: ~120 行，共享资源初始化(identity/hotwords/ECAPA/gate) + 装配循环 + `asyncio.gather(*(p.run() for p in pipelines))`
+- **`run_pipeline` 已消除**——装配和运行全部在 `main()` 内，不经过独立函数
+- `UtterancePipeline.run()`: 零参数自循环，内部采样 `gate.is_open`、构造 `read_chunk`
+- 测试: 76 passed
+
+### 深度简化(2026-07-21，本日交付)
+
+在原 Step 1-11 基础上，进一步消除剩余的间接层:
+
+**消除 `run_pipeline` 函数。** `main()` 内直接用 `_run_source` 闭包→进一步发现 Pipeline 应该自己持有 stream/ASR/gate 生命周期，闭包也不需要。最终:
+
+```python
+# 装配
+for source in listener_cfg.sources:
+    asr = _create_asr_backend(...)
+    p = UtterancePipeline(asr=asr, config=listener_cfg, source=source, ..., gate=gate)
+    await p.__aenter__()
+    pipelines.append(p)
+
+# 运行
+await asyncio.gather(*(p.run() for p in pipelines))
+```
+
+**`UtterancePipeline` 自持生命周期:**
+- `__init__`: 通过 `session.get_stream()` 订阅 PCM 流，持有 gate 引用
+- `__aenter__`/`__aexit__`: 管理 stream + ASR 生命周期
+- `run()`: 零参数——内部 `self._gate.is_open` 快照 deliberate，`_make_reader()` 构造 read_chunk
+- `run_once(read_chunk, *, deliberate)`: 不变，测试继续用
+
+**`_create_asr_backend` 去耦合 PersonRegistry:**
+- 签名从 `(backend, cfg_store, logger, person_registry, resolve_name)` → `(backend, cfg_store, hotwords, logger)`
+- 热词构建（PersonRegistry 人名 + asr_hotwords.yml 合并去重）上移到 `main()` 共享资源初始化区
+- `resolve_name` 不再穿透 ASR 工厂
+
+**`SpeakerIdentityService` → `VoiceprintSpeakerAttributor`:**
+- 显式继承 `SpeakerAttributor` ABC，不再鸭子类型
+- 类名反映本质：声纹归因器，不是模糊的"服务"
+
+**`ListenerConfig` 收编散落常量:**
+- 新增 `stale_seconds`(默认 3.0) 和 `silence_timeout`(默认 5.0)
+- Pipeline 收 `config: ListenerConfig` 替代散 float 参数
+
+**删除冗余:**
+- `unique_id` import 删除(`VoiceprintSpeakerAttributor` 自己生成 session_id)
+- `SpeakerAttributor` import 删除(不再有 `run_pipeline` 签名需要它)
 
 ### 关键架构决定
 
-- **不做 Assembly dataclass**: 当前全局装配对象数量可控(6 个)，抽象收益不足以抵消"又多一个概念要学"的成本。等 identity 子系统封装时自然形成 Assembly
+- **不做 Assembly dataclass**: Pipeline 自己持有全部生命周期后，Assembly 对象的必要性消失——`main()` 里的装配循环就是天然的 assembly
 - **v2 自描述 PCM 包**: `_unpack_pcm` 从包 meta 取 rate/channels/dtype，listener 不再需要知道 audio_capture 的采样率配置，两端解耦
 - **`_pcm.py` 命名**: 下划线前缀表示 listener 内部模块，不对外暴露
+- **Pipeline 持有 gate 而非 `is_deliberate` 回调**: gate 是 listener 级共享对象，Pipeline 持有引用直接读 `gate.is_open`，比每轮传 lambda 更直接

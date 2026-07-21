@@ -15,7 +15,7 @@ from framework.identity.attribution import (
     NullEmbeddingBackend,
     NullVoiceprintRepository,
     SpeakerEmbeddingBackend,
-    SpeakerIdentityService,
+    VoiceprintSpeakerAttributor,
     SpeakerIndex,
     VoiceprintProfile,
     trim_to_voiced,
@@ -176,7 +176,7 @@ class TestSpeakerIndexMerge:
 
 
 # =====================================================================
-# SpeakerIdentityService —— 端到端薄聚合 + unknown 门(#5)
+# VoiceprintSpeakerAttributor —— 端到端薄聚合 + unknown 门(#5)
 # =====================================================================
 class FakeBackend(SpeakerEmbeddingBackend):
     """把 utterance 首样本值映射到一个固定方向当"说话人"。过短返回 None。"""
@@ -199,18 +199,18 @@ def _utt(tag: int, dur: float = 1.0) -> UtteranceAudio:
 
 class TestService:
     def test_null_backend_is_unknown(self):
-        svc = SpeakerIdentityService(NullEmbeddingBackend())
+        svc = VoiceprintSpeakerAttributor(NullEmbeddingBackend())
         attr = svc.attribute(_utt(0))
         assert attr.is_unknown
         assert attr.speaker_id == "unknown"
 
     def test_short_utterance_is_unknown(self):
-        svc = SpeakerIdentityService(FakeBackend(), session_id="s1")
+        svc = VoiceprintSpeakerAttributor(FakeBackend(), session_id="s1")
         attr = svc.attribute(_utt(0, dur=0.1))  # < MIN_VOICED_SEC
         assert attr.is_unknown
 
     def test_end_to_end_clustering(self):
-        svc = SpeakerIdentityService(FakeBackend(), session_id="s1")
+        svc = VoiceprintSpeakerAttributor(FakeBackend(), session_id="s1")
         a1 = svc.attribute(_utt(0))
         a2 = svc.attribute(_utt(0))
         b = svc.attribute(_utt(1))
@@ -219,7 +219,7 @@ class TestService:
         assert a1.speaker_id.startswith("cluster:s1:")
 
     def test_reset_session_changes_id(self):
-        svc = SpeakerIdentityService(FakeBackend(), session_id="s1")
+        svc = VoiceprintSpeakerAttributor(FakeBackend(), session_id="s1")
         assert svc.session_id == "s1"
         svc.reset_session("s2")
         assert svc.session_id == "s2"

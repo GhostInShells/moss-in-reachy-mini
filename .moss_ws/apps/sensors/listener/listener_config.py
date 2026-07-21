@@ -30,6 +30,14 @@ class ListenerConfig(ConfigType):
         default=0.5,
         description="ECAPA 声纹归属超时(秒)。超时退回 unknown, 不阻塞 SpeechTopic 发布。",
     )
+    stale_seconds: float = Field(
+        default=3.0,
+        description="UtteranceSignal stale 超时(秒)。超过此窗口的信号被 mindflow 丢弃。",
+    )
+    silence_timeout: float = Field(
+        default=5.0,
+        description="静音防丢失兜底(秒)。持续静音超此阈值强制结束当前 utterance。",
+    )
     deliberate_mode: Literal["ptt", "always_open", "free_talk"] = Field(
         default="ptt",
         description="deliberate 判定模式: ptt=启动静音按住说话(隐私安全默认); "

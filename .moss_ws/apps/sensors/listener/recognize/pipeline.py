@@ -8,6 +8,9 @@ PCM 流入 → ASR 转写 → TurnPolicy 判停 → 声纹归因 → 双发 Spee
 - 判停:归 TurnPolicy,ASR 后端纯 segment 供应商
 - 输出:SpeechTopic(Zenoh topic 总线) + UtteranceSignal(mindflow 信号总线),双发
 - 多 segment 拼装:TurnPolicy 判"未完"→ pipeline 继续启动新 ASR session 读后续音频
+
+Pipeline 持有自己的 stream、ASR、gate。run() 零参数自循环。
+run_once 仍接受外部 ChunkReader(测试用)。
 """
 from __future__ import annotations
 
@@ -21,29 +24,25 @@ import numpy as np
 from ghoshell_moss.contracts.asr import ASR
 from ghoshell_moss.topics.audio import SpeechTopic
 
+from _pcm import _resample, _unpack_pcm
 from contracts.asr import TurnPolicy
 from framework.mindflow.hearing_nucleus import UtteranceSignal
 from framework.identity.attribution import SpeakerAttributor, UtteranceAudio
 from framework.topics.utterance import UtteranceTopic
+from listener_config import ListenerConfig
 
-__all__ = ["UtterancePipeline"]
+__all__ = ["ChunkReader", "UtterancePipeline"]
 
 _LOGGER = logging.getLogger("moss.hearing.recognize")
 
-# chunk 读取回调:返回下一块 int16 PCM,None=流结束
 ChunkReader = Callable[[], Awaitable[np.ndarray | None]]
-
-# 默认值(议题3 定稿的 S0 基线参数)
-DEFAULT_SILENCE_TIMEOUT = 5.0       # 防丢失兜底
-DEFAULT_ATTRIBUTION_TIMEOUT = 0.8   # 声纹归因最多等 800ms
 
 
 class UtterancePipeline:
     """识别层单状态机:空闲→听写中→收尾→空闲。
 
-    层间只经 contracts/ 通信,不跨层 import。
-    声纹归因组件由装配时注入,可选——不传则跳过声纹,纯转写。
-    transport/session 可选(测试可不传),不传则跳过发布。
+    session 非 None 时:自持 stream 订阅 + ASR 生命周期,run() 自循环。
+    session=None 时:纯状态机,run_once() 需外部 ChunkReader(测试用)。
     """
 
     def __init__(
@@ -51,13 +50,12 @@ class UtterancePipeline:
         *,
         asr: ASR,
         turn_policy: TurnPolicy,
+        config: ListenerConfig,
+        source: str,
         attributor: SpeakerAttributor | None = None,
         transport: Any = None,
         session: Any = None,
-        source: str = "",
-        stale_seconds: float = 3.0,
-        silence_timeout: float = DEFAULT_SILENCE_TIMEOUT,
-        attribution_timeout: float = DEFAULT_ATTRIBUTION_TIMEOUT,
+        gate: Any = None,
     ):
         self._asr = asr
         self._turn_policy = turn_policy
@@ -65,12 +63,46 @@ class UtterancePipeline:
         self._transport = transport
         self._session = session
         self._source = source
-        self._stale_seconds = stale_seconds
-        self._silence_timeout = silence_timeout
-        self._attribution_timeout = attribution_timeout
-        self._logger = _LOGGER.getChild(source or "pipeline")
+        self._gate = gate
+        self._stale_seconds = config.stale_seconds
+        self._silence_timeout = config.silence_timeout
+        self._attribution_timeout = config.attribution_timeout
+        self._logger = _LOGGER.getChild(source)
+
+        self._stream = None
+        _get_stream = getattr(session, "get_stream", None)
+        if _get_stream is not None:
+            self._stream = _get_stream(f"audio/pcm/{source}", maxsize=128)
+
+    # -- lifecycle --
+
+    async def __aenter__(self):
+        if self._stream is not None:
+            await self._stream.__aenter__()
+        return self
+
+    async def __aexit__(self, *args):
+        if self._stream is not None:
+            await self._stream.__aexit__(None, None, None)
+        await self._asr.close()
 
     # -- public API --
+
+    async def run(self) -> None:
+        """消费自身 stream 直到 CancelledError,逐句 try/except。"""
+        assert self._stream is not None, "run() requires session"
+        read_chunk = self._make_reader()
+        while True:
+            try:
+                deliberate = self._gate.is_open if self._gate is not None else True
+                await self.run_once(read_chunk, deliberate=deliberate)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._logger.exception(
+                    "Recognition failed for this utterance, dropping (pipeline stays up)"
+                )
+                await asyncio.sleep(1.0)
 
     async def run_once(
         self,
@@ -83,10 +115,8 @@ class UtterancePipeline:
         一个 turn 可能跨多个 ASR segment(TurnPolicy 持住拼装),pipeline 内部
         自动启动多轮 ASR session,调用方只看到一个最终结果。
 
-        :param read_chunk: 异步读 PCM 块的回调(通常是 consumer.read 的绑定)。
-            int16 numpy 数组;返回 None 表示流结束。
-        :param deliberate: UtteranceSignal.deliberate 标签,由 gate.is_open 快照。
-            true=打断+回应, false=旁听 side-buffer。
+        :param read_chunk: 异步读 PCM 块的回调。int16 numpy 数组;None=流结束。
+        :param deliberate: UtteranceSignal.deliberate 标签。
         :returns: 终态 UtteranceTopic(kind=final|aborted);无语音时返回 None。
         """
         self._deliberate = deliberate
@@ -95,12 +125,11 @@ class UtterancePipeline:
 
         started = False
         ts_start = 0.0
-        held_audio: list[np.ndarray] = []  # 归因用音频
+        held_audio: list[np.ndarray] = []
         last_activity = time.monotonic()
 
         try:
             while True:
-                # -- 段间静音检查:TurnPolicy 防丢失兜底 --
                 silence = time.monotonic() - last_activity
                 if silence >= self._silence_timeout:
                     decision = await self._turn_policy.on_silence(silence)
@@ -112,23 +141,19 @@ class UtterancePipeline:
                         return await self._abort(utterance_id, "silence_timeout")
                     return None
 
-                # -- 尝试读一块音频,流耗尽则跳到静音裁决 --
                 peek = await read_chunk()
                 if peek is None:
-                    # 流已结束:直接走静音裁决(下次循环 silence>=timeout 即触发)
                     if not started:
                         return None
                     await asyncio.sleep(0.05)
                     continue
                 held_audio.append(peek)
 
-                # -- 启动新 ASR session,消费音频直到后端切出一个 segment --
                 segment_text = ""
                 async for result in self._asr.recognize(self._iter_rest(read_chunk, peek, held_audio)):
                     last_activity = time.monotonic()
 
                     if not result.is_final:
-                        # -- PARTIAL --
                         if not started:
                             started = True
                             ts_start = time.time()
@@ -144,17 +169,13 @@ class UtterancePipeline:
                                 ts_start=ts_start, ts=time.time(),
                             ))
                     else:
-                        # -- SEGMENT FINAL --
                         segment_text = result.text
-                        break  # 退出 ASR 循环,进入 TurnPolicy 裁决
+                        break
 
-                # -- TurnPolicy 裁决 --
                 if not segment_text:
-                    # ASR 消费了音频但未产出文本(纯静音/噪声)→ 继续读下一块
                     continue
 
                 if not started:
-                    # 后端无 partial 直接出 final
                     started = True
                     ts_start = time.time()
                     self._emit(UtteranceTopic(
@@ -168,7 +189,6 @@ class UtterancePipeline:
                     return await self._finalize(
                         utterance_id, decision.text, held_audio, ts_start,
                     )
-                # TurnPolicy 说没完 → while 继续,下一轮 ASR session
 
         except asyncio.CancelledError:
             raise
@@ -180,14 +200,19 @@ class UtterancePipeline:
 
     # -- private --
 
+    def _make_reader(self) -> ChunkReader:
+        async def read_chunk():
+            try:
+                sample = await self._stream.__anext__()
+            except StopAsyncIteration:
+                return None
+            samples, rate = _unpack_pcm(sample.payload)
+            return _resample(samples, rate)
+        return read_chunk
+
     async def _iter_rest(
         self, read_chunk: ChunkReader, first: np.ndarray, held_audio: list[np.ndarray],
     ):
-        """从已读的第一块 + read_chunk 续读创建 ASR session 的音频迭代器。
-
-        每次 ASR session 创建一个新的迭代器——这样 TurnPolicy 判"未完"时,
-        下一轮 ASR session 继续从同一个 read_chunk 源读后续音频。
-        """
         yield first
         while True:
             chunk = await read_chunk()
@@ -203,7 +228,6 @@ class UtterancePipeline:
         held_audio: list[np.ndarray],
         ts_start: float,
     ) -> UtteranceTopic:
-        """TurnPolicy 判定完成:声纹归因 → 发 SpeechTopic + Signal。"""
         speaker_id = ""
         speaker_name = ""
         speaker_status = "skipped"
@@ -238,7 +262,6 @@ class UtterancePipeline:
             ts=time.time(),
         )
 
-        # SpeechTopic → Zenoh topic 总线
         if self._transport is not None:
             speech = SpeechTopic(
                 text=text,
@@ -252,7 +275,6 @@ class UtterancePipeline:
             self._transport.pub_topic(speech)
             self._logger.info("Published SpeechTopic: %s", text)
 
-        # UtteranceSignal → mindflow 信号总线
         if self._session is not None:
             signal = UtteranceSignal(utterance=topic, deliberate=self._deliberate)
             self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
@@ -276,7 +298,6 @@ class UtterancePipeline:
         return topic
 
     def _emit(self, topic: UtteranceTopic) -> None:
-        """发 UtteranceSignal(started/partial → mindflow 信号总线)。"""
         if self._session is not None:
             signal = UtteranceSignal(utterance=topic, deliberate=self._deliberate)
             self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))

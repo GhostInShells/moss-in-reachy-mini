@@ -8,7 +8,7 @@ listener 只负责 ASR + 声纹 + 话题发布 + UtteranceSignal 信号发布。
 
 deliberate-speech-model: 所有音频源平等对待，按 listener.yml 的 sources 列表
 订阅 audio/pcm/{source} 流；ECAPA 声纹模型全进程共享一份(embed 加锁串行)，
-匿名聚类仍按 source 独立(每 pipeline 一个 SpeakerIdentityService)。
+匿名聚类仍按 source 独立(每 pipeline 一个 VoiceprintSpeakerAttributor)。
 
 The backend is selected at startup by listener.yml asr_backend:
   - funasr     (default) — self-hosted Fun-ASR-Nano streaming WS (LAN).
@@ -30,7 +30,6 @@ import dotenv
 from ghoshell_moss.contracts.asr import ASR
 from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_moss.core.blueprint.mindflow import unique_id
 from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 
 from recognize.backends import (
@@ -46,14 +45,13 @@ from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.identity.attribution import (
     NullEmbeddingBackend,
     SpeakerEmbeddingBackend,
-    SpeakerIdentityService,
     UtteranceAudio,
+    VoiceprintSpeakerAttributor,
     VoiceprintStore,
 )
 
 from policy.asr_hotwords import AsrHotwordsConfig
 
-from _pcm import _resample, _unpack_pcm
 from recognize.pipeline import UtterancePipeline
 from recognize.turn_policy import SilenceThresholdPolicy
 
@@ -64,9 +62,8 @@ class _SourcePrefixLogger(logging.LoggerAdapter):
 
 
 class _SerializedEmbeddingBackend(SpeakerEmbeddingBackend):
-    """embed 加锁串行的包装: 多 pipeline 经 asyncio.to_thread 并发调声纹归属,
-    而 torch 模块不保证并发安全 —— 竞争发生在 worker 线程间, 故用 threading.Lock。
-    """
+    """embed 加锁串行: 多 pipeline 经 asyncio.to_thread 并发调声纹归属,
+    torch 模块不保证并发安全, 故用 threading.Lock。"""
 
     def __init__(self, delegate: SpeakerEmbeddingBackend):
         self._delegate = delegate
@@ -85,33 +82,18 @@ def _create_asr_backend(
     *,
     backend: str,
     cfg_store: YamlConfigStore,
+    hotwords: list[str],
     logger,
-    person_registry: PersonRegistry,
-    resolve_name,
 ) -> ASR:
-    """根据配置选择 ASR 后端: funasr (LAN streaming) 或 volcengine (cloud)。
-
-    两后端共享同一份 hotwords(已注册人名 + asr_hotwords.yml),内部构造。
+    """ASR 后端工厂: funasr (LAN streaming) 或 volcengine (cloud)。
+    热词由调用方构建好传入——不感知 PersonRegistry/resolve_name。
     """
-    hotwords: list[str] = []
-    for ref in person_registry.list(enabled_only=True):
-        name = resolve_name(ref.person_id)
-        if name:
-            hotwords.append(name)
-    hotwords.extend(cfg_store.get(AsrHotwordsConfig).words)
-    hotwords = list(dict.fromkeys(hotwords))
-    logger.info("Hotwords (%d): %s", len(hotwords), ", ".join(hotwords))
-
     if backend == "funasr":
         from recognize.backends import FunASRConfig, FunASRWebSocket
 
         config = cfg_store.get(FunASRConfig)
         logger.info("ASR backend: funasr (LAN streaming)")
-        return FunASRWebSocket(
-            config=config,
-            hotwords=hotwords,
-            logger=logger,
-        )
+        return FunASRWebSocket(config=config, hotwords=hotwords, logger=logger)
 
     volcengine_config = ContextualVolcengineASRConfig(
         sample_rate=16000,
@@ -130,7 +112,7 @@ async def main(matrix: Matrix) -> None:
 
     cfg_store = YamlConfigStore(matrix.cell_workspace.configs())
 
-    # -- listener.yml: 部署级开关(订阅源列表/ASR 后端) --
+    # -- listener.yml --
     listener_cfg = cfg_store.get_or_create(ListenerConfig())
     base_logger.info(
         "listener config: sources=%s asr_backend=%s",
@@ -138,16 +120,24 @@ async def main(matrix: Matrix) -> None:
         listener_cfg.asr_backend,
     )
 
-    sources = listener_cfg.sources
-
-    # -- identity(人名解析), 各 pipeline 只读共享 --
+    # -- identity --
     identity_storage = matrix.workspace.runtime().sub_storage("identity")
     person_registry = PersonRegistry(identity_storage)
     profile_store = ProfileStore(identity_storage)
     voiceprint_store = VoiceprintStore(identity_storage, person_registry)
     identity_service = IdentityService(profile_store, registry=person_registry)
 
-    # -- speaker attribution (ECAPA 声纹): 全进程只加载一份 --
+    # -- hotwords --
+    hotwords: list[str] = []
+    for ref in person_registry.list(enabled_only=True):
+        name = identity_service.resolve_name(ref.person_id)
+        if name:
+            hotwords.append(name)
+    hotwords.extend(cfg_store.get(AsrHotwordsConfig).words)
+    hotwords = list(dict.fromkeys(hotwords))
+    base_logger.info("Hotwords (%d): %s", len(hotwords), ", ".join(hotwords))
+
+    # -- ECAPA --
     speaker_model_dir = (
         matrix.workspace.runtime().sub_storage("models").sub_storage("speaker").abspath()
     )
@@ -163,9 +153,7 @@ async def main(matrix: Matrix) -> None:
         speaker_backend = NullEmbeddingBackend()
     shared_backend = _SerializedEmbeddingBackend(speaker_backend)
 
-    attr_timeout = listener_cfg.attribution_timeout
-
-    # -- mic gate (listener 级共享, 所有 source pipeline 共同服从) --
+    # -- mic gate --
     gate = MicGate(
         logger=base_logger,
         initial_open=(listener_cfg.deliberate_mode != "ptt"),
@@ -177,125 +165,39 @@ async def main(matrix: Matrix) -> None:
         listener_cfg.deliberate_mode, gate.state,
     )
 
-    try:
-        await asyncio.gather(
-            *(
-                run_pipeline(
-                    matrix=matrix,
-                    source=source,
-                    listener_cfg=listener_cfg,
-                    cfg_store=cfg_store,
-                    logger=_SourcePrefixLogger(base_logger, {"source": source}),
-                    stale_seconds=3.0,
-                    attribution_timeout=attr_timeout,
-                    speaker_service=SpeakerIdentityService(
-                        shared_backend, repo=voiceprint_store, session_id=unique_id()
-                    ),
-                    person_registry=person_registry,
-                    resolve_name=identity_service.resolve_name,
-                    gate=gate,
-                )
-                for source in sources
-            ),
-            return_exceptions=True,
+    # -- 装配: 每个 source 一条 pipeline(自持 stream/ASR/gate 生命周期) --
+    pipelines: list[UtterancePipeline] = []
+    for source in listener_cfg.sources:
+        logger = _SourcePrefixLogger(base_logger, {"source": source})
+        asr = _create_asr_backend(
+            backend=listener_cfg.asr_backend.strip().lower(),
+            cfg_store=cfg_store,
+            hotwords=hotwords,
+            logger=logger,
         )
+        pipeline = UtterancePipeline(
+            asr=asr,
+            turn_policy=SilenceThresholdPolicy(),
+            config=listener_cfg,
+            source=source,
+            attributor=VoiceprintSpeakerAttributor(
+                shared_backend, repo=voiceprint_store
+            ),
+            transport=MatrixAudioTransport(matrix=matrix),
+            session=matrix.session,
+            gate=gate,
+        )
+        await pipeline.__aenter__()
+        pipelines.append(pipeline)
+
+    # -- 运行: 所有 pipeline 并发 run --
+    try:
+        await asyncio.gather(*(p.run() for p in pipelines))
     finally:
+        for p in pipelines:
+            await p.__aexit__(None, None, None)
         gate.stop()
     base_logger.info("Listener app stopped")
-
-
-async def run_pipeline(
-    *,
-    matrix: Matrix,
-    source: str,
-    listener_cfg: ListenerConfig,
-    cfg_store: YamlConfigStore,
-    logger,
-    stale_seconds: float,
-    attribution_timeout: float,
-    speaker_service: SpeakerIdentityService,
-    person_registry: PersonRegistry,
-    resolve_name,
-    gate: MicGate | None = None,
-) -> None:
-    """一条 source pipeline: 订阅 audio/pcm/{source} → ASR → SpeechTopic/UtteranceSignal。
-
-    deliberate-speech-model: 所有音频源平等，不做 role 区分。闸门为 listener 级共享，
-    所有 source pipeline 共同服从同一个闸门——gate.is_open 决定 deliberate 标签，
-    PCM 持续消费不做截断。gate 关时 utterance 标 deliberate=false 进 side-buffer。
-    声纹匿名聚类按 source 独立。
-    """
-    stream_key = f"audio/pcm/{source}"
-    logger.info("Listener source=%s (subscribing %s)", source, stream_key)
-    stream = matrix.session.get_stream(stream_key, maxsize=128)
-    await stream.__aenter__()
-
-    # -- ASR backend selection (all implement the ASR contract) --
-    backend = listener_cfg.asr_backend.strip().lower()
-    asr = _create_asr_backend(
-        backend=backend, cfg_store=cfg_store, logger=logger,
-        person_registry=person_registry, resolve_name=resolve_name,
-    )
-
-    # -- transport for SpeechTopic publishing only (PCM stream is stream above) --
-    pub_transport = MatrixAudioTransport(matrix=matrix)
-
-    pipeline = UtterancePipeline(
-        asr=asr,
-        turn_policy=SilenceThresholdPolicy(),
-        attributor=speaker_service,
-        transport=pub_transport,
-        session=matrix.session,
-        source=source,
-        stale_seconds=stale_seconds,
-        silence_timeout=5.0,
-        attribution_timeout=attribution_timeout,
-    )
-
-    # -- main recognition loop --
-    try:
-        while True:
-            logger.info("Waiting for speech...")
-
-            # deliberate-speech-model: gate.is_open 决定 deliberate 标签,
-            # PCM 持续消费不做截断。在 utterance 开始处快照 gate 状态,
-            # 中途 gate 变化不影响当前 utterance。
-            is_deliberate = gate.is_open if gate is not None else True
-
-            async def read_chunk():
-                try:
-                    sample = await stream.__anext__()
-                except StopAsyncIteration:
-                    return None
-                samples, rate = _unpack_pcm(sample.payload)
-                return _resample(samples, rate)
-
-            # 逐句 try（volcengine-asr-resilience，纯防御）
-            utterance_failed = False
-            try:
-                await pipeline.run_once(
-                    read_chunk,
-                    deliberate=is_deliberate,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception(
-                    "Recognition failed for this utterance, dropping (pipeline stays up)"
-                )
-                utterance_failed = True
-
-            if utterance_failed:
-                await asyncio.sleep(1.0)
-
-    except asyncio.CancelledError:
-        logger.info("Listener pipeline cancelled")
-    except Exception:
-        logger.exception("Listener pipeline error")
-    finally:
-        await stream.__aexit__(None, None, None)
-        await asr.close()
-        logger.info("Listener pipeline stopped")
 
 
 if __name__ == "__main__":
