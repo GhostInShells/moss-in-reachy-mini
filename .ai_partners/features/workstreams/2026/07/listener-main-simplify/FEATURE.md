@@ -1,17 +1,16 @@
 ---
-title: Listener Main Simplify
-status: done
-priority: P1
 created: 2026-07-21
-updated: 2026-07-21
 depends:
-  - hearing-app-migration
-milestone:
-description: >-
-  listener main.py 重构:main 嵌套太深(main→gather→pipeline→while→run_once)
-  每层都夹装配+运行;热词等 ASR 实例化细节散在 main;MicGate 接线绕
-  (pynput→emit→queue→_gate_loop→events→_watch_close→abort)看不懂怎么起作用;
+- hearing-app-migration
+description: listener main.py 重构:main 嵌套太深(main→gather→pipeline→while→run_once) 每层都夹装配+运行;热词等
+  ASR 实例化细节散在 main;MicGate 接线绕 (pynput→emit→queue→_gate_loop→events→_watch_close→abort)看不懂怎么起作用;
   期望 main 简化为 1,2,3...N 步骤的抽象调用。
+milestone: null
+priority: P1
+status: completed
+status_note: 所有步骤已交付，main.py 简化为 ~100 行步骤式结构
+title: Listener Main Simplify
+updated: '2026-07-21'
 ---
 
 # Listener Main Simplify
