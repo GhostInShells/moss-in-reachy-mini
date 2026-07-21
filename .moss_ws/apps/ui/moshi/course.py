@@ -48,7 +48,13 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
     parts = text.split("---", 2)
     if len(parts) < 3:
         return {}, text
-    return yaml.safe_load(parts[1]) or {}, parts[2].strip()
+    try:
+        result = yaml.safe_load(parts[1])
+    except yaml.YAMLError:
+        return {}, text
+    if not isinstance(result, dict):
+        return {}, text
+    return result, parts[2].strip()
 
 
 # ── 标准资源加载（从 ResourceStorage，完整 Course）──────────────────────────

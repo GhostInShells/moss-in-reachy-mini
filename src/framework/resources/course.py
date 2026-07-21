@@ -403,12 +403,12 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         # 扫描章节文件（按文件名排序，0*.md）
         chapters: list[CourseResourceInfo] = []
         for pos, ch_file in enumerate(sorted(course_dir.glob("0*.md")), start=1):
-            # per-file 容错：单个章节坏 YAML 只跳过该文件
+            # per-file 容错：单个章节坏数据只跳过该文件，不拖垮整门课
             try:
                 ch_fm, _ = _split_frontmatter(ch_file.read_text())
-            except yaml.YAMLError:
+            except Exception:
                 logging.getLogger("moshi.course_storage").warning(
-                    "跳过 YAML 损坏的章节文件: %s", ch_file
+                    "跳过无法解析的章节文件: %s", ch_file, exc_info=True
                 )
                 continue
             # id/title/order 文件名回退：零 frontmatter 章节（单章新格式）以文件名身份入册

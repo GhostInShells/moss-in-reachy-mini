@@ -5,8 +5,7 @@ channel 都可复用。course.py 反向 import 这里的符号（依赖方向：
 
 - ``FileEditError``：编辑校验失败，message 面向 AI，channel 层转 Observe 报错。
 - ``parse_search_replace_block``：aider 风格 SEARCH/REPLACE 块解析。
-- ``match_sections`` / ``section_titles``：``## `` 节结构助手，服务 edit 多匹配
-  报错坐标与写后结构报告。
+- ``match_sections``：``## `` 节结构助手，服务 edit 多匹配报错坐标。
 """
 
 import yaml
@@ -14,7 +13,6 @@ import yaml
 __all__ = [
     "FileEditError",
     "parse_search_replace_block",
-    "section_titles",
     "match_sections",
 ]
 
@@ -31,17 +29,13 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
     parts = text.split("---", 2)
     if len(parts) < 3:
         return {}, text
-    return yaml.safe_load(parts[1]) or {}, parts[2].strip()
-
-
-def section_titles(text: str) -> list[str]:
-    """提取 ``## `` 节标题。
-
-    纯显示助手：只服务写后报告与 edit 报错坐标，不进索引、不产生 id，
-    零标题的文件完全合法（此时返回空列表）。
-    """
-    _, body = _split_frontmatter(text)
-    return [ln[3:].strip() for ln in body.splitlines() if ln.startswith("## ")]
+    try:
+        result = yaml.safe_load(parts[1])
+    except yaml.YAMLError:
+        return {}, text
+    if not isinstance(result, dict):
+        return {}, text
+    return result, parts[2].strip()
 
 
 def match_sections(text: str, needle: str) -> list[str]:
