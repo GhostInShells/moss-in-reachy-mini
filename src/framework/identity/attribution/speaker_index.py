@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Callable, Optional
 
 import numpy as np
 from numpy.typing import NDArray
@@ -53,12 +54,14 @@ class SpeakerIndex:
         session_id: str,
         repo: VoiceprintRepository | None = None,
         *,
+        name_resolver: Callable[[str], Optional[str]] | None = None,
         cluster_threshold: float = CLUSTER_THRESHOLD,
         verify_threshold: float = VERIFY_THRESHOLD,
         promote_threshold: float = PROMOTE_THRESHOLD,
     ) -> None:
         self._session_id = session_id
         self._repo = repo or NullVoiceprintRepository()
+        self._name_resolver = name_resolver
         self._cluster_threshold = cluster_threshold
         self._verify_threshold = verify_threshold
         self._promote_threshold = promote_threshold
@@ -78,7 +81,8 @@ class SpeakerIndex:
 
         cluster_id, cluster_score = self._assign_cluster(emb)
 
-        person_id, name, score = self._repo.match(emb)
+        person_id, score = self._repo.match(emb)
+        name = self._resolve_name(person_id)
         logger.info(
             "Voiceprint verify: pid=%s name=%s score=%.3f thr=%.2f (cluster=%s/%.3f)",
             person_id, name, score, self._verify_threshold, cluster_id, cluster_score,
@@ -144,6 +148,11 @@ class SpeakerIndex:
         dropped_bind = self._cluster_person.pop(drop_id, None)
         if dropped_bind is not None and keep_id not in self._cluster_person:
             self._cluster_person[keep_id] = dropped_bind
+
+    def _resolve_name(self, person_id: Optional[str]) -> Optional[str]:
+        if person_id is None or self._name_resolver is None:
+            return None
+        return self._name_resolver(person_id)
 
     def _assign_cluster(self, emb: NDArray[np.float32]) -> tuple[str, float]:
         """找最近 cluster；够近则并入并更新质心，否则新建。"""

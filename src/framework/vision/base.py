@@ -2,7 +2,6 @@
 
 ``BasePerceiver`` 定义 state/component 依赖的契约,真实实现(``Perceiver``)与
 视觉关闭时的空实现(``NullPerceiver``)都继承它,确保两者接口一致、可互换。
-识别层契约统一为 ``framework.identity.Recognizer``。
 """
 
 from abc import ABC, abstractmethod

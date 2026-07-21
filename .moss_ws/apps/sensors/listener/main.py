@@ -45,12 +45,11 @@ from listener_config import ListenerConfig
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.identity.attribution import (
     NullEmbeddingBackend,
-    RecognizerVoiceprintRepository,
     SpeakerEmbeddingBackend,
     SpeakerIdentityService,
     UtteranceAudio,
+    VoiceprintStore,
 )
-from framework.identity import VoiceRecognizer
 
 from policy.asr_hotwords import AsrHotwordsConfig
 
@@ -145,8 +144,8 @@ async def main(matrix: Matrix) -> None:
     identity_storage = matrix.workspace.runtime().sub_storage("identity")
     person_registry = PersonRegistry(identity_storage)
     profile_store = ProfileStore(identity_storage)
-    voice_recognizer = VoiceRecognizer(identity_storage, person_registry)
-    identity_service = IdentityService(profile_store, [voice_recognizer], person_registry)
+    voiceprint_store = VoiceprintStore(identity_storage, person_registry)
+    identity_service = IdentityService(profile_store, registry=person_registry)
 
     # -- speaker attribution (ECAPA 声纹): 全进程只加载一份 --
     speaker_model_dir = (
@@ -163,9 +162,6 @@ async def main(matrix: Matrix) -> None:
         base_logger.exception("ECAPA unavailable — speaker attribution falls back to unknown")
         speaker_backend = NullEmbeddingBackend()
     shared_backend = _SerializedEmbeddingBackend(speaker_backend)
-    voiceprint_repo = RecognizerVoiceprintRepository(
-        voice_recognizer, identity_service.resolve_name
-    )
 
     attr_timeout = listener_cfg.attribution_timeout
 
@@ -193,7 +189,7 @@ async def main(matrix: Matrix) -> None:
                     stale_seconds=3.0,
                     attribution_timeout=attr_timeout,
                     speaker_service=SpeakerIdentityService(
-                        shared_backend, repo=voiceprint_repo, session_id=unique_id()
+                        shared_backend, repo=voiceprint_store, session_id=unique_id()
                     ),
                     person_registry=person_registry,
                     resolve_name=identity_service.resolve_name,

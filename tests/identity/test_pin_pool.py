@@ -49,7 +49,7 @@ def test_repin_moves_to_tail(service: IdentityService, registry):
 
 
 def test_capacity_evicts_oldest(profile_store: ProfileStore, registry):
-    svc = IdentityService(profile_store, [], registry, pin_capacity=2)
+    svc = IdentityService(profile_store, registry=registry, pin_capacity=2)
     for pid in ("a", "b", "c"):
         registry.add(PersonRef(person_id=pid))
         svc._profiles.create(pid, ProfileMeta(name=pid.upper()), "")
@@ -60,7 +60,7 @@ def test_capacity_evicts_oldest(profile_store: ProfileStore, registry):
 
 
 def test_repin_refreshes_recency_against_eviction(profile_store: ProfileStore, registry):
-    svc = IdentityService(profile_store, [], registry, pin_capacity=2)
+    svc = IdentityService(profile_store, registry=registry, pin_capacity=2)
     for pid in ("a", "b"):
         registry.add(PersonRef(person_id=pid))
         svc._profiles.create(pid, ProfileMeta(name=pid.upper()), "")

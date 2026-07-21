@@ -19,10 +19,12 @@ from ghoshell_moss.core.blueprint.mindflow import Priority, Signal, unique_id
 from ghoshell_moss.message import Message
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
+from framework.identity.attribution.models import ProfileMeta
+from framework.identity.person_id import make_person_id
+from framework.identity.registry import PersonRef
 from framework.mindflow.hold_nucleus import HoldSignalMeta
-from framework.identity.attribution import UtteranceAudio
+from framework.identity.attribution import UtteranceAudio, VoiceprintProfile, VoiceprintStore
 from framework.identity.attribution.ecapa_backend import EcapaEmbeddingBackend
-from framework.identity import VoiceRecognizer
 from moss_in_reachy_mini.scripts.enroll_voice import (
     _ENROLL_PROMPTS,
     _RECORD_SR,
@@ -67,11 +69,14 @@ class EnrollService:
             backend = EcapaEmbeddingBackend(model_dir=str(model_dir))
             registry = PersonRegistry(self._identity_storage)
             profiles = ProfileStore(self._identity_storage)
-            recognizer = VoiceRecognizer(
+            store = VoiceprintStore(
                 identity_storage=self._identity_storage, registry=registry
             )
             self._backend = backend
-            self._identity = IdentityService(profiles, [recognizer], registry)
+            self._store = store
+            self._registry = registry
+            self._profiles = profiles
+            self._identity = IdentityService(profiles, None, registry)
             self._ready.set()
             _logger.info("EnrollService warmup done (ECAPA ready)")
         except Exception:
@@ -111,7 +116,7 @@ class EnrollService:
         if raw16.size == 0:
             return {"ok": False, "reason": "没录到声音,重试这一段"}
 
-        assert self._backend is not None and self._identity is not None
+        assert self._backend is not None and self._identity is not None and self._store is not None
         pcm16 = _resample_audio(raw16, self._bus.sample_rate, _RECORD_SR)
         pcm_f32 = pcm16.astype(np.float32) / 32768.0
 
@@ -121,8 +126,17 @@ class EnrollService:
         if embedding is None:
             return {"ok": False, "reason": "有声段过短或质量不足(需 ≥0.4s 清晰语音),重试"}
 
-        pid = self._identity.find_by_name(name)
-        pid = self._identity.enroll_voice(name, embedding, person_id=pid)
+        pid = self._identity.find_by_name(name) or make_person_id(name)
+        self._store.enroll(VoiceprintProfile(person_id=pid, embedding=embedding))
+        if self._registry.get(pid) is None:
+            self._registry.add(PersonRef(person_id=pid))
+        profile = self._profiles.load(pid)
+        if profile is None:
+            self._profiles.create(pid, ProfileMeta(name=name, voice=True), "")
+        elif not profile.meta.voice:
+            profile.meta.voice = True
+            self._profiles.save(profile)
+        self._identity._set_cached_name(pid, name)
 
         voice_dir = Path(
             self._identity_storage.sub_storage(pid).sub_storage("voice").abspath()

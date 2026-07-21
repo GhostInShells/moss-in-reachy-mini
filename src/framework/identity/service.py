@@ -1,8 +1,8 @@
-"""IdentityService:把识别(recognizers)与认知(profile_store)由 person_id 连接。
+"""IdentityService: profile/name/encounter 服务(person_id 连接认知与识别)。
 
-- 识别层 recognizers 可插拔并列(face 第一个,voice 将来),共享 person_id 命名空间。
-- 认知层 profile_store 与识别手段无关。
-- 没录入的人只在 encounters 内存表临时记,track 离开即清,不落盘。
+人脸识别器(face_recognizer)可在构造或事后注入,用于 enroll_from_track/enroll_person/merge。
+声纹走 VoiceprintStore 直连路径。
+没录入的人只在 encounters 内存表临时记,track 离开即清,不落盘。
 """
 
 import logging
@@ -29,15 +29,13 @@ class IdentityService:
     def __init__(
         self,
         profile_store: ProfileStore,
-        recognizers: Optional[List[Recognizer]] = None,
         registry: Optional[PersonRegistry] = None,
+        face_recognizer: Optional[Recognizer] = None,
         pin_capacity: int = 5,
     ) -> None:
         self._profiles = profile_store
         self._registry = registry
-        self._recognizers: Dict[str, Recognizer] = {
-            r.modality: r for r in (recognizers or [])
-        }
+        self.face_recognizer = face_recognizer
         self._lock = threading.Lock()
         self._encounters: Dict[str, Encounter] = {}  # track_id -> Encounter(纯内存)
         # person_id -> name 内存缓存。Perceiver 每帧高频 resolve_name,不能每帧读盘。
@@ -54,12 +52,6 @@ class IdentityService:
     def registry(self) -> Optional[PersonRegistry]:
         """暴露 registry,供机体侧构建识别器时复用同一实例(别另起一个读同份盘的副本)。"""
         return self._registry
-
-    def add_recognizer(self, recognizer: Recognizer) -> None:
-        """挂一个识别器(按 modality 键)。机体在 bootstrap 里把人脸/声纹识别器加进来 ——
-        Provider 造的是 body-agnostic 的认知底座(无识别器),识别手段由机体侧注入。
-        在 perceiver 起线程前调用,无并发。"""
-        self._recognizers[recognizer.modality] = recognizer
 
     # --- 名字缓存(真相源 = meta.md,缓存供高频解析) ---
 
@@ -121,9 +113,9 @@ class IdentityService:
 
         # 认知:正文拼接、loser 名进 winner 别名、关系并集
         self._profiles.merge_into(loser_person_id, winner_person_id)
-        # 识别:各模态把 loser 的样本折进 winner(活跃 backend 当场生效)
-        for recognizer in self._recognizers.values():
-            recognizer.merge(loser_person_id, winner_person_id)
+        # 识别:把 loser 的样本折进 winner(活跃 backend 当场生效)
+        if self.face_recognizer is not None:
+            self.face_recognizer.merge(loser_person_id, winner_person_id)
         # 入边:别人指向 loser 的关系改指 winner
         for ref in self._registry.list():
             if ref.person_id in (loser_person_id, winner_person_id):
@@ -306,9 +298,8 @@ class IdentityService:
             seed_facts = list(encounter.facts) if encounter else []
             self._encounters.pop(track_id, None)
 
-        face = self._recognizers.get("face")
-        if face is not None:
-            face.enroll(pid, face_embedding)
+        if self.face_recognizer is not None:
+            self.face_recognizer.enroll(pid, face_embedding)
 
         if self._registry is not None and self._registry.get(pid) is None:
             self._registry.add(PersonRef(person_id=pid))
@@ -334,44 +325,13 @@ class IdentityService:
             raise ValueError("enroll 需要一个真实姓名")
         pid = person_id or self.find_by_name(name) or make_person_id(name)
 
-        face = self._recognizers.get("face")
-        if face is not None:
-            face.enroll(pid, face_embedding)
+        if self.face_recognizer is not None:
+            self.face_recognizer.enroll(pid, face_embedding)
 
         if self._registry is not None and self._registry.get(pid) is None:
             self._registry.add(PersonRef(person_id=pid))
         if self._profiles.load(pid) is None:
             self._profiles.create(pid, ProfileMeta(name=name, face=True), "")
-        self._set_cached_name(pid, name)
-        return pid
-
-    def enroll_voice(
-        self,
-        name: str,
-        voice_embedding: NDArray[np.float32],
-        person_id: Optional[str] = None,
-    ) -> str:
-        """按姓名录入一段声纹(离线脚本路径)。同名复用已有 person_id,多次调用走增量平均。
-
-        与 ``enroll_person`` 对称,只是喂 voice recognizer、置 ``meta.voice=True``。
-        已有认知正文不动(只翻 voice 标记)。返回该人的 person_id。
-        """
-        if not name:
-            raise ValueError("enroll 需要一个真实姓名")
-        pid = person_id or self.find_by_name(name) or make_person_id(name)
-
-        voice = self._recognizers.get("voice")
-        if voice is not None:
-            voice.enroll(pid, voice_embedding)
-
-        if self._registry is not None and self._registry.get(pid) is None:
-            self._registry.add(PersonRef(person_id=pid))
-        profile = self._profiles.load(pid)
-        if profile is None:
-            self._profiles.create(pid, ProfileMeta(name=name, voice=True), "")
-        elif not profile.meta.voice:
-            profile.meta.voice = True
-            self._profiles.save(profile)
         self._set_cached_name(pid, name)
         return pid
 
@@ -410,9 +370,9 @@ def _format_profile(name: str, profile: Optional[Profile]) -> str:
 class IdentityServiceProvider(Provider[IdentityService]):
     """IoC 单例:body-agnostic 的身份认知底座(person_id↔name/facts + pin 池)。
 
-    只依赖 workspace 的 ``identity`` 存储,不含任何识别器 —— 人脸/声纹识别器由机体侧在
-    bootstrap 里 ``add_recognizer`` 注入。单例保证视觉 perceiver、identity channel、
-    (将来)其它感知源拿到**同一个**实例,pin 池与名字缓存才是一份共享状态。
+    只依赖 workspace 的 ``identity`` 存储,不含任何识别器 —— 人脸/声纹识别器由机体侧
+    直连消费。单例保证视觉 perceiver、identity channel、(将来)其它感知源拿到**同一个**
+    实例,pin 池与名字缓存才是一份共享状态。
     """
 
     def singleton(self) -> bool:
@@ -423,4 +383,4 @@ class IdentityServiceProvider(Provider[IdentityService]):
         storage = ws.runtime().sub_storage("identity")
         registry = PersonRegistry(storage)
         profile_store = ProfileStore(storage)
-        return IdentityService(profile_store, [], registry)
+        return IdentityService(profile_store, registry=registry, face_recognizer=None)

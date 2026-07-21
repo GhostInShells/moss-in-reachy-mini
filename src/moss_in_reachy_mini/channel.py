@@ -99,7 +99,6 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
     # IdentityService 由 IdentityServiceProvider 造成单例(body-agnostic 认知底座,自带
     # registry + profile_store + pin 池)。identity channel 与视觉 perceiver force_fetch 到
     # 的是**同一个**实例 —— pin 池是二者的交汇点(视觉认出往里 pin,channel 读同一池)。
-    # 机体侧只往里注入人脸识别器(add_recognizer),Provider 本身不含任何识别手段。
     identity = container.force_fetch(IdentityService)
     identity_storage = ws.runtime().sub_storage("identity")
 
@@ -128,7 +127,7 @@ def _bootstrap_reachy_mini(channel: PyChannel, container: IoCContainer) -> None:
                 registry=identity.registry,
                 backend_filename=known_faces_filename,
             )
-            identity.add_recognizer(face_recognizer)
+            identity.face_recognizer = face_recognizer
             gesture_backend = create_gesture_backend(
                 model_dir=ws.runtime().sub_storage("models").sub_storage("vision").abspath(),
                 logger=log,

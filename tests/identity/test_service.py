@@ -94,51 +94,6 @@ def test_enroll_existing_person_does_not_clobber_profile(service: IdentityServic
     assert service.load_profile("chen_a3f8").body.strip() == "已有认知。"
 
 
-# -- 声纹离线录入(Phase 3,与 enroll_person 对称) -----------------------------
-
-def _voice_service(profile_store, voice_recognizer, registry) -> IdentityService:
-    return IdentityService(profile_store, [voice_recognizer], registry)
-
-
-def test_enroll_voice_feeds_voice_recognizer_and_sets_flag(
-    profile_store, voice_recognizer, registry, embedding
-):
-    service = _voice_service(profile_store, voice_recognizer, registry)
-    pid = service.enroll_voice("陈老师", embedding)
-    assert pid in voice_recognizer.enrolled
-    assert service.resolve_name(pid) == "陈老师"
-    assert service.load_profile(pid).meta.voice is True
-
-
-def test_enroll_voice_reuses_pid_for_same_name(
-    profile_store, voice_recognizer, registry, embedding
-):
-    service = _voice_service(profile_store, voice_recognizer, registry)
-    pid1 = service.enroll_voice("陈老师", embedding)
-    pid2 = service.enroll_voice("陈老师", embedding)
-    assert pid1 == pid2
-
-
-def test_enroll_voice_sets_flag_without_clobbering_body(
-    profile_store, voice_recognizer, registry, embedding
-):
-    service = _voice_service(profile_store, voice_recognizer, registry)
-    registry.add(PersonRef(person_id="chen_a3f8"))
-    service._profiles.create("chen_a3f8", ProfileMeta(name="陈老师"), "已有认知。")
-    service.enroll_voice("陈老师", embedding, person_id="chen_a3f8")
-    profile = service.load_profile("chen_a3f8")
-    assert profile.meta.voice is True
-    assert profile.body.strip() == "已有认知。"
-
-
-def test_enroll_voice_requires_a_name(
-    profile_store, voice_recognizer, registry, embedding
-):
-    service = _voice_service(profile_store, voice_recognizer, registry)
-    with pytest.raises(ValueError):
-        service.enroll_voice("", embedding)
-
-
 # -- 场景 4:认知追加 --------------------------------------------------------
 
 def test_remember_fact_appends(service: IdentityService, embedding):

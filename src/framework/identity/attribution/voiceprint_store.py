@@ -1,4 +1,4 @@
-"""VoiceRecognizer：按 person_id 存取声纹 embedding。实现 identity.Recognizer 协议。
+"""VoiceprintStore：按 person_id 存取声纹 embedding。实现 VoiceprintRepository。
 
 与 ``framework.vision.recognizer.FaceRecognizer`` 对称——同一 person_id 命名空间，
 人脸认出 ``chen_a3f8``、声纹也认出 ``chen_a3f8``。差别只有维度(ECAPA 192)与默认文件名
@@ -22,32 +22,28 @@ import numpy as np
 from ghoshell_moss.contracts import Storage
 from numpy.typing import NDArray
 
-from framework.identity import Recognizer
+from framework.identity.attribution.voiceprint_repo import VoiceprintProfile, VoiceprintRepository
 from framework.identity.registry import PersonRegistry
 
 logger = logging.getLogger(__name__)
 
 
-class VoiceRecognizer(Recognizer):
-    """声纹识别器，按 person_id 存取 embedding(每样本一条，比对取 max)。
+class VoiceprintStore(VoiceprintRepository):
+    """声纹存储，按 person_id 存取 embedding(每样本一条，比对取 max)。
 
     每个人的样本落在 ``identity/{pid}/embeddings/{backend}.json``，启动时
     遍历 ``persons.jsonl``(enabled)加载。
     """
-
-    modality = "voice"
 
     def __init__(
         self,
         identity_storage: Storage,
         registry: PersonRegistry,
         backend_filename: str = "voice_ecapa.json",
-        recognition_threshold: float = 0.40,
     ):
         self._root = identity_storage
         self._registry = registry
         self._backend_filename = backend_filename
-        self.recognition_threshold = recognition_threshold
 
         self._lock = threading.Lock()
         # person_id -> [embedding, ...]
@@ -57,22 +53,13 @@ class VoiceRecognizer(Recognizer):
     def _embeddings_storage(self, person_id: str) -> Storage:
         return self._root.sub_storage(person_id).sub_storage("embeddings")
 
-    def enroll(self, person_id: str, sample: NDArray[np.float32]) -> None:
-        """录入一个样本到 person_id；每样本独立保存。落 embeddings/{backend}.json。"""
-        with self._lock:
-            samples = self._embeddings.setdefault(person_id, [])
-            samples.append(np.asarray(sample, dtype=np.float32))
-            count = len(samples)
-        logger.info(f"Enrolled voice sample for person '{person_id}' (samples: {count})")
-        self._save_person(person_id)
-
-    def match_score(self, sample: NDArray[np.float32]) -> Tuple[Optional[str], float]:
+    def match(self, embedding: NDArray[np.float32]) -> Tuple[Optional[str], float]:
         """返回最近的 (person_id, 原始余弦)，**不做阈值判定**。
 
         每人取 max(逐样本余弦, 均值质心余弦)：同条件样本均值降噪更稳(旧行为)，
         跨通道/条件样本靠逐样本命中——两头不吃亏，严格不低于旧的单均值比对。
-        给 VoiceprintRepository 适配器用：阈值由 SpeakerIndex 的 VERIFY_THRESHOLD
-        统一把关，避免双重门限。无任何样本返回 ``(None, 0.0)``。
+        阈值由 SpeakerIndex 的 VERIFY_THRESHOLD 统一把关，避免双重门限。
+        无任何样本返回 ``(None, 0.0)``。
         """
         if not self._embeddings:
             return None, 0.0
@@ -84,21 +71,23 @@ class VoiceRecognizer(Recognizer):
                 if len(samples) > 1:
                     candidates.append(np.mean(np.stack(samples), axis=0))
                 for emb in candidates:
-                    score = self._cosine_similarity(sample, emb)
+                    score = self._cosine_similarity(embedding, emb)
                     if score > best_score:
                         best_score = score
                         best_pid = pid
         return best_pid, max(best_score, 0.0)
 
-    def match(self, sample: NDArray[np.float32]) -> Optional[str]:
-        """命中返回 person_id，否则 None(本地阈值 recognition_threshold)。"""
-        pid, score = self.match_score(sample)
-        if pid is not None and score >= self.recognition_threshold:
-            return pid
-        return None
+    def enroll(self, profile: VoiceprintProfile) -> None:
+        """录入一个样本到 person_id；每样本独立保存。落 embeddings/{backend}.json。"""
+        with self._lock:
+            samples = self._embeddings.setdefault(profile.person_id, [])
+            samples.append(np.asarray(profile.embedding, dtype=np.float32))
+            count = len(samples)
+        logger.info(f"Enrolled voice sample for person '{profile.person_id}' (samples: {count})")
+        self._save_person(profile.person_id)
 
     def merge(self, loser_person_id: str, winner_person_id: str) -> None:
-        """把 loser 的声纹样本并进 winner(撞名合并)。语义同 FaceRecognizer。"""
+        """把 loser 的声纹样本并进 winner(撞名合并)。"""
         with self._lock:
             loser = self._embeddings.pop(loser_person_id, None)
             if loser is None:
@@ -122,12 +111,21 @@ class VoiceRecognizer(Recognizer):
             return list(self._embeddings.keys())
 
     def get_embedding(self, person_id: str) -> Optional[NDArray[np.float32]]:
-        """返回该人样本的均值(供展示/列表用；比对走 match_score 的 max)。"""
+        """返回该人样本的均值(供展示/列表用；比对走 match 的 max)。"""
         with self._lock:
             samples = self._embeddings.get(person_id)
             if not samples:
                 return None
             return np.mean(np.stack(samples), axis=0).astype(np.float32)
+
+    def list_profiles(self) -> List[VoiceprintProfile]:
+        profiles: List[VoiceprintProfile] = []
+        for pid in self.get_person_ids():
+            emb = self.get_embedding(pid)
+            if emb is None:
+                continue
+            profiles.append(VoiceprintProfile(person_id=pid, embedding=emb))
+        return profiles
 
     def load(self) -> None:
         """遍历 registry(enabled)逐个读 embeddings/{backend}.json，缺则跳过。
@@ -170,7 +168,8 @@ class VoiceRecognizer(Recognizer):
         storage.put(self._backend_filename, json.dumps(data, indent=4).encode())
         logger.info(f"Saved voice embeddings for '{person_id}' ({self._backend_filename})")
 
-    def _cosine_similarity(self, a: NDArray[np.float32], b: NDArray[np.float32]) -> float:
+    @staticmethod
+    def _cosine_similarity(a: NDArray[np.float32], b: NDArray[np.float32]) -> float:
         norm_a = np.linalg.norm(a)
         norm_b = np.linalg.norm(b)
         if norm_a == 0 or norm_b == 0:

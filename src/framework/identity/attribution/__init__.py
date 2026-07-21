@@ -24,12 +24,11 @@ from framework.identity.attribution.speaker_index import (
     SpeakerIndex,
 )
 from framework.identity.attribution.voiceprint_repo import (
-    InMemoryVoiceprintRepository,
     NullVoiceprintRepository,
-    RecognizerVoiceprintRepository,
     VoiceprintProfile,
     VoiceprintRepository,
 )
+from framework.identity.attribution.voiceprint_store import VoiceprintStore
 
 __all__ = [
     "SpeakerAttribution",
@@ -44,9 +43,8 @@ __all__ = [
     "VERIFY_THRESHOLD",
     "SpeakerIndex",
     "SpeakerIdentityService",
-    "InMemoryVoiceprintRepository",
     "NullVoiceprintRepository",
-    "RecognizerVoiceprintRepository",
     "VoiceprintProfile",
     "VoiceprintRepository",
+    "VoiceprintStore",
 ]

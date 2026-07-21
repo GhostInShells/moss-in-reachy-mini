@@ -125,7 +125,7 @@ def main():
         registry=registry,
         backend_filename=known_faces_filename,
     )
-    identity = IdentityService(profile_store, [face_recognizer], registry)
+    identity = IdentityService(profile_store, registry=registry, face_recognizer=face_recognizer)
 
     print(f"Workspace: {_MOSS_WS}")
     print(f"Backend: embeddings={known_faces_filename}")

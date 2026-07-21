@@ -12,7 +12,6 @@ from numpy.typing import NDArray
 from framework.identity.attribution import UtteranceAudio
 from framework.identity.attribution import (
     MIN_VOICED_SEC,
-    InMemoryVoiceprintRepository,
     NullEmbeddingBackend,
     NullVoiceprintRepository,
     SpeakerEmbeddingBackend,
@@ -21,6 +20,8 @@ from framework.identity.attribution import (
     VoiceprintProfile,
     trim_to_voiced,
 )
+from framework.identity.attribution.voiceprint_store import VoiceprintStore
+from framework.identity.registry import PersonRef, PersonRegistry
 
 SR = 16000
 _RNG = np.random.default_rng(0)
@@ -28,6 +29,14 @@ _RNG = np.random.default_rng(0)
 # 四维正交基当作"不同说话人"的方向:同人加小噪声余弦≈1,异人正交余弦≈0。
 SPK_A = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
 SPK_B = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+
+
+def _make_store(storage, registry: PersonRegistry, person_id: str, name: str) -> VoiceprintStore:
+    """创建一个已登记一人的 VoiceprintStore。"""
+    store = VoiceprintStore(identity_storage=storage, registry=registry)
+    store.enroll(VoiceprintProfile(person_id=person_id, embedding=SPK_A.copy()))
+    registry.add(PersonRef(person_id=person_id))
+    return store
 
 
 def jitter(vec: NDArray[np.float32], eps: float = 0.01) -> NDArray[np.float32]:
@@ -82,20 +91,18 @@ class TestSpeakerIndexClustering:
 
 
 class TestSpeakerIndexIdentification:
-    def test_enrolled_speaker_gets_person_identity(self):
-        repo = InMemoryVoiceprintRepository()
-        repo.enroll(VoiceprintProfile("alice", "Alice", SPK_A.copy()))
-        idx = SpeakerIndex("s1", repo)
+    def test_enrolled_speaker_gets_person_identity(self, storage, registry):
+        store = _make_store(storage, registry, "alice", "Alice")
+        idx = SpeakerIndex("s1", store, name_resolver=lambda pid: "Alice" if pid == "alice" else None)
         r = idx.match(jitter(SPK_A, 0.001))
         assert r.is_known
         assert r.speaker_id == "person:alice"
         assert r.speaker_name == "Alice"
         assert r.score > 0.4
 
-    def test_unenrolled_speaker_stays_anonymous(self):
-        repo = InMemoryVoiceprintRepository()
-        repo.enroll(VoiceprintProfile("alice", "Alice", SPK_A.copy()))
-        idx = SpeakerIndex("s1", repo)
+    def test_unenrolled_speaker_stays_anonymous(self, storage, registry):
+        store = _make_store(storage, registry, "alice", "Alice")
+        idx = SpeakerIndex("s1", store, name_resolver=lambda pid: "Alice" if pid == "alice" else None)
         r = idx.match(jitter(SPK_B))  # B 未登记
         assert not r.is_known
         assert r.speaker_name == ""
@@ -111,13 +118,13 @@ def _mix(target_cos: float) -> NDArray[np.float32]:
 class TestClusterInheritance:
     """cluster 身份继承: 高分句(≥promote)绑定 cluster, 后续低分句继承。"""
 
-    def _repo(self) -> InMemoryVoiceprintRepository:
-        repo = InMemoryVoiceprintRepository()
-        repo.enroll(VoiceprintProfile("alice", "Alice", SPK_A.copy()))
-        return repo
+    _name_fn = lambda self, pid: "Alice" if pid == "alice" else None
 
-    def test_low_score_inherits_after_promote(self):
-        idx = SpeakerIndex("s1", self._repo())
+    def _store(self, storage, registry) -> VoiceprintStore:
+        return _make_store(storage, registry, "alice", "Alice")
+
+    def test_low_score_inherits_after_promote(self, storage, registry):
+        idx = SpeakerIndex("s1", self._store(storage, registry), name_resolver=self._name_fn)
         hi = idx.match(_mix(0.9))  # ≥0.50 → 验证命中并绑定 cluster
         assert hi.is_known and hi.speaker_id == "person:alice"
         # 0.35 < verify 0.40, 但与首句同 cluster(互相余弦 ~0.72) → 继承
@@ -126,21 +133,21 @@ class TestClusterInheritance:
         assert lo.speaker_id == "person:alice"
         assert lo.speaker_name == "Alice"
 
-    def test_mid_score_does_not_promote(self):
-        idx = SpeakerIndex("s1", self._repo())
+    def test_mid_score_does_not_promote(self, storage, registry):
+        idx = SpeakerIndex("s1", self._store(storage, registry), name_resolver=self._name_fn)
         mid = idx.match(_mix(0.45))  # 过 verify 但 < promote 0.50 → 不绑定
         assert mid.is_known
         lo = idx.match(_mix(0.30))  # 同 cluster 低分句 → 无绑定可继承, 保持匿名
         assert not lo.is_known
         assert lo.speaker_id.startswith("cluster:s1:")
 
-    def test_unbound_cluster_unaffected(self):
-        idx = SpeakerIndex("s1", self._repo())
+    def test_unbound_cluster_unaffected(self, storage, registry):
+        idx = SpeakerIndex("s1", self._store(storage, registry), name_resolver=self._name_fn)
         r = idx.match(jitter(SPK_B))  # 未登记者, 无任何绑定
         assert not r.is_known
 
-    def test_merge_propagates_binding(self):
-        idx = SpeakerIndex("s1", self._repo())
+    def test_merge_propagates_binding(self, storage, registry):
+        idx = SpeakerIndex("s1", self._store(storage, registry), name_resolver=self._name_fn)
         bound = idx.match(_mix(0.9))
         assert bound.is_known
         bound_cluster = list(idx._clusters)[0]

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Callable, Optional
 
 from framework.identity.attribution.contracts import SpeakerAttribution, UtteranceAudio
 from framework.identity.attribution.embedding import SpeakerEmbeddingBackend
@@ -33,11 +34,13 @@ class SpeakerIdentityService:
         repo: VoiceprintRepository | None = None,
         *,
         session_id: str | None = None,
+        name_resolver: Callable[[str], Optional[str]] | None = None,
     ) -> None:
         self._backend = backend
         self._repo = repo or NullVoiceprintRepository()
         self._session_id = session_id or _new_session_id()
-        self._index = SpeakerIndex(self._session_id, self._repo)
+        self._name_resolver = name_resolver
+        self._index = SpeakerIndex(self._session_id, self._repo, name_resolver=name_resolver)
 
     @property
     def session_id(self) -> str:
@@ -53,7 +56,7 @@ class SpeakerIdentityService:
     def reset_session(self, session_id: str | None = None) -> None:
         """新 encounter:重建 session 索引(已登记声纹库 repo 保留)。"""
         self._session_id = session_id or _new_session_id()
-        self._index = SpeakerIndex(self._session_id, self._repo)
+        self._index = SpeakerIndex(self._session_id, self._repo, name_resolver=self._name_resolver)
 
 
 def _new_session_id() -> str:

@@ -109,7 +109,7 @@ def service(
     face_recognizer: FakeRecognizer,
     registry: PersonRegistry,
 ) -> IdentityService:
-    return IdentityService(profile_store, [face_recognizer], registry)
+    return IdentityService(profile_store, registry=registry, face_recognizer=face_recognizer)
 
 
 @pytest.fixture

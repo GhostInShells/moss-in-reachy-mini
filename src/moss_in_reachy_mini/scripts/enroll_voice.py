@@ -33,10 +33,12 @@ from ghoshell_moss.contracts import LocalWorkspace, Storage
 from ghoshell_moss.contracts.audio import AudioCaptureConfig
 
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
-from framework.identity.attribution import UtteranceAudio
+from framework.identity.attribution import UtteranceAudio, VoiceprintProfile, VoiceprintStore
 from framework.identity.attribution.ecapa_backend import EcapaEmbeddingBackend
 from framework.identity.attribution.embedding import SpeakerEmbeddingBackend
-from framework.identity import VoiceRecognizer
+from framework.identity.models import ProfileMeta
+from framework.identity.person_id import make_person_id
+from framework.identity.registry import PersonRef
 
 # .moss_ws 在仓库根目录下；本文件路径为 src/moss_in_reachy_mini/scripts/enroll_voice.py
 _MOSS_WS = Path(__file__).resolve().parents[3] / ".moss_ws"
@@ -113,9 +115,31 @@ def _next_wav_path(voice_dir: Path) -> Path:
     return voice_dir / f"{len(existing) + 1:03d}_{ts}.wav"
 
 
+def _ensure_profile(
+    identity: IdentityService,
+    registry: PersonRegistry,
+    profile_store: ProfileStore,
+    name: str,
+    pid: str,
+) -> None:
+    """确保 person_id 在 registry + profile 存在且 voice 标记为 True。"""
+    if registry.get(pid) is None:
+        registry.add(PersonRef(person_id=pid))
+    profile = profile_store.load(pid)
+    if profile is None:
+        profile_store.create(pid, ProfileMeta(name=name, voice=True), "")
+    elif not profile.meta.voice:
+        profile.meta.voice = True
+        profile_store.save(profile)
+    identity._set_cached_name(pid, name)
+
+
 def _interactive_enroll(
     backend: SpeakerEmbeddingBackend,
     identity: IdentityService,
+    store: VoiceprintStore,
+    registry: PersonRegistry,
+    profile_store: ProfileStore,
     identity_storage: Storage,
     name: str,
 ) -> None:
@@ -136,7 +160,9 @@ def _interactive_enroll(
             print("  ✗ 有声段过短或质量不足（需 ≥0.4s 清晰语音），这段不计入，重试。")
             continue
 
-        pid = identity.enroll_voice(name, embedding, person_id=pid)
+        pid = pid or identity.find_by_name(name) or make_person_id(name)
+        store.enroll(VoiceprintProfile(person_id=pid, embedding=embedding))
+        _ensure_profile(identity, registry, profile_store, name, pid)
         voice_dir = Path(identity_storage.sub_storage(pid).sub_storage("voice").abspath())
         wav_path = _next_wav_path(voice_dir)
         sf.write(str(wav_path), pcm, _RECORD_SR)
@@ -176,7 +202,9 @@ def _read_pcm(path: Path) -> Optional[UtteranceAudio]:
 def _rebuild_person(
     backend: SpeakerEmbeddingBackend,
     identity: IdentityService,
-    recognizer: VoiceRecognizer,
+    store: VoiceprintStore,
+    registry: PersonRegistry,
+    profile_store: ProfileStore,
     name: str,
     person_id: str,
     voice_dir: Path,
@@ -187,7 +215,7 @@ def _rebuild_person(
         print(f"Skip {name} (person_id={person_id}): {voice_dir} 下无音频，保留既有 embedding")
         return
     print(f"Rebuilding {name} (person_id={person_id}) from {len(files)} clips...")
-    recognizer.remove(person_id)
+    store.remove(person_id)
     count = 0
     for audio_path in files:
         utterance = _read_pcm(audio_path)
@@ -197,7 +225,8 @@ def _rebuild_person(
         if embedding is None:
             print(f"  Skipped {audio_path.name}（有声段过短或质量不足）")
             continue
-        identity.enroll_voice(name, embedding, person_id=person_id)
+        store.enroll(VoiceprintProfile(person_id=person_id, embedding=embedding))
+        _ensure_profile(identity, registry, profile_store, name, person_id)
         count += 1
         print(f"  Added {audio_path.name}")
     print(f"  Rebuilt {count} clips for {name}")
@@ -226,8 +255,8 @@ def main():
     identity_storage: Storage = ws.runtime().sub_storage("identity")
     registry = PersonRegistry(identity_storage)
     profile_store = ProfileStore(identity_storage)
-    voice_recognizer = VoiceRecognizer(identity_storage=identity_storage, registry=registry)
-    identity = IdentityService(profile_store, [voice_recognizer], registry)
+    store = VoiceprintStore(identity_storage=identity_storage, registry=registry)
+    identity = IdentityService(profile_store, None, registry)
 
     print(f"Workspace: {_MOSS_WS}")
     print("Backend: embeddings=voice_ecapa.json (ECAPA-TDNN 192d)")
@@ -245,7 +274,10 @@ def main():
             if pid is None:
                 print(f"'{args.name}' 不在身份库中（按姓名没找到 person_id）")
                 return
-            _rebuild_person(backend, identity, voice_recognizer, args.name, pid, voice_dir(pid))
+            _rebuild_person(
+                backend, identity, store, registry, profile_store,
+                args.name, pid, voice_dir(pid),
+            )
             return
         refs = registry.list()
         if not refs:
@@ -253,7 +285,7 @@ def main():
             return
         for ref in refs:
             _rebuild_person(
-                backend, identity, voice_recognizer,
+                backend, identity, store, registry, profile_store,
                 name_of(ref.person_id), ref.person_id, voice_dir(ref.person_id),
             )
         return
@@ -263,7 +295,7 @@ def main():
     if not name:
         print("没有姓名，取消。")
         return
-    _interactive_enroll(backend, identity, identity_storage, name)
+    _interactive_enroll(backend, identity, store, registry, profile_store, identity_storage, name)
 
 
 if __name__ == "__main__":
