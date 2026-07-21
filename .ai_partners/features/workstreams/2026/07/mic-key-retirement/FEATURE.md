@@ -6,8 +6,8 @@ description: MicKeyTopic 跨进程控制信号退役。audio_capture 纯化为�
   + capture/gate.py 闸门部分删除。
 milestone: null
 priority: P1
-status: in-progress
-status_note: step 2'/3/5/6 全部落地,174 测试全绿,待真机复测
+status: completed
+status_note: step 2/3/5/6 全部落地,174 测试全绿,真机复测待后续安排
 title: Mic Key Retirement
 updated: '2026-07-20'
 ---
