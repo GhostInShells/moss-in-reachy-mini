@@ -9,8 +9,9 @@ description: 报废 channel=primary/ambient 的 role 设计，改为 source+deli
   deliberate 标签，不做 PCM 流截断。 声纹作为终局 deliberate 判定源取代物理按钮。
 milestone: null
 priority: P1
-status: in-progress
-status_note: '步骤1-3完成: source/deliberate字段+删channel+AudioRole退役+SourceAudioTransport+gate共享+gate控制deliberate标签不再截断PCM, 18/18 listener + 82/82 hearing tests pass'
+status: blocked
+status_note: 声纹识别不准,步骤4-5无法推进。步骤1-3已完成(source/deliberate+AudioRole退役+gate控标签不截PCM),
+  18/18 listener + 82/82 hearing tests pass, 架构切换可交付。等待声纹达标后继续
 title: Deliberate Speech Model
 updated: '2026-07-21'
 ---

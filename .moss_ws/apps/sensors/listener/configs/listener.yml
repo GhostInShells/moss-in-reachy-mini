@@ -5,7 +5,7 @@
 sources:
   - mac
 
-# ASR 后端: funasr(5090 流式 WS, 团队标配) / volcengine(需 VOLCENGINE_BM_ASR_*)
+# ASR 后端: volcengine(默认, 需 VOLCENGINE_BM_ASR_*) / funasr(5090 流式 WS)
 asr_backend: volcengine
 
 # ECAPA 声纹归属超时(秒)。超时退回 unknown,不阻塞 SpeechTopic 发布。

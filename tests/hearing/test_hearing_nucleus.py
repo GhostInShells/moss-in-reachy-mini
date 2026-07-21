@@ -45,10 +45,9 @@ class _AlwaysInterject(InterjectPolicy):
         self.decide_calls: list[dict] = []
         self.reset_count = 0
 
-    def decide(self, *, speaking_seconds: float, ghost_state: str) -> InterjectDecision:
+    def decide(self, *, speaking_seconds: float) -> InterjectDecision:
         self.decide_calls.append({
             "speaking_seconds": speaking_seconds,
-            "ghost_state": ghost_state,
         })
         return InterjectDecision(interject=True, logos="嗯。")
 
@@ -57,7 +56,7 @@ class _AlwaysInterject(InterjectPolicy):
 
 
 class _NeverInterject(InterjectPolicy):
-    def decide(self, *, speaking_seconds: float, ghost_state: str) -> InterjectDecision:
+    def decide(self, *, speaking_seconds: float) -> InterjectDecision:
         return InterjectDecision(interject=False)
 
     def reset(self) -> None:

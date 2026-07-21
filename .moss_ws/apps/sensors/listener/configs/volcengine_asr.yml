@@ -1,0 +1,26 @@
+# 火山引擎大模型 ASR 配置（2026-07-21 收编，原 main.py 硬编码 ContextualVolcengineASRConfig(...) 退役）。
+# 改这里即改行为，改完需 invalidate ConfigStore 或重启。
+#
+# 凭证从环境变量读取（与 wheel 同机制）：
+#   VOLCENGINE_BM_ASR_APPID  — appid
+#   VOLCENGINE_BM_ASR_TOKEN  — access token
+
+appid: $VOLCENGINE_BM_ASR_APPID
+token: $VOLCENGINE_BM_ASR_TOKEN
+url: wss://openspeech.bytedance.com/api/v3/sauc/bigmodel
+resource_id: volc.bigasr.sauc.duration
+model_name: bigmodel
+sample_rate: 16000
+bits: 16
+channel: 1
+end_window_size: 700
+enable_punc: true
+enable_ddc: true
+# 纠错词映射（静态，启动时配一次）。
+correct_words: {}
+# 控制台预建热词表 ID（静态，可选）。
+boosting_table_id: ""
+# 上下文轮数上限。
+context_turns: 4
+context_max_hotwords: 100
+context_max_chars: 2000

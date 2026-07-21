@@ -71,19 +71,17 @@ class InterjectDecision(NamedTuple):
 class InterjectPolicy(ABC):
     """句中应和决策(§6.3,原名 backchannel)。
 
-    用户话轮**期间**出声但不夺权("嗯""对""我在听")。是否应和由 policy 层
-    结合说话时长与 ghost 自身状态决定——耳朵只报物理观测(说了多久),
-    应不应和是策略。
+    用户话轮**期间**出声但不夺权("嗯""对""我在听")。应和决策由
+    policy 层根据说话时长决定——耳朵只报物理观测(说了多久),
+    能走到这里意味着 deliberate 流已抢占注意力,ghost 必然在聆听态。
     """
 
     @abstractmethod
-    def decide(self, *, speaking_seconds: float, ghost_state: str) -> InterjectDecision:
+    def decide(self, *, speaking_seconds: float) -> InterjectDecision:
         """现在要不要应和、用哪个词。
 
         :param speaking_seconds: 用户本轮已连续说话时长(耳核从 partial 流推导;
             partial 停发=沉默,天然保证"安静里不应和")。
-        :param ghost_state: ghost 自身交互状态(如 listening/thinking/speaking);
-            非聆听态不应和。
 
         硬约束(design §6.3):
         - 词池任一条禁含停止词子串(应和词天生是"嗯/等等"这类,"等等"正是
@@ -98,8 +96,7 @@ class InterjectPolicy(ABC):
 
         耳核在 UtteranceTopic(或 UtteranceSignal)进入 final/aborted
         时调用此方法。实现必须重置话轮内累积的所有节奏状态,
-        使下次 decide() 对新话轮从零开始。"非聆听态不触发也不推进"
-        的隐含自清理在此场景不成立——两轮之间可能无人调 decide。
+        使下次 decide() 对新话轮从零开始。
         """
 
 

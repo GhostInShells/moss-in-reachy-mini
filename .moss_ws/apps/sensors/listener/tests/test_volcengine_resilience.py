@@ -114,11 +114,11 @@ async def _collect(asr, audio):
 
 
 def _make_asr(with_context: bool = True) -> ContextualVolcengineASR:
-    cfg = ContextualVolcengineASRConfig(
-        hotwords=["莫斯"] if with_context else [],
-    )
+    cfg = ContextualVolcengineASRConfig()
+    hotwords = ["莫斯"] if with_context else []
     return ContextualVolcengineASR(
         config=cfg,
+        hotwords=hotwords,
         logger=logging.getLogger("test_vasr"),
     )
 

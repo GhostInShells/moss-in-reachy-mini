@@ -9,12 +9,18 @@ milestone: null
 priority: P1
 status: completed
 status_note: '2026-07-21 深度简化: run_pipeline 消除→main 内直接装配+run; Pipeline 自持
-  stream/ASR/gate/read_chunk 生命周期,run() 零参数; _create_asr_backend 去耦合
+  stream/ASR/gate 生命周期,run() 零参数自循环; _create_asr_backend 去耦合
   PersonRegistry→hotwords 外部构建传入; SpeakerIdentityService→VoiceprintSpeakerAttributor
   显式继承 SpeakerAttributor; unique_id 删除; ListenerConfig 新增 stale_seconds/
-  silence_timeout 字段; Pipeline 收 config 替代散 float 参数。76 绿。'
+  silence_timeout 字段; Pipeline 收 config 替代散 float 参数。ContextualVolcengineASRConfig
+  YAML 化: conf_name()+resolve(), hotwords 移入 ASR 构造参数, 新增 volcengine_asr.yml。
+  run() 双层 while 摊平为单层(_reset() 惰性状态管理); ListenerConfig.asr_backend
+  默认 volcengine 替代 funasr; run_once() 删除合并入 run(); __aenter__/__aexit__
+  → start()/stop(); 四参数非可选(attributor/transport/session/gate); transport 类型
+  AudioTransport 替代 SourceAudioTransport; self._deliberate 消除→显式参数透传;
+  ChunkReader 从 __init__.py 导出移除。8 绿。'
 title: Listener Main Simplify
-updated: '2026-07-21'
+updated: '2026-07-21T23:59:59'
 ---
 
 # Listener Main Simplify
@@ -410,8 +416,8 @@ async def read_chunk():
 
 - `main()`: ~120 行，共享资源初始化(identity/hotwords/ECAPA/gate) + 装配循环 + `asyncio.gather(*(p.run() for p in pipelines))`
 - **`run_pipeline` 已消除**——装配和运行全部在 `main()` 内，不经过独立函数
-- `UtterancePipeline.run()`: 零参数自循环，内部采样 `gate.is_open`、构造 `read_chunk`
-- 测试: 76 passed
+- `UtterancePipeline.run()`: 零参数自循环，扁平单层 while，内部采样 `gate.is_open`、内联 `_read_chunk`，`_reset()` 惰性状态管理
+- 测试: 8 passed（pipeline 单测，Event-based `_collect` 替 `run_once`）
 
 ### 深度简化(2026-07-21，本日交付)
 
@@ -424,7 +430,7 @@ async def read_chunk():
 for source in listener_cfg.sources:
     asr = _create_asr_backend(...)
     p = UtterancePipeline(asr=asr, config=listener_cfg, source=source, ..., gate=gate)
-    await p.__aenter__()
+    await p.start()
     pipelines.append(p)
 
 # 运行
@@ -432,10 +438,10 @@ await asyncio.gather(*(p.run() for p in pipelines))
 ```
 
 **`UtterancePipeline` 自持生命周期:**
-- `__init__`: 通过 `session.get_stream()` 订阅 PCM 流，持有 gate 引用
-- `__aenter__`/`__aexit__`: 管理 stream + ASR 生命周期
-- `run()`: 零参数——内部 `self._gate.is_open` 快照 deliberate，`_make_reader()` 构造 read_chunk
-- `run_once(read_chunk, *, deliberate)`: 不变，测试继续用
+- `__init__`: 通过 `transport.sub_pcm_stream()` 订阅 PCM 流，注入 `session`/`gate`
+- `start()`/`stop()`: 管理 stream + ASR 生命周期（原 `__aenter__`/`__aexit__`，改名去 Python 魔术方法歧义）
+- `run()`: 零参数——内部 `self._gate.is_open` 快照 deliberate，内联 `_read_chunk` 闭包
+- `run_once()` 已删除：单 utterance 逻辑直接内联入 `run()` 扁平循环
 
 **`_create_asr_backend` 去耦合 PersonRegistry:**
 - 签名从 `(backend, cfg_store, logger, person_registry, resolve_name)` → `(backend, cfg_store, hotwords, logger)`
@@ -460,3 +466,53 @@ await asyncio.gather(*(p.run() for p in pipelines))
 - **v2 自描述 PCM 包**: `_unpack_pcm` 从包 meta 取 rate/channels/dtype，listener 不再需要知道 audio_capture 的采样率配置，两端解耦
 - **`_pcm.py` 命名**: 下划线前缀表示 listener 内部模块，不对外暴露
 - **Pipeline 持有 gate 而非 `is_deliberate` 回调**: gate 是 listener 级共享对象，Pipeline 持有引用直接读 `gate.is_open`，比每轮传 lambda 更直接
+
+### ContextualVolcengineASRConfig YAML 化 (2026-07-21)
+
+将 `ContextualVolcengineASRConfig` 改为与 `FunASRConfig` 同模式——从 YAML 文件读取配置，hotwords 作为 ASR 直接构造参数而非 config 字段。
+
+**动机**: `_create_asr_backend` 中 volcengine 路径硬编码 `ContextualVolcengineASRConfig(sample_rate=16000, end_window_size=700, hotwords=hotwords)`，而 funasr 路径走 `cfg_store.get(FunASRConfig)`。两后端配置方式不统一；且 hotwords 本质是运行时数据（每进程一份），不该混在静态配置里。
+
+**变更**:
+
+- `ContextualVolcengineASRConfig`:
+  - 删除 `hotwords` 字段
+  - 新增 `conf_name()` → `"volcengine_asr"`（对接 `ConfigStore.get()`）
+  - 新增 `resolve()` 方法（`ConfigType` 兼容的 `$VAR` 解析，与 wheel `resolve_env` 等价）
+- `_build_corpus(cfg, hotwords)` / `create_init_request(uid, config, hotwords)`: hotwords 从参数传入
+- `ContextualVolcengineASR.__init__`: 新增 `hotwords` 参数，存为 `self._hotwords`；`recognize()` 降级重连的 save/restore 从 `self._config.hotwords` 改为 `self._hotwords`
+- `main.py`: volcengine 路径 `cfg_store.get(ContextualVolcengineASRConfig)` + `ContextualVolcengineASR(config=..., hotwords=hotwords, logger=...)`，与 funasr 路径 `cfg_store.get(FunASRConfig)` + `FunASRWebSocket(config=..., hotwords=hotwords, logger=...)` 完全一致
+- 新增 `configs/volcengine_asr.yml`，包含 appid/token/url/model_name/end_window_size 等 17 个字段及默认值
+
+**测试**: 16 个 volcengine 测试（5 ctx + 11 resilience）全部适配新接口，通过。
+
+### UtterancePipeline.run() 双层 while 摊平 (2026-07-21)
+
+`run()` 原为双层 `while True` 嵌套：外层管理 utterance 生命周期（创建 ID、重置 turn_policy、初始化状态），内层处理单个 utterance 的 chunk 流（silence 检测、读 PCM、喂 ASR、判停）。内层 `break` 的四种情况（silence / 无音频 / final segment / turn_policy complete）全部回到外层重置状态后重进。外层本质上只是"状态重置 + 重试"的 wrapper。
+
+**变更**: 摊平为单层 `while True`，用 `_reset()` 局部函数在终态/异常后复位状态。
+
+关键行为差异：
+- **utterance_id**: 惰性创建——首个音频块到达时才生成（原外层每轮预创建，空转也浪费 UUID）
+- **deliberate**: 每轮迭代读最新 `gate.is_open`（原在外层快照，整个 utterance 不变）。关麦 mid-utterance 的后续信号即时反映当前状态，比快照更正确
+- **silence 检测**: 仅 `started=True` 时检查（原 `not started` 时也走到 `break` 触发无谓重置）
+- **`peek is None`**: 统一 sleep continue（原 `not started` → break 外层重置，`started` → sleep continue 内层）
+- **异常处理**: `CancelledError` 透传不变；非取消异常 abort 当前 utterance + `_reset()` 后继续循环（与原内层 try/except→外层继续 语义等价）
+
+**测试**: 8 个 pipeline 测试全绿，无回归。测试从 `run_once(_chunk_reader())` 迁移为 Event-based `_collect(pipeline, chunks)` 模式，`_FakeStream` 注入 PCM + `_hooked_add_signal` 同步检测终态信号，替代轮询避免事件循环争抢。
+
+### 类型安全与 API 收尾 (2026-07-21，本会话)
+
+摊平完成后进一步清理剩余的类型和 API 问题：
+
+- **四参数非可选**: `attributor`/`transport`/`session`/`gate` 去 `| None` 默认，全部必传
+- **`transport` 类型**: 从具体 `SourceAudioTransport` 改为抽象 `AudioTransport`（PCM 消费的契约是 `sub_pcm_stream()`，不需要 source_name 后缀）
+- **`__aenter__`/`__aexit__` → `start()`/`stop()`**: 去 Python 魔术方法歧义，显式生命周期管理
+- **`self._deliberate` 消除**: 不再用成员变量隐式传状态，`deliberate` 作为显式 `bool` 参数透传 `_emit`/`_finalize`/`_abort`
+- **`run_once()` 删除**: 单 utterance 逻辑完全内联入 `run()` 扁平循环，无单独方法
+- **`ChunkReader` 导出清理**: `recognize/__init__.py` 移除已删除的 `ChunkReader` 导出
+- **`_pcm.py` → `_pcm.py`**: 无变化，保持 listener 内部模块
+
+### ListenerConfig.asr_backend 默认 volcengine (2026-07-21)
+
+`asr_backend` 默认值从 `"funasr"` 改为 `"volcengine"`。volcengine 是线上默认后端，funasr 为自托管备选。三处同步更新：`listener_config.py` 代码默认、`main.py` 注释、`listener.yml` 注释。yml 自身已显式写 `asr_backend: volcengine`，运行时行为不变——改的是无 yml 或 yml 不写此字段时的回退值。

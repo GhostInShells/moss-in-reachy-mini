@@ -6,12 +6,11 @@
 2026-07-20 hearing-app-migration 步骤4 从 hearing 框架迁入 listener app。
 attribution/(声纹归因)未随迁——进 framework/identity/attribution/,与 enroll 工具共享。
 """
-from recognize.pipeline import ChunkReader, UtterancePipeline
+from recognize.pipeline import UtterancePipeline
 from recognize.turn_policy import AdaptiveThresholdPolicy, SilenceThresholdPolicy
 
 __all__ = [
     "UtterancePipeline",
-    "ChunkReader",
     "SilenceThresholdPolicy",
     "AdaptiveThresholdPolicy",
 ]

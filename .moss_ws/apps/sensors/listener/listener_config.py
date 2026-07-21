@@ -23,7 +23,7 @@ class ListenerConfig(ConfigType):
         "如 [\"mac\"] 只本地麦, [\"mac\", \"reachy_mini\"] 双源部署。",
     )
     asr_backend: str = Field(
-        default="funasr",
+        default="volcengine",
         description="ASR 后端: funasr(5090 流式 WS) / volcengine(需 VOLCENGINE_BM_ASR*)。",
     )
     attribution_timeout: float = Field(

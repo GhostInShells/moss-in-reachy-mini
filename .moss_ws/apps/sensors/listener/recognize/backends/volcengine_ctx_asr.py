@@ -42,13 +42,12 @@ __all__ = ["ContextualVolcengineASR", "ContextualVolcengineASRConfig"]
 
 
 class ContextualVolcengineASRConfig(VolcengineASRConfig):
-    """在 wheel 的火山 ASR 配置上追加上下文字段。
+    """火山 ASR 配置——apps/sensors/listener/configs/volcengine_asr.yml, 经 ConfigStore 读取。
 
-    ``hotwords`` / ``recent_dialogue`` 是动态字段，由 listener 每轮识别前刷新；
-    ``correct_words`` / ``boosting_table_id`` 一般静态，启动时配一次。
+    ``correct_words`` / ``boosting_table_id`` 一般静态，启动时配一次；
+    ``recent_dialogue`` 是动态字段，由 listener 每轮识别前刷新。
     """
 
-    hotwords: list[str] = []
     correct_words: dict[str, str] = {}
     boosting_table_id: str = ""
     recent_dialogue: list[str] = []
@@ -56,6 +55,18 @@ class ContextualVolcengineASRConfig(VolcengineASRConfig):
     # 上限，防 payload 膨胀。热词去重后截断到该数量；context JSON 超长则丢最近对话。
     context_max_hotwords: int = 100
     context_max_chars: int = 2000
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return "volcengine_asr"
+
+    def resolve(self, environ: dict[str, str] | None = None) -> "ContextualVolcengineASRConfig":
+        """ConfigType 兼容的 env 解析——与 wheel resolve_env 等价,走 ConfigStore 路径。"""
+        from ghoshell_moss.contracts.configs import _resolve_config_data_from_env
+
+        data = self.model_dump()
+        data = _resolve_config_data_from_env(data, environ=environ)
+        return self.model_validate(data, strict=False)
 
 
 def _dedup_keep_order(words: list[str]) -> list[str]:
@@ -70,13 +81,13 @@ def _dedup_keep_order(words: list[str]) -> list[str]:
     return out
 
 
-def _build_corpus(cfg: ContextualVolcengineASRConfig) -> dict:
-    """把 config 里的热词/纠错词/最近对话组装成火山 request.corpus。
+def _build_corpus(cfg: ContextualVolcengineASRConfig, hotwords: list[str]) -> dict:
+    """把热词/纠错词/最近对话组装成火山 request.corpus。
 
     空上下文时返回 ``{}`` —— 调用方据此决定是否写入 request，保证与原始（无 corpus）
     请求逐字节兼容。
     """
-    hotwords = _dedup_keep_order(cfg.hotwords)[: cfg.context_max_hotwords]
+    hotwords = _dedup_keep_order(hotwords)[: cfg.context_max_hotwords]
 
     context: dict = {}
     if hotwords:
@@ -100,10 +111,10 @@ def _build_corpus(cfg: ContextualVolcengineASRConfig) -> dict:
     return corpus
 
 
-def create_init_request(uid: str, config: ContextualVolcengineASRConfig) -> bytes:
+def create_init_request(uid: str, config: ContextualVolcengineASRConfig, hotwords: list[str]) -> bytes:
     """构造 full-client 初始化请求。
 
-    与 wheel ``protocol.create_init_request`` 等价，仅当 config 有上下文内容
+    与 wheel ``protocol.create_init_request`` 等价，仅当有上下文内容
     (热词/纠错词/对话/boosting_table_id)时在 ``request`` 下追加 ``corpus``。
     """
     request: dict = {
@@ -113,7 +124,7 @@ def create_init_request(uid: str, config: ContextualVolcengineASRConfig) -> byte
         "force_to_speech_time": 1000,
         "show_utterances": True,
     }
-    corpus = _build_corpus(config)
+    corpus = _build_corpus(config, hotwords)
     if corpus:
         request["corpus"] = corpus
 
@@ -191,9 +202,11 @@ class ContextualVolcengineASR(VolcengineASR):
         self,
         config: ContextualVolcengineASRConfig,
         *,
+        hotwords: list[str] | None = None,
         logger: Optional[LoggerItf] = None,
     ):
         super().__init__(config, logger=logger)
+        self._hotwords: list[str] = hotwords or []
         self._log_prefix = "[ContextualVolcengineASR]"
 
     async def recognize(
@@ -222,7 +235,7 @@ class ContextualVolcengineASR(VolcengineASR):
                     yield result
                 return
             except _ServerError as e:
-                if not _build_corpus(self._config):
+                if not _build_corpus(self._config, self._hotwords):
                     raise
                 if e.code in _NO_CONTEXT_RETRY_CODES:
                     raise
@@ -235,12 +248,12 @@ class ContextualVolcengineASR(VolcengineASR):
                 len(buffered),
             )
             saved = (
-                self._config.hotwords,
+                self._hotwords,
                 self._config.correct_words,
                 self._config.recent_dialogue,
                 self._config.boosting_table_id,
             )
-            self._config.hotwords = []
+            self._hotwords = []
             self._config.correct_words = {}
             self._config.recent_dialogue = []
             self._config.boosting_table_id = ""
@@ -255,7 +268,7 @@ class ContextualVolcengineASR(VolcengineASR):
                 return
             finally:
                 (
-                    self._config.hotwords,
+                    self._hotwords,
                     self._config.correct_words,
                     self._config.recent_dialogue,
                     self._config.boosting_table_id,
@@ -296,7 +309,7 @@ class ContextualVolcengineASR(VolcengineASR):
                 yield chunk
 
         connection_id = uuid()
-        has_context = bool(_build_corpus(self._config))
+        has_context = bool(_build_corpus(self._config, self._hotwords))
         self._logger.info(
             "%s starting recognition (first audio ready), connection=%s, context=%s",
             self._log_prefix,
@@ -310,7 +323,7 @@ class ContextualVolcengineASR(VolcengineASR):
         yielded_text = False
 
         async with await connect(self._config, connection_id) as ws:
-            await ws.send(create_init_request(connection_id, self._config))
+            await ws.send(create_init_request(connection_id, self._config, self._hotwords))
 
             send_task = asyncio.create_task(self._send_loop(ws, _chained(), connection_id))
             receive_task = asyncio.create_task(

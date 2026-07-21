@@ -64,7 +64,6 @@ class HearingNucleus(Nucleus):
         interject: InterjectPolicy | None = None,
         stop_words: StopWordMatcher | None = None,
         stale_seconds: float = 3.0,
-        ghost_state_getter: Callable[[], str] | None = None,
         logger: LoggerItf | None = None,
     ) -> None:
         self._name = name
@@ -75,7 +74,6 @@ class HearingNucleus(Nucleus):
         self._interject = interject
         self._stop_words = stop_words
         self._adapter = ArbitrationAdapter(stale_seconds=stale_seconds)
-        self._ghost_state_getter = ghost_state_getter
         self._logger = logger or get_moss_logger()
 
         # -- 运行时状态 --
@@ -183,10 +181,8 @@ class HearingNucleus(Nucleus):
         # ② 应和决策
         if self._interject and self._utterance_id:
             speaking_seconds = time.time() - self._ts_start
-            ghost_state = self._ghost_state_getter() if self._ghost_state_getter else "listening"
             decision = self._interject.decide(
                 speaking_seconds=speaking_seconds,
-                ghost_state=ghost_state,
             )
             if decision.interject:
                 self._schedule(self._adapter.interject(decision.logos))

@@ -11,8 +11,8 @@ deliberate-speech-model: 所有音频源平等对待，按 listener.yml 的 sour
 匿名聚类仍按 source 独立(每 pipeline 一个 VoiceprintSpeakerAttributor)。
 
 The backend is selected at startup by listener.yml asr_backend:
-  - funasr     (default) — self-hosted Fun-ASR-Nano streaming WS (LAN).
-  - volcengine           — cloud streaming ASR (needs VOLCENGINE_BM_ASR_*).
+  - volcengine (default) — cloud streaming ASR (needs VOLCENGINE_BM_ASR_*).
+  - funasr               — self-hosted Fun-ASR-Nano streaming WS (LAN).
 
 All implement ghoshell_moss.contracts.asr.ASR, so everything below the
 backend construction is backend-agnostic: speaker attribution and
@@ -30,7 +30,6 @@ import dotenv
 from ghoshell_moss.contracts.asr import ASR
 from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.matrix import Matrix
-from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 
 from recognize.backends import (
     ContextualVolcengineASR,
@@ -41,6 +40,7 @@ from gate import MicGate
 
 from listener_config import ListenerConfig
 
+from framework.audio.role_transport import SourceAudioTransport
 from framework.identity import IdentityService, PersonRegistry, ProfileStore
 from framework.identity.attribution import (
     NullEmbeddingBackend,
@@ -95,13 +95,9 @@ def _create_asr_backend(
         logger.info("ASR backend: funasr (LAN streaming)")
         return FunASRWebSocket(config=config, hotwords=hotwords, logger=logger)
 
-    volcengine_config = ContextualVolcengineASRConfig(
-        sample_rate=16000,
-        end_window_size=700,
-        hotwords=hotwords,
-    )
-    logger.info("ASR backend: volcengine (cloud)")
-    return ContextualVolcengineASR(config=volcengine_config, logger=logger)
+    volcengine_config = cfg_store.get(ContextualVolcengineASRConfig)
+    logger.info("ASR backend: volcengine (cloud), end_window_size=%s", volcengine_config.end_window_size)
+    return ContextualVolcengineASR(config=volcengine_config, hotwords=hotwords, logger=logger)
 
 
 async def main(matrix: Matrix) -> None:
@@ -183,11 +179,11 @@ async def main(matrix: Matrix) -> None:
             attributor=VoiceprintSpeakerAttributor(
                 shared_backend, repo=voiceprint_store
             ),
-            transport=MatrixAudioTransport(matrix=matrix),
+            transport=SourceAudioTransport(matrix=matrix, source_name=source),
             session=matrix.session,
             gate=gate,
         )
-        await pipeline.__aenter__()
+        await pipeline.start()
         pipelines.append(pipeline)
 
     # -- 运行: 所有 pipeline 并发 run --
@@ -195,7 +191,7 @@ async def main(matrix: Matrix) -> None:
         await asyncio.gather(*(p.run() for p in pipelines))
     finally:
         for p in pipelines:
-            await p.__aexit__(None, None, None)
+            await p.stop()
         gate.stop()
     base_logger.info("Listener app stopped")
 

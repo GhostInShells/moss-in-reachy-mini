@@ -1,12 +1,15 @@
 """UtterancePipeline 测试——真链路原则:真 TurnPolicy + 脚本化 ASR 验证管道行为。
 
 ASR 后端用脚本替身,TurnPolicy 用真 S0 实现。
-pipeline 输出经 _FakeTransport / _FakeSession 替身观察。
+pipeline 输出经 _FakeSession 替身观察。
 仲裁/停用词/应和测试已随 Phase 5 移入 ghost 侧 HearingNucleus。
 """
 from __future__ import annotations
 
-from collections.abc import AsyncIterable
+import asyncio
+import json
+import struct
+from contextlib import suppress
 
 import numpy as np
 import pytest
@@ -20,7 +23,7 @@ from framework.identity.attribution import (
     UtteranceAudio,
 )
 from listener_config import ListenerConfig
-from recognize.pipeline import ChunkReader, UtterancePipeline
+from recognize.pipeline import UtterancePipeline
 from recognize.turn_policy import SilenceThresholdPolicy
 
 
@@ -48,14 +51,56 @@ class _ScriptedASR(ASR):
         pass
 
 
+def _encode_pcm(samples: np.ndarray, rate: int = 16000) -> bytes:
+    """将 numpy int16 音频打包为 v2 自描述 PCM 字节。"""
+    meta = json.dumps({"rate": rate, "channels": 1, "dtype": "int16"}).encode()
+    header = struct.pack(">I", len(meta))
+    return header + meta + samples.astype(np.int16).tobytes()
+
+
+class _FakeSample:
+    """模拟 stream Sample——只带 payload 字段。"""
+    def __init__(self, payload: bytes):
+        self.payload = payload
+
+
+class _FakeStream:
+    """替身 stream——按序吐出预置 chunk,耗尽后 StopAsyncIteration。"""
+
+    def __init__(self, chunks: list[np.ndarray] | None = None):
+        self._chunks = chunks or []
+        self._pos = 0
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def __anext__(self):
+        if self._pos >= len(self._chunks):
+            raise StopAsyncIteration
+        chunk = self._chunks[self._pos]
+        self._pos += 1
+        await asyncio.sleep(0)  # 交还事件循环,防 pipeline 自旋饿死 _collect
+        return _FakeSample(_encode_pcm(chunk))
+
+
 class _FakeTransport:
-    """记录 pub_topic 调用的替身——SpeechTopic 经此发布到 Zenoh。"""
+    """替身 transport——sub_pcm_stream 返回空流(测试中会被 _collect 替换)。"""
+
+    def sub_pcm_stream(self, maxsize: int):
+        return _FakeStream()
+
+
+class _FakeTopics:
+    """记录 topics.pub 调用的替身——SpeechTopic 经此发布到 Zenoh。"""
 
     def __init__(self):
-        self.topics: list = []
+        self.published: list = []
 
-    def pub_topic(self, topic) -> None:
-        self.topics.append(topic)
+    def pub(self, topic) -> None:
+        self.published.append(topic)
 
 
 class _FakeSession:
@@ -63,9 +108,16 @@ class _FakeSession:
 
     def __init__(self):
         self.signals: list = []
+        self.topics = _FakeTopics()
 
     def add_signal(self, signal) -> None:
         self.signals.append(signal)
+
+
+class _FakeGate:
+    """替身 gate——is_open 恒 True。"""
+
+    is_open = True
 
 
 class _FakeAttributor(SpeakerAttributor):
@@ -80,33 +132,46 @@ class _FakeAttributor(SpeakerAttributor):
 
 # -- 辅助 --
 
-def _chunk_reader(chunks: list[np.ndarray]) -> ChunkReader:
-    """从静态列表创建 chunk reader(模拟 consumer.read)。"""
-    it = iter(chunks)
+async def _collect(pipeline: UtterancePipeline, chunks: list[np.ndarray], timeout: float = 5.0) -> list:
+    """注入脚本化 PCM 流,跑 pipeline.run(),等待终态信号后取消,返回 signals 列表。
 
-    async def read() -> np.ndarray | None:
-        try:
-            return next(it)
-        except StopIteration:
-            return None
+    替换 pipeline._stream 为 _FakeStream(chunks),并发跑 run() 直到观察到
+    final/aborted 信号或超时,然后 cancel 并 stop。
 
-    return read
+    用 asyncio.Event 替代轮询:hook _FakeSession.add_signal,
+    终态信号到达时同步 set(),避免轮询与 pipeline 自旋争抢事件循环。
+    """
+    pipeline._stream = _FakeStream(chunks)
+    await pipeline.start()
 
+    done = asyncio.Event()
+    session = pipeline._session
+    _original_add = session.add_signal
 
-def _silence_chunk() -> np.ndarray:
-    """一片 20ms 静音 16kHz int16。"""
-    return np.zeros(320, dtype=np.int16)
+    def _hooked_add(signal) -> None:
+        _original_add(signal)
+        if signal.metadata["utterance"]["kind"] in ("final", "aborted"):
+            done.set()
 
+    session.add_signal = _hooked_add
 
-def _speech_chunk() -> np.ndarray:
-    """一片 20ms 含微弱信号的音频。"""
-    rng = np.random.default_rng(42)
-    return (rng.uniform(-0.01, 0.01, 320) * 32767).astype(np.int16)
+    task = asyncio.create_task(pipeline.run())
+    try:
+        await asyncio.wait_for(done.wait(), timeout=timeout)
+    except asyncio.TimeoutError:
+        pass
+
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    await pipeline.stop()
+    return session.signals
 
 
 def _make_chunks(n: int = 50) -> list[np.ndarray]:
-    """生成 n 片音频。"""
-    return [_speech_chunk() for _ in range(n)]
+    """生成 n 片 20ms 音频(int16)。"""
+    rng = np.random.default_rng(42)
+    return [(rng.uniform(-0.01, 0.01, 320) * 32767).astype(np.int16) for _ in range(n)]
 
 
 # -- 测试:基本管道 --
@@ -117,7 +182,6 @@ class TestPipelineBasic:
     @pytest.mark.asyncio
     async def test_single_segment_finalizes(self):
         """正常单 segment:ASR 出一个 final → pipeline 发 started+partial+final。"""
-        transport = _FakeTransport()
         session = _FakeSession()
 
         asr = _ScriptedASR([
@@ -129,33 +193,37 @@ class TestPipelineBasic:
             turn_policy=SilenceThresholdPolicy(0.1),
             config=_cfg(),
             source="test",
-            transport=transport,
+            transport=_FakeTransport(),
             session=session,
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
         )
 
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))
+        signals = await _collect(pipeline, _make_chunks(50))
 
-        assert result is not None
-        assert result.kind == "final"
-        assert "天气" in result.text
-        # 验证事件顺序:started → partial → final
-        kinds = [s.metadata["utterance"]["kind"] for s in session.signals]
+        kinds = [s.metadata["utterance"]["kind"] for s in signals]
         assert kinds == ["started", "partial", "final"]
+        assert "天气" in signals[-1].metadata["utterance"]["text"]
 
     @pytest.mark.asyncio
     async def test_no_text_aborts(self):
-        """空 final → 无声返回 None。"""
+        """空 final → 无 started → 无声,不产生终态信号。"""
         asr = _ScriptedASR([ASRResult(text="", is_final=True)])
         pipeline = UtterancePipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(),
             config=_cfg(),
             source="test",
+            transport=_FakeTransport(),
+            session=_FakeSession(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
         )
 
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(10)))
+        signals = await _collect(pipeline, _make_chunks(10))
 
-        assert result is None
+        kinds = [s.metadata["utterance"]["kind"] for s in signals]
+        assert all(k not in ("final", "aborted") for k in kinds)
 
 
 class TestPipelineAttribution:
@@ -171,15 +239,18 @@ class TestPipelineAttribution:
             config=_cfg(),
             source="test",
             attributor=_FakeAttributor(),
+            transport=_FakeTransport(),
+            session=_FakeSession(),
+            gate=_FakeGate(),
         )
 
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))
+        signals = await _collect(pipeline, _make_chunks(50))
 
-        assert result is not None
-        assert result.kind == "final"
-        assert result.speaker_id == "person:test"
-        assert result.speaker_name == "测试"
-        assert result.speaker_status == "matched"
+        utt = signals[-1].metadata["utterance"]
+        assert utt["kind"] == "final"
+        assert utt["speaker_id"] == "person:test"
+        assert utt["speaker_name"] == "测试"
+        assert utt["speaker_status"] == "matched"
 
 
 # -- 多 segment 拼装与等价性验证框架 --
@@ -249,17 +320,19 @@ class TestMultiSegmentTurn:
             config=_cfg(silence_timeout=0.2),
             source="test",
             session=session,
+            transport=_FakeTransport(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
         )
 
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(30)))
+        signals = await _collect(pipeline, _make_chunks(30))
 
-        assert result is not None
-        assert result.kind == "final"
-        assert "今天天气" in result.text
-        assert "怎么样" in result.text
-        kinds = [s.metadata["utterance"]["kind"] for s in session.signals]
+        kinds = [s.metadata["utterance"]["kind"] for s in signals]
         assert kinds.count("started") == 1
         assert kinds.count("final") == 1
+        final_text = signals[-1].metadata["utterance"]["text"]
+        assert "今天天气" in final_text
+        assert "怎么样" in final_text
 
     @pytest.mark.asyncio
     async def test_silence_timeout_releases_held_segments(self):
@@ -270,13 +343,17 @@ class TestMultiSegmentTurn:
             turn_policy=_SlowReleasePolicy(release_on_segment=99),  # 永远不会自发释放
             config=_cfg(silence_timeout=0.1),
             source="test",
+            transport=_FakeTransport(),
+            session=_FakeSession(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
         )
 
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(20)))
+        signals = await _collect(pipeline, _make_chunks(20))
 
-        assert result is not None
-        assert result.kind == "final"
-        assert "未完的话" in result.text
+        utt = signals[-1].metadata["utterance"]
+        assert utt["kind"] == "final"
+        assert "未完的话" in utt["text"]
 
 
 class TestEquivalenceVerification:
@@ -307,18 +384,19 @@ class TestEquivalenceVerification:
             config=_cfg(),
             source="test",
             session=session,
+            transport=_FakeTransport(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
         )
 
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))
+        signals = await _collect(pipeline, _make_chunks(50))
 
-        assert result is not None
-        assert result.kind == "final"
-        kinds = [s.metadata["utterance"]["kind"] for s in session.signals]
+        kinds = [s.metadata["utterance"]["kind"] for s in signals]
         assert kinds[0] == "started", f"expected started first, got {kinds}"
         assert kinds[-1] == "final", f"expected final last, got {kinds}"
         for k in kinds[1:-1]:
             assert k == "partial", f"expected only partials between, got {k}"
-        assert "你好吗今天" in result.text
+        assert "你好吗今天" in signals[-1].metadata["utterance"]["text"]
 
     @pytest.mark.asyncio
     async def test_final_text_matches_asr_output(self):
@@ -329,14 +407,39 @@ class TestEquivalenceVerification:
             turn_policy=SilenceThresholdPolicy(0.1),
             config=_cfg(),
             source="test",
+            transport=_FakeTransport(),
+            session=_FakeSession(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
         )
 
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(50)))
+        signals = await _collect(pipeline, _make_chunks(50))
 
-        assert result is not None
-        assert result.text == "完整的一句话"
+        assert signals[-1].metadata["utterance"]["text"] == "完整的一句话"
 
     @pytest.mark.asyncio
     async def test_abort_reasons_are_deterministic(self):
         """作废原因确定性:silence_timeout(deliberate-speech-model 后 gate 不截断 PCM)。"""
         valid_reasons = {"silence_timeout"}
+
+        asr = _ScriptedASR([
+            ASRResult(text="开始", is_final=False),
+            # 不发 final——流耗尽后 silence_timeout 触发作废
+        ])
+        pipeline = UtterancePipeline(
+            asr=asr,
+            turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(silence_timeout=0.1),
+            source="test",
+            transport=_FakeTransport(),
+            session=_FakeSession(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
+        )
+
+        signals = await _collect(pipeline, _make_chunks(5))
+
+        kinds = [s.metadata["utterance"]["kind"] for s in signals]
+        assert "aborted" in kinds
+        abort_signal = next(s for s in signals if s.metadata["utterance"]["kind"] == "aborted")
+        assert abort_signal.metadata["utterance"]["abort_reason"] in valid_reasons

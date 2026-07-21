@@ -1,9 +1,9 @@
 """句中应和策略——InterjectPolicy 的词池实现(design §6.3)。
 
-decide(speaking_seconds, ghost_state) → 是否应和 + 渲染好的 say CTML。
+decide(speaking_seconds) → 是否应和 + 渲染好的 say CTML。
 节奏:本句有声 first_window 秒随机首触发,之后 repeat_window 秒随机重触发;
-非聆听态不触发也不推进 due。词池与节奏参数经 ConfigStore 读取
-(configs/hearing/interject_words.yml),缓存语义随 store。
+词池与节奏参数经 ConfigStore 读取(configs/hearing/interject_words.yml),
+缓存语义随 store。deliberate 流走到这里时 ghost 必然在聆听态,无需额外守卫。
 """
 from __future__ import annotations
 
@@ -15,10 +15,6 @@ from framework.mindflow.hearing_nucleus.policy.contracts import InterjectDecisio
 from framework.mindflow.hearing_nucleus.policy.config import InterjectWordsConfig
 
 __all__ = ["WordPoolInterjectPolicy"]
-
-# 聆听态才应和:thinking/speaking/interrupted 时用户长说话不该被"嗯"打断节奏。
-_LISTENING = "listening"
-
 
 class WordPoolInterjectPolicy(InterjectPolicy):
     """从软情感词池随机抽超短应和词,按 first/repeat 窗定节奏。
@@ -38,12 +34,7 @@ class WordPoolInterjectPolicy(InterjectPolicy):
     def _conf(self) -> InterjectWordsConfig:
         return self._configs.get(InterjectWordsConfig)
 
-    def decide(self, *, speaking_seconds: float, ghost_state: str) -> InterjectDecision:
-        if ghost_state != _LISTENING:
-            # 非聆听态:不触发,也不推进 due(重置到未武装,下次进聆听重新起窗)。
-            self._next_due = None
-            return InterjectDecision(interject=False)
-
+    def decide(self, *, speaking_seconds: float) -> InterjectDecision:
         if self._next_due is None:
             self._next_due = self._roll(self._window("first_window", (3.0, 5.0)))
 
