@@ -23,6 +23,24 @@ updated: '2026-07-21'
 
 > Use `moss features set-status hearing-architecture <status> -m "note"` to update state.
 
+> **!! 架构演进提示（2026-07-21）!!**
+>
+> 本文档的 `channel="primary"/"ambient"` 双通道 role 设计正在被 `deliberate-speech-model`
+> feature（P1 draft）替代。核心变化：物理源标签（`source`）与意图级别（`deliberate`）解耦，
+> 用 `deliberate: bool` 替代 `role` 字符串做下游路由决策。
+>
+> 本文档中以下内容将随该 feature 落地而过时：
+> - "T2 双通道" 相关描述
+> - `AudioRole` 枚举（PRIMARY/AMBIENT）
+> - `ListenerConfig.ambient_channel` / `roles()` 推导逻辑
+> - `_AMBIENT_CHANNEL` 常量
+> - mixer 中 ambient 流相关的 PCM key 假设
+>
+> 本 feature 阶段5 收尾不受影响（删死代码/清 env 与 role 设计无关）。
+> 若在阶段5 之后继续在本 feature 下做听觉域改动（如声纹预筛、自由对话），
+> **必须先读 `deliberate-speech-model/FEATURE.md` 的 Key Decisions 和目标架构拓扑**，
+> 按新模型施工。
+
 ## Motivation
 
 现有听觉链路(audio_capture + listener 双进程 + mindflow 三核)能用,但"乱"有可量化定义:

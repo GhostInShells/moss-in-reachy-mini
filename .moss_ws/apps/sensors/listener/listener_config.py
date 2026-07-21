@@ -30,10 +30,12 @@ class ListenerConfig(ConfigType):
         default=0.5,
         description="ECAPA 声纹归属超时(秒)。超时退回 unknown, 不阻塞 SpeechTopic 发布。",
     )
-    mic_mode: Literal["ptt", "always_open"] = Field(
+    deliberate_mode: Literal["ptt", "always_open", "free_talk"] = Field(
         default="ptt",
-        description="麦克风闸门初始形态: ptt=启动静音按住说话(隐私安全默认); always_open=启动即开麦。"
-        "闸门归 listener 持有(软件静音), 双轨过渡期 audio_capture 也读此字段初始化旧闸门。",
+        description="deliberate 判定模式: ptt=启动静音按住说话(隐私安全默认); "
+        "always_open=启动即开麦(所有语音标记 deliberate); "
+        "free_talk=声纹判定 deliberate(终局,步骤5落地)。"
+        "闸门归 listener 持有, gate.is_open 写 UtteranceSignal.deliberate 标签。",
     )
 
     @classmethod

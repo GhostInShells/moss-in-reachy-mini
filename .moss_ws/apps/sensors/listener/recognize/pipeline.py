@@ -76,7 +76,7 @@ class UtterancePipeline:
         self,
         read_chunk: ChunkReader,
         *,
-        abort_event: asyncio.Event | None = None,
+        deliberate: bool = True,
     ) -> UtteranceTopic | None:
         """运行一个 utterance 周期:从开口到话语落定(或中止)。
 
@@ -85,9 +85,11 @@ class UtterancePipeline:
 
         :param read_chunk: 异步读 PCM 块的回调(通常是 consumer.read 的绑定)。
             int16 numpy 数组;返回 None 表示流结束。
-        :param abort_event: 外部中止信号(gate close 边沿)。set 时立即作废当前 utterance。
+        :param deliberate: UtteranceSignal.deliberate 标签,由 gate.is_open 快照。
+            true=打断+回应, false=旁听 side-buffer。
         :returns: 终态 UtteranceTopic(kind=final|aborted);无语音时返回 None。
         """
+        self._deliberate = deliberate
         utterance_id = _new_id()
         self._turn_policy.reset()
 
@@ -124,9 +126,6 @@ class UtterancePipeline:
                 segment_text = ""
                 async for result in self._asr.recognize(self._iter_rest(read_chunk, peek, held_audio)):
                     last_activity = time.monotonic()
-
-                    if abort_event is not None and abort_event.is_set():
-                        return await self._abort(utterance_id, "gate_closed")
 
                     if not result.is_final:
                         # -- PARTIAL --
@@ -255,7 +254,7 @@ class UtterancePipeline:
 
         # UtteranceSignal → mindflow 信号总线
         if self._session is not None:
-            signal = UtteranceSignal(utterance=topic)
+            signal = UtteranceSignal(utterance=topic, deliberate=self._deliberate)
             self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
 
         return topic
@@ -271,7 +270,7 @@ class UtterancePipeline:
         self._logger.info("Utterance aborted: reason=%s", reason)
 
         if self._session is not None:
-            signal = UtteranceSignal(utterance=topic)
+            signal = UtteranceSignal(utterance=topic, deliberate=self._deliberate)
             self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
 
         return topic
@@ -279,7 +278,7 @@ class UtterancePipeline:
     def _emit(self, topic: UtteranceTopic) -> None:
         """发 UtteranceSignal(started/partial → mindflow 信号总线)。"""
         if self._session is not None:
-            signal = UtteranceSignal(utterance=topic)
+            signal = UtteranceSignal(utterance=topic, deliberate=self._deliberate)
             self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
 
 

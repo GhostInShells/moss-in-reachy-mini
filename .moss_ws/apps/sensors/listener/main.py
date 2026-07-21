@@ -168,13 +168,13 @@ async def main(matrix: Matrix) -> None:
     # -- mic gate (listener 级共享, 所有 source pipeline 共同服从) --
     gate = MicGate(
         logger=base_logger,
-        initial_open=(listener_cfg.mic_mode == "always_open"),
+        initial_open=(listener_cfg.deliberate_mode != "ptt"),
     )
     await gate.start()
     base_logger.info(
-        "Mic gate (listener): mode=%s, initial state=%s — "
+        "Mic gate (listener): deliberate_mode=%s, initial state=%s — "
         "F1/page_up=常开, F2/page_down=静音, hold right-Option=PTT, stdin o/m",
-        listener_cfg.mic_mode, gate.state,
+        listener_cfg.deliberate_mode, gate.state,
     )
 
     try:
@@ -221,8 +221,9 @@ async def run_pipeline(
     """一条 source pipeline: 订阅 audio/pcm/{source} → ASR → SpeechTopic/UtteranceSignal。
 
     deliberate-speech-model: 所有音频源平等，不做 role 区分。闸门为 listener 级共享，
-    所有 source pipeline 共同服从同一个闸门——gate 关时阻塞 PCM 消费(软件静音)，
-    gate 开时所有 source 同等识别。声纹匿名聚类按 source 独立。
+    所有 source pipeline 共同服从同一个闸门——gate.is_open 决定 deliberate 标签，
+    PCM 持续消费不做截断。gate 关时 utterance 标 deliberate=false 进 side-buffer。
+    声纹匿名聚类按 source 独立。
     """
     stream_key = f"audio/pcm/{source}"
     logger.info("Listener source=%s (subscribing %s)", source, stream_key)
@@ -256,19 +257,10 @@ async def run_pipeline(
         while True:
             logger.info("Waiting for speech...")
 
-            # 闸门关时阻塞, 不消费 PCM(软件静音)
-            if gate is not None and not gate.is_open:
-                logger.info(
-                    "Mic gate closed — waiting for open "
-                    "(F1/page_up=常开, hold right-Option=PTT)"
-                )
-                await gate.wait_open()
-                logger.info("Mic gate opened — starting utterance cycle")
-
-            # Per-utterance state
-            abort_event = asyncio.Event()
-            if gate is not None:
-                gate.on_close(lambda: abort_event.set())
+            # deliberate-speech-model: gate.is_open 决定 deliberate 标签,
+            # PCM 持续消费不做截断。在 utterance 开始处快照 gate 状态,
+            # 中途 gate 变化不影响当前 utterance。
+            is_deliberate = gate.is_open if gate is not None else True
 
             async def read_chunk():
                 try:
@@ -283,7 +275,7 @@ async def run_pipeline(
             try:
                 await pipeline.run_once(
                     read_chunk,
-                    abort_event=abort_event,
+                    deliberate=is_deliberate,
                 )
             except asyncio.CancelledError:
                 raise
@@ -292,9 +284,6 @@ async def run_pipeline(
                     "Recognition failed for this utterance, dropping (pipeline stays up)"
                 )
                 utterance_failed = True
-            finally:
-                if gate is not None:
-                    gate.on_close(None)
 
             if utterance_failed:
                 await asyncio.sleep(1.0)

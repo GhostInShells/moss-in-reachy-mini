@@ -11,9 +11,10 @@ asr_backend: volcengine
 # ECAPA 声纹归属超时(秒)。超时退回 unknown,不阻塞 SpeechTopic 发布。
 attribution_timeout: 0.5
 
-# 麦克风闸门初始形态(闸门归 listener 持有, 软件静音 — mic-key-retirement):
+# deliberate 判定模式(deliberate-speech-model — gate 控制 UtteranceSignal.deliberate 标签):
 # ptt = 启动静音, 按住右 Option 说话 / F1 常开 / F2 静音 (隐私安全默认);
-# always_open = 启动即开麦 (无按键部署)。MacBook 内置键盘 F1/F2 需按住 fn
-# 或在系统设置开"标准功能键"; 无线小键盘绑定 page_up/page_down 等效。
-# 双轨过渡期 audio_capture 也读此字段初始化旧闸门(step 4 删 audio_capture 闸门后单源)。
-mic_mode: ptt
+# always_open = 启动即开麦, 所有语音标记 deliberate=true (无按键部署);
+# free_talk = 启动即开麦, deliberate 由声纹判定 (终局, 步骤5落地)。
+# MacBook 内置键盘 F1/F2 需按住 fn 或在系统设置开"标准功能键";
+# 无线小键盘绑定 page_up/page_down 等效。
+deliberate_mode: ptt

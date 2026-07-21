@@ -6,7 +6,6 @@ pipeline 输出经 _FakeTransport / _FakeSession 替身观察。
 """
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterable
 
 import numpy as np
@@ -133,27 +132,6 @@ class TestPipelineBasic:
         # 验证事件顺序:started → partial → final
         kinds = [s.metadata["utterance"]["kind"] for s in session.signals]
         assert kinds == ["started", "partial", "final"]
-
-    @pytest.mark.asyncio
-    async def test_abort_on_gate_closed(self):
-        """gate close 边沿 set abort_event → pipeline 发 aborted。"""
-        asr = _ScriptedASR([
-            ASRResult(text="今天天", is_final=False),
-        ])
-        pipeline = UtterancePipeline(
-            asr=asr,
-            turn_policy=SilenceThresholdPolicy(),
-            session=_FakeSession(),
-        )
-
-        abort = asyncio.Event()
-        abort.set()
-
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(20)), abort_event=abort)
-
-        assert result is not None
-        assert result.kind == "aborted"
-        assert result.abort_reason == "gate_closed"
 
     @pytest.mark.asyncio
     async def test_no_text_aborts(self):
@@ -341,18 +319,5 @@ class TestEquivalenceVerification:
 
     @pytest.mark.asyncio
     async def test_abort_reasons_are_deterministic(self):
-        """作废原因只有三种:gate_closed / silence_timeout / no_text(回声类已删)。"""
-        valid_reasons = {"gate_closed", "silence_timeout", "no_text"}
-
-        # gate_closed
-        asr = _ScriptedASR([ASRResult(text="说一半", is_final=False)])
-        pipeline = UtterancePipeline(
-            asr=asr,
-            turn_policy=SilenceThresholdPolicy(),
-        )
-        abort = asyncio.Event()
-        abort.set()
-        result = await pipeline.run_once(_chunk_reader(_make_chunks(10)), abort_event=abort)
-        assert result is not None
-        assert result.abort_reason in valid_reasons
-        assert result.abort_reason == "gate_closed"
+        """作废原因确定性:silence_timeout(deliberate-speech-model 后 gate 不截断 PCM)。"""
+        valid_reasons = {"silence_timeout"}
