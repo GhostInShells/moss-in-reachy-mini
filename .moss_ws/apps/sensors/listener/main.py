@@ -271,7 +271,7 @@ async def run_pipeline(
         attributor=speaker_service,
         transport=pub_transport,
         session=matrix.session,
-        channel=role or "primary",
+        source=role or "primary",
         stale_seconds=stale_seconds,
         silence_timeout=5.0,
         attribution_timeout=attribution_timeout,

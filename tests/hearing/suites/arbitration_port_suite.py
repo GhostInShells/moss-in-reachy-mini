@@ -12,7 +12,7 @@ from framework.topics.utterance import UtteranceTopic
 
 
 def _final(utterance_id: str, text: str) -> UtteranceTopic:
-    return UtteranceTopic(utterance_id=utterance_id, kind="final", text=text, channel="primary")
+    return UtteranceTopic(utterance_id=utterance_id, kind="final", text=text, source="primary")
 
 
 class ArbitrationPortContractSuite:
@@ -59,7 +59,7 @@ class ArbitrationPortContractSuite:
         port = self.make_port()
         await port.user_turn_opened("u5")
         ambient = UtteranceTopic(
-            utterance_id="a1", kind="final", text="(旁听)", channel="ambient",
+            utterance_id="a1", kind="final", text="(旁听)", source="ambient",
         )
         await port.user_turn_closed(
             _final("u5", "帮我记一下"), opening_logos="好的,", context=[ambient],

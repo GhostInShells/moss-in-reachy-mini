@@ -40,8 +40,7 @@ __all__ = [
     "HearingNucleusMeta",
 ]
 
-_AMBIENT_CHANNEL = "ambient"
-_AMBIENT_BUFFER_MAX = 16
+_NONDELIBERATE_BUFFER_MAX = 16
 
 
 class HearingNucleus(Nucleus):
@@ -91,7 +90,7 @@ class HearingNucleus(Nucleus):
         self._utterance_id: str = ""
 
         # -- ambient side-buffer(T2,从 FillerAudioNucleus 平移) --
-        self._ambient_signals: list[Signal] = []
+        self._nondeliberate_signals: list[Signal] = []
 
     # =====================================================================
     # Nucleus ABC
@@ -139,16 +138,16 @@ class HearingNucleus(Nucleus):
             return
         topic = utt_signal.utterance
 
-        # -- ambient 通道:只进 side-buffer,永不触发 --
-        if topic.channel == _AMBIENT_CHANNEL:
+        # -- non-deliberate:只进 side-buffer,永不触发 --
+        if not utt_signal.deliberate:
             if topic.kind == "final":
-                self._ambient_signals.append(signal)
+                self._nondeliberate_signals.append(signal)
                 # 去 stale + 上限裁剪
-                self._ambient_signals = [
-                    s for s in self._ambient_signals if not s.is_stale()
+                self._nondeliberate_signals = [
+                    s for s in self._nondeliberate_signals if not s.is_stale()
                 ]
-                if len(self._ambient_signals) > _AMBIENT_BUFFER_MAX:
-                    self._ambient_signals = self._ambient_signals[-_AMBIENT_BUFFER_MAX:]
+                if len(self._nondeliberate_signals) > _NONDELIBERATE_BUFFER_MAX:
+                    self._nondeliberate_signals = self._nondeliberate_signals[-_NONDELIBERATE_BUFFER_MAX:]
             return
 
         # -- 主通道分发 --
@@ -212,7 +211,7 @@ class HearingNucleus(Nucleus):
 
         # 收集 ambient context
         context: list[UtteranceTopic] = []
-        for s in self._ambient_signals:
+        for s in self._nondeliberate_signals:
             ambient_sig = UtteranceSignal.from_signal(s)
             if ambient_sig is not None:
                 context.append(ambient_sig.utterance)
@@ -239,14 +238,14 @@ class HearingNucleus(Nucleus):
         self._adapter.pop_impulse(impulse)
         # complete pop → 清 ambient side-buffer
         if impulse is not None and impulse.complete:
-            self._ambient_signals.clear()
+            self._nondeliberate_signals.clear()
 
     def suppress(self, suppress_by: Impulse) -> None:
         self._adapter.suppress(suppress_by)
 
     def clear(self) -> None:
         self._adapter.clear()
-        self._ambient_signals.clear()
+        self._nondeliberate_signals.clear()
         self._ts_start = 0.0
         self._stopped_fast = False
         self._utterance_id = ""

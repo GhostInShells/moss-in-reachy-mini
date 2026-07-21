@@ -54,7 +54,7 @@ class UtterancePipeline:
         attributor: SpeakerAttributor | None = None,
         transport: Any = None,
         session: Any = None,
-        channel: str = "primary",
+        source: str = "",
         stale_seconds: float = 3.0,
         silence_timeout: float = DEFAULT_SILENCE_TIMEOUT,
         attribution_timeout: float = DEFAULT_ATTRIBUTION_TIMEOUT,
@@ -64,11 +64,11 @@ class UtterancePipeline:
         self._attributor = attributor
         self._transport = transport
         self._session = session
-        self._channel = channel
+        self._source = source
         self._stale_seconds = stale_seconds
         self._silence_timeout = silence_timeout
         self._attribution_timeout = attribution_timeout
-        self._logger = _LOGGER.getChild(channel)
+        self._logger = _LOGGER.getChild(source or "pipeline")
 
     # -- public API --
 
@@ -135,13 +135,13 @@ class UtterancePipeline:
                             ts_start = time.time()
                             self._emit(UtteranceTopic(
                                 utterance_id=utterance_id, kind="started", text="",
-                                channel=self._channel,
+                                source=self._source,
                                 ts_start=ts_start, ts=ts_start,
                             ))
                         if result.text:
                             self._emit(UtteranceTopic(
                                 utterance_id=utterance_id, kind="partial",
-                                text=result.text, channel=self._channel,
+                                text=result.text, source=self._source,
                                 ts_start=ts_start, ts=time.time(),
                             ))
                     else:
@@ -160,7 +160,7 @@ class UtterancePipeline:
                     ts_start = time.time()
                     self._emit(UtteranceTopic(
                         utterance_id=utterance_id, kind="started", text="",
-                        channel=self._channel,
+                        source=self._source,
                         ts_start=ts_start, ts=ts_start,
                     ))
 
@@ -227,20 +227,11 @@ class UtterancePipeline:
             except asyncio.TimeoutError:
                 _LOGGER.warning("Speaker attribution timed out for %s", utterance_id)
 
-        # ambient 匿名命名(cluster:N → 现场观众N+1)
-        if self._channel == "ambient" and not speaker_name:
-            sid = speaker_id or "unknown"
-            if sid.startswith("cluster:"):
-                idx = sid.rsplit(":", 1)[-1]
-                speaker_name = f"现场观众{int(idx) + 1}" if idx.isdigit() else "现场观众"
-            else:
-                speaker_name = "现场旁人"
-
         topic = UtteranceTopic(
             utterance_id=utterance_id,
             kind="final",
             text=text,
-            channel=self._channel,
+            source=self._source,
             speaker_id=speaker_id,
             speaker_name=speaker_name,
             speaker_status=speaker_status,
@@ -257,8 +248,8 @@ class UtterancePipeline:
                 role="human",
                 timestamp=time.monotonic(),
             )
-            if self._channel:
-                speech.meta.creator = f"listener/{self._channel}"
+            if self._source:
+                speech.meta.creator = f"listener/{self._source}"
             self._transport.pub_topic(speech)
             self._logger.info("Published SpeechTopic: %s", text)
 
@@ -274,7 +265,7 @@ class UtterancePipeline:
             utterance_id=utterance_id,
             kind="aborted",
             abort_reason=reason,
-            channel=self._channel,
+            source=self._source,
             ts=time.time(),
         )
         self._logger.info("Utterance aborted: reason=%s", reason)

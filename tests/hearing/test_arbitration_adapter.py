@@ -64,7 +64,7 @@ class TestImpulseShape:
 
         topic = UtteranceTopic(
             utterance_id="u1", kind="final", text="今天天气不错",
-            channel="primary", speaker_name="leo",
+            source="primary", speaker_name="leo",
         )
         await adapter.user_turn_closed(topic, opening_logos="嗯,")
 
@@ -95,7 +95,7 @@ class TestImpulseShape:
         adapter.pop_impulse(bc_imp)  # sets _bc_used_id = "u1"
 
         topic = UtteranceTopic(
-            utterance_id="u1", kind="final", text="你好", channel="primary",
+            utterance_id="u1", kind="final", text="你好", source="primary",
         )
         await adapter.user_turn_closed(topic, opening_logos="")
 
@@ -203,7 +203,7 @@ class TestFloorStateMachine:
         await adapter.user_turn_opened("u1")
 
         topic = UtteranceTopic(
-            utterance_id="u1", kind="final", text="你好", channel="primary",
+            utterance_id="u1", kind="final", text="你好", source="primary",
         )
         await adapter.user_turn_closed(topic, opening_logos="")
         imp = adapter.peek()

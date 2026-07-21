@@ -33,6 +33,7 @@ class UtteranceSignal(SignalMeta):
     """
 
     utterance: UtteranceTopic
+    deliberate: bool = True  # 下游路由：true=打断+回应，false=旁听
 
     @classmethod
     def signal_name(cls) -> str:

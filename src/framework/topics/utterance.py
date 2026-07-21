@@ -41,7 +41,7 @@ class UtteranceTopic(TopicModel):
     utterance_id: str
     kind: Literal["started", "partial", "final", "aborted"]
     text: str = ""                 # partial/final 全量替换;started 可空
-    channel: str = ""              # "primary" | "ambient" | …
+    source: str = ""               # "lapel" | "vpio" | "body" — 物理源
     speaker_id: str = ""
     speaker_name: str = ""
     speaker_status: Literal["matched", "anonymous", "unknown", "skipped"] = "skipped"

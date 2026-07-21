@@ -94,7 +94,7 @@ class TestSignalRouting:
 
         async with nucleus:
             topic = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary", ts_start=1000.0,
+                utterance_id="u1", kind="started", source="primary", ts_start=1000.0,
             )
             signal = UtteranceSignal(utterance=topic).to_signal()
             nucleus.add_signal(signal)
@@ -119,7 +119,7 @@ class TestSignalRouting:
         async with nucleus:
             # Open turn first
             started_topic = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started_topic).to_signal())
             await asyncio.sleep(0.01)
@@ -128,7 +128,7 @@ class TestSignalRouting:
             # Final
             final_topic = UtteranceTopic(
                 utterance_id="u1", kind="final", text="今天天气不错",
-                channel="primary", speaker_name="leo",
+                source="primary", speaker_name="leo",
             )
             nucleus.add_signal(UtteranceSignal(utterance=final_topic).to_signal())
             await asyncio.sleep(0.05)
@@ -150,14 +150,14 @@ class TestSignalRouting:
 
         async with nucleus:
             topic = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=topic).to_signal())
             await asyncio.sleep(0.01)
 
             abort_topic = UtteranceTopic(
                 utterance_id="u1", kind="aborted",
-                abort_reason="silence_timeout", channel="primary",
+                abort_reason="silence_timeout", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=abort_topic).to_signal())
             await asyncio.sleep(0.01)
@@ -197,12 +197,12 @@ class TestAmbientBuffering:
         async with nucleus:
             topic = UtteranceTopic(
                 utterance_id="a1", kind="final", text="(旁听)",
-                channel="ambient",
+                source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=topic).to_signal())
+            nucleus.add_signal(UtteranceSignal(utterance=topic, deliberate=False).to_signal())
             await asyncio.sleep(0.01)
 
-        assert len(got) == 0  # ambient never triggers port
+        assert len(got) == 0  # non-deliberate never triggers port
 
     @pytest.mark.asyncio
     async def test_ambient_merged_on_main_final(self):
@@ -215,13 +215,13 @@ class TestAmbientBuffering:
             # Buffer an ambient final
             amb_topic = UtteranceTopic(
                 utterance_id="a1", kind="final", text="(旁听)",
-                channel="ambient",
+                source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=amb_topic).to_signal())
+            nucleus.add_signal(UtteranceSignal(utterance=amb_topic, deliberate=False).to_signal())
 
             # Main turn
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -229,7 +229,7 @@ class TestAmbientBuffering:
 
             final = UtteranceTopic(
                 utterance_id="u1", kind="final", text="你好",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
             await asyncio.sleep(0.05)
@@ -252,13 +252,13 @@ class TestAmbientBuffering:
             # Buffer ambient
             amb_topic = UtteranceTopic(
                 utterance_id="a1", kind="final", text="(旁听1)",
-                channel="ambient",
+                source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=amb_topic).to_signal())
+            nucleus.add_signal(UtteranceSignal(utterance=amb_topic, deliberate=False).to_signal())
 
             # Main turn
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -266,7 +266,7 @@ class TestAmbientBuffering:
 
             final = UtteranceTopic(
                 utterance_id="u1", kind="final", text="你好",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
             await asyncio.sleep(0.05)
@@ -282,12 +282,12 @@ class TestAmbientBuffering:
         async with nucleus:
             amb2 = UtteranceTopic(
                 utterance_id="a2", kind="final", text="(旁听2)",
-                channel="ambient",
+                source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=amb2).to_signal())
+            nucleus.add_signal(UtteranceSignal(utterance=amb2, deliberate=False).to_signal())
 
             started2 = UtteranceTopic(
-                utterance_id="u2", kind="started", channel="primary",
+                utterance_id="u2", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started2).to_signal())
             await asyncio.sleep(0.01)
@@ -295,7 +295,7 @@ class TestAmbientBuffering:
 
             final2 = UtteranceTopic(
                 utterance_id="u2", kind="final", text="再见",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=final2).to_signal())
             await asyncio.sleep(0.05)
@@ -319,13 +319,13 @@ class TestAmbientBuffering:
             for i in range(20):
                 amb = UtteranceTopic(
                     utterance_id=f"a{i}", kind="final", text=f"(旁听{i})",
-                    channel="ambient",
+                    source="ambient",
                 )
-                nucleus.add_signal(UtteranceSignal(utterance=amb).to_signal())
+                nucleus.add_signal(UtteranceSignal(utterance=amb, deliberate=False).to_signal())
 
             # Main turn
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -333,7 +333,7 @@ class TestAmbientBuffering:
 
             final = UtteranceTopic(
                 utterance_id="u1", kind="final", text="你好",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
             await asyncio.sleep(0.05)
@@ -366,7 +366,7 @@ class TestStopWords:
         async with nucleus:
             # Open turn
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -375,7 +375,7 @@ class TestStopWords:
             # Partial with stop word
             partial = UtteranceTopic(
                 utterance_id="u1", kind="partial", text="快停下",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
             await asyncio.sleep(0.05)
@@ -396,7 +396,7 @@ class TestStopWords:
 
         async with nucleus:
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -406,7 +406,7 @@ class TestStopWords:
             for text in ["快停下", "立刻停下", "停下!"]:
                 partial = UtteranceTopic(
                     utterance_id="u1", kind="partial", text=text,
-                    channel="primary",
+                    source="primary",
                 )
                 nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
 
@@ -425,7 +425,7 @@ class TestStopWords:
 
         async with nucleus:
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -433,7 +433,7 @@ class TestStopWords:
 
             partial = UtteranceTopic(
                 utterance_id="u1", kind="partial", text="今天天气不错",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
             await asyncio.sleep(0.05)
@@ -460,7 +460,7 @@ class TestInterjectPolicy:
 
         async with nucleus:
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary", ts_start=0.0,
+                utterance_id="u1", kind="started", source="primary", ts_start=0.0,
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -471,7 +471,7 @@ class TestInterjectPolicy:
 
             partial = UtteranceTopic(
                 utterance_id="u1", kind="partial", text="我觉得这个方案",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
             await asyncio.sleep(0.05)
@@ -488,7 +488,7 @@ class TestInterjectPolicy:
 
         async with nucleus:
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -505,7 +505,7 @@ class TestInterjectPolicy:
 
         async with nucleus:
             started = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary", ts_start=0.0,
+                utterance_id="u1", kind="started", source="primary", ts_start=0.0,
             )
             nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
             await asyncio.sleep(0.01)
@@ -514,7 +514,7 @@ class TestInterjectPolicy:
             await asyncio.sleep(0.05)
             partial = UtteranceTopic(
                 utterance_id="u1", kind="partial", text="你好",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
             await asyncio.sleep(0.01)
@@ -523,7 +523,7 @@ class TestInterjectPolicy:
             # 立即发 final — 应和应被 suppress_by_kind
             final = UtteranceTopic(
                 utterance_id="u1", kind="final", text="你好",
-                channel="primary",
+                source="primary",
             )
             nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
             await asyncio.sleep(0.05)
@@ -582,7 +582,7 @@ class TestNucleusABC:
 
         async with n:
             topic = UtteranceTopic(
-                utterance_id="u1", kind="started", channel="primary",
+                utterance_id="u1", kind="started", source="primary",
             )
             n.add_signal(UtteranceSignal(utterance=topic).to_signal())
             await asyncio.sleep(0.01)
@@ -599,7 +599,7 @@ class TestNucleusABC:
         n.with_bus(lambda s: None, got.append)
 
         topic = UtteranceTopic(
-            utterance_id="u1", kind="started", channel="primary",
+            utterance_id="u1", kind="started", source="primary",
         )
         n.add_signal(UtteranceSignal(utterance=topic).to_signal())
         assert len(got) == 0

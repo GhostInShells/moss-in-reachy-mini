@@ -22,7 +22,7 @@ class TestUtteranceTopic:
 
     def test_json_round_trip(self):
         topic = UtteranceTopic(
-            utterance_id="u1", kind="final", text="你好", channel="primary",
+            utterance_id="u1", kind="final", text="你好", source="primary",
             speaker_id="person:leo", speaker_status="matched", ts_start=1.0, ts=2.5,
         )
         restored = UtteranceTopic.model_validate_json(topic.model_dump_json())
@@ -33,7 +33,7 @@ class TestUtteranceSignal:
     def test_signal_round_trip(self):
         """to_signal → wheel Signal → from_signal:镜像的 UtteranceTopic 原样归来。"""
         topic = UtteranceTopic(
-            utterance_id="u9", kind="partial", text="今天天", channel="primary", ts_start=5.0,
+            utterance_id="u9", kind="partial", text="今天天", source="primary", ts_start=5.0,
         )
         signal = UtteranceSignal(utterance=topic).to_signal("今天天")
         assert signal.name == "utterance"
