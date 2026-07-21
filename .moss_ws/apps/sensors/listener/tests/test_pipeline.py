@@ -356,6 +356,146 @@ class TestMultiSegmentTurn:
         assert "未完的话" in utt["text"]
 
 
+class TestSegmentImmediateFinalize:
+    """回归:ASR 服务端 VAD 分段后 on_segment 应立即放行,不等 client 侧静音。
+
+    volcengine/funasr 已做服务端 VAD 分段,每个 segment 即完整句子。
+    SilenceThresholdPolicy.on_segment 必须返回 complete=True,否则 pipeline
+    在 segment 后持续读音频→启新一轮 ASR→last_activity 被刷新→静音永远
+    无法累积→_finalize 永不调用→SpeechTopic 永不发布。
+    """
+
+    @pytest.mark.asyncio
+    async def test_segment_publishes_speech_topic_immediately(self):
+        """segment 到达后 SpeechTopic 应立即发布,不依赖静音间隙。"""
+        session = _FakeSession()
+        asr = _ScriptedASR([ASRResult(text="你好世界", is_final=True)])
+        pipeline = HearingPipeline(
+            asr=asr,
+            turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(),
+            source="test",
+            session=session,
+            transport=_FakeTransport(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
+        )
+
+        await _collect(pipeline, _make_chunks(50))
+
+        speech_topics = [
+            t for t in session.topics.published
+            if type(t).__name__ == "SpeechTopic"
+        ]
+        assert len(speech_topics) >= 1, "SpeechTopic should be published"
+        assert speech_topics[0].text == "你好世界"
+
+    @pytest.mark.asyncio
+    async def test_continuous_audio_with_empty_finals_does_not_block(self):
+        """持续无限音频 + ASR 持续返回空 final(模拟生产行为)。
+
+        生产环境关键差异:
+        - 麦克风流永不枯竭(不抛 StopAsyncIteration)
+        - volcengine ASR 静音时也持续返回空 final
+        - 每次空 final 刷新 last_activity,静音永远无法累积
+
+        此测试用无限流 + 快速空 final ASR 重现该场景:
+        on_segment 必须在第一个 segment 立即 finalize,
+        否则 pipeline 陷入死循环——持续读音频→ASR→空 final→bump
+        last_activity→静音永远不到阈值。
+        """
+        session = _FakeSession()
+
+        class _InfiniteStream:
+            """无限麦克风流:永不枯竭,模拟生产环境持续采集。"""
+
+            def __init__(self):
+                self._sample = _FakeSample(_encode_pcm(
+                    np.zeros(320, dtype=np.int16)  # 静音帧
+                ))
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            async def __anext__(self):
+                await asyncio.sleep(0)
+                return self._sample
+
+        class _ChattyASR(ASR):
+            """快速空 final ASR:第一段有内容,之后 5 块音频即返空 final。
+
+            模拟 volcengine 静音时的快速 VAD 响应——不沉默,持续 bump
+            last_activity,使 client 侧静音阈值永远无法触发。"""
+
+            def __init__(self):
+                self.call_count = 0
+
+            async def recognize(self, audio_chunks):
+                count = 0
+                async for _ in audio_chunks:
+                    count += 1
+                    if count >= 5:
+                        break
+                self.call_count += 1
+                if self.call_count == 1:
+                    yield ASRResult(text="听到我说话了吗", is_final=True)
+                else:
+                    yield ASRResult(text="", is_final=True)
+
+            async def close(self):
+                pass
+
+        asr = _ChattyASR()
+        pipeline = HearingPipeline(
+            asr=asr,
+            turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(silence_timeout=0.2),
+            source="test",
+            session=session,
+            transport=_FakeTransport(),
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
+        )
+        pipeline._stream = _InfiniteStream()
+        await pipeline.start()
+
+        done = asyncio.Event()
+        _original_add = session.add_signal
+
+        def _hooked_add(signal) -> None:
+            _original_add(signal)
+            if signal.metadata["hearing"]["kind"] == "final":
+                done.set()
+
+        session.add_signal = _hooked_add
+
+        task = asyncio.create_task(pipeline.run())
+        try:
+            # 2s 内必须观察到 final;超时=死循环
+            await asyncio.wait_for(done.wait(), timeout=2.0)
+        except asyncio.TimeoutError:
+            pass
+
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        await pipeline.stop()
+
+        speech_topics = [
+            t for t in session.topics.published
+            if type(t).__name__ == "SpeechTopic"
+        ]
+        assert len(speech_topics) >= 1, (
+            "SpeechTopic was NOT published — "
+            "pipeline stuck: on_segment returned complete=False, "
+            "then _ChattyASR empty finals kept bumping last_activity "
+            "preventing silence from accumulating"
+        )
+
+
 class TestEquivalenceVerification:
     """等价性验证框架:用已知音频→已知 ASR 输出,验证 pipeline 事件序列确定性。
 

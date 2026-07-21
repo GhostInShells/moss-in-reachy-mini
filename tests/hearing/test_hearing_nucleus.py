@@ -33,7 +33,7 @@ class _FixedReaction(ReactionPolicy):
         self._logos = logos
         self.render_calls: list[tuple[str, str]] = []
 
-    def render(self, text: str, *, speaker: str = "") -> str:
+    async def render(self, text: str, *, speaker: str = "") -> str:
         self.render_calls.append((text, speaker))
         return self._logos
 
@@ -665,3 +665,56 @@ class TestNucleusABC:
             id="x", source="test", priority=Priority.WARNING,
             complete=True, stale_timeout=3.0,
         ))
+
+
+# =====================================================================
+# 回归:render() 必须被 await
+# =====================================================================
+
+
+class TestRenderAwaitRegression:
+    """回归: HearingNucleus._on_final 必须 await reaction.render()。
+
+    若漏写 await: render() 返回 coroutine 而非 str,
+    _HEAD_EXIT_LISTENING + coroutine → TypeError(生产炸)
+    或 logos 含 coroutine repr(测试漏检,因为 mock 也是同步的)。
+    """
+
+    @pytest.mark.asyncio
+    async def test_render_result_is_string_not_coroutine(self):
+        """final 产生的 impulse.logos 必须是纯字符串,不含 coroutine repr。
+
+        若 render() 未被 await, Python 会把 coroutine 对象转为
+        "<coroutine object ...>" 拼进 logos, 此断言直接炸。
+        """
+        reaction = _FixedReaction("嗯,让我想想。")
+        nucleus = HearingNucleus(
+            reaction=reaction, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
+        got: list[Impulse] = []
+        nucleus.with_bus(lambda s: None, got.append)
+
+        async with nucleus:
+            started = HearingTopic(
+                utterance_id="u1", kind="started", source="primary",
+            )
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
+            await asyncio.sleep(0.01)
+            got.clear()
+
+            final = HearingTopic(
+                utterance_id="u1", kind="final", text="帮我查一下",
+                source="primary",
+            )
+            nucleus.add_signal(HearingSignal(hearing=final).to_signal())
+            await asyncio.sleep(0.05)
+
+        assert len(got) >= 1
+        logos = got[-1].logos
+        assert "coroutine" not in logos, (
+            f"logos contains coroutine repr ({logos!r}) — "
+            "render() was NOT awaited, got coroutine object instead of string"
+        )
+        assert logos.endswith("嗯,让我想想。"), (
+            f"expected logos ending with reaction text, got {logos!r}"
+        )

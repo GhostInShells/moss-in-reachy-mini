@@ -202,7 +202,7 @@ class HearingNucleus(Nucleus):
         # 获取 opening_logos
         opening_logos = ""
         try:
-            opening_logos = self._reaction.render(
+            opening_logos = await self._reaction.render(
                 topic.text or "",
                 speaker=topic.speaker_name,
             )

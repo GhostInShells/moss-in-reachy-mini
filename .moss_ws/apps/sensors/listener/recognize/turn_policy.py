@@ -37,8 +37,13 @@ class SilenceThresholdPolicy(TurnPolicy):
         self._held: list[str] = []
 
     async def on_segment(self, text: str, ts: float) -> TurnDecision:
+        # S0 基线:ASR 后端(volcengine/funasr)已做服务端 VAD 分段,
+        # 每个 segment 已是静音分隔的完整句子。直接放行,不再 client 侧等静音——
+        # pipeline 的流式循环在 on_segment 后立即读下一块音频启新 ASR session,
+        # last_activity 会被 ASR 结果持续刷新,静音永远无法累积,导致死循环。
+        # 多 segment 拼接(silence 间续说)暂不支持,后续 S1 可恢复。
         self._held.append(text)
-        return TurnDecision(complete=False)
+        return TurnDecision(complete=True, text=text)
 
     async def on_silence(self, seconds: float) -> TurnDecision:
         if self._held and seconds >= self._threshold:
