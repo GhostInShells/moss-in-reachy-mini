@@ -9,6 +9,9 @@ priority: P1
 status: in-progress
 status_note: speaking+listening 双路接线落地(2026-07-21):listener pipeline HearingTopic 上 Zenoh
   总线，reflex 侧双窗口统一 eval_mood，优先级 speaking>listening。thinking/executing 未实装。
+  2026-07-21 listening 视觉调优(VER 29):色相高饱和亮青绿(与 idle/speaking 拉开距离)；新增 bias 参数
+  驱动 listening 内收/speaking 外扩动效（心核+全屏背景+轨道环+chip 图标+粒子持续流动）。
+  _eval_mood 加 partial→listening 防窗口挤出导致闪烁。
 title: Orb Mood Wiring
 updated: '2026-07-21'
 ---
@@ -95,23 +98,37 @@ HearingTopic 成为真正的跨进程 Topic，reflex 侧可订阅。
   发布源是 `listener/recognize/pipeline.py` 的 `_emit`/`_finalize`/`_abort`
   （2026-07-21 加 `session.topics.pub(topic)`），与 mindflow `HearingSignal`
   双发。
-- orb.js 侧零改动：`data-mood` 变了自动插值过渡（orb.js line ~187）。
+- orb.js 侧大幅增强（VER 29）：心核收扩、全屏背景、轨道环、chip 图标、粒子流动全部
+  随 bias 联动，细节见上节"VER 29 视觉调优"。
 - 测试：`tests/test_home_layout.py::test_orb_mood_writable_via_bus_event`
   （真实 HomeLayout state 直接 apply_event，不用鸭子伪 state）+
   既有 `test_orb_mood_hidden_from_ai` 守 AI 隐身。
 - **已知边界**：字段事件只应用于当前 layout；speaking/listening 期间切走 home，
   状态变更事件会被丢弃，切回后心核可能滞留直到下次 topic 变更。home 是默认
   常驻 layout，实机碰到再治。
-- **speaking 视觉调优（orb.js VER 21→22，待实机复验）**。2026-07-16 实机
-  验证接线走通，但用户反馈：颜色诡异、律动怪、两态切换有抽搐感。诊断与修法：
-  - **抽搐感是真 bug**：呼吸相位原来是 `t * 2π / cur.breath`——绝对时间 ×
-    正在插值的角速度，t 数百秒时 breath 每帧微变被放大成相位乱跳几弧度，
-    切换期球径高频乱抖。彗星同理（`t * cur.ring * 4`）。改为相位累加器
-    （`bphase += dt * ...`），速度渐变相位连续。此模式为通则：**任何随
-    mood 插值的角速度都不许乘绝对时间**。
-  - 颜色：b 由荧光玫红 [238,80,140] 降为哑光玫瑰 [186,92,118]，a/c 调柔
-    （琥珀 [255,196,130] / 暖白 [255,238,200]）——热粉与橙的撞色是"诡异"主源。
-  - 律动：energy 0.92→0.68、wobble 0.55→0.38、breath 2.4→3.0s，收敛狂躁感。
+- orb.js VER 29 视觉调优（2026-07-21）。原接线（VER 21）实机验证走通但用户反馈颜色诡异、
+  律动狂躁、两态切换抽搐。经多轮迭代到 VER 29 落地：
+  - **_eval_mood 防闪烁**：HearingTopic window max_size=5，长句 partial 事件会挤出
+    started。_eval_mood 加 `kind in ("started", "partial") → listening`，修复 listening
+    一闪即灭的 bug。
+  - **bias 收扩系统**：MOODS 新增 `bias` 字段——0=对称呼吸，负值=内收(listening)，正值=
+    外扩(speaking)。bias 经 lerp(k=0.035)平滑过渡。公式 `breath = (raw*0.2 + bias*2.0)*0.10`。
+    listening bias=-0.9 → 呼吸范围 -21%~-16%（持续强力内收），speaking bias=+0.7 →
+    +12%~+16%（持续外扩）。
+  - **全屏背景联动**：`moodBg = |bias|`，整屏铺 cur.b 底色(alpha 最高 0.072)+辉光星云
+    增强，mood 越强背景色越浓。
+  - **轨道环 + chip 图标联动**：`ringScale = max(0.6, 1+bias*0.30)`，canvas 轨道线
+    和 DOM chip 图标同步收扩。listening 内收 ~27%，speaking 外扩 ~21%。
+  - **粒子持续流动**：每个 dust 粒子有 `drift` 累积量，`d.drift += bias*(0.15+|sp|*1.8)*dt`。
+    listening 粒子源源不断向内吸，漂到 eff<0.25 重生到外围；speaking 粒子向外抛，漂到
+    eff>4.2 重生到内圈。靠近中心时粒子自动缩小融入心核。粒子数随 mood 动态增减。
+  - **listening 色相**：高饱和亮青绿 a=[80,245,210]/b=[25,160,145]/c=[200,255,245]，
+    与 idle 暗蓝紫[138,152,255]和 speaking 暖琥珀[255,196,130]均拉开明确距离。
+  - **listening 参数**：breath 2.5s(快节奏内收)、energy 0.60、wobble 0.45、dust 54、
+    ring 0.16、bias -0.9。
+  - **speaking 参数**：breath 2.8s、energy 0.72、wobble 0.42、dust 54、bias +0.7。
+  - **相位累加器**（VER 22 已修）：`bphase += dt*6.283/cur.breath`，杜绝"绝对时间×
+    角速度"导致的抽搐。此模式为通则：任何随 mood 插值的角速度都不许乘绝对时间。
 - 后续 thinking 若要接，前置条件是先有干净的通用 Topic（可能来自 ghost 侧真实
   的思考信号），属于另一个 feature 的事。
 - listening 接线落地（2026-07-21）：listener pipeline 加 `topics.pub(HearingTopic)`

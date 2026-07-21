@@ -351,9 +351,9 @@ async def moss():
                         if topic.running:
                             return "speaking"
                         break
-                # listening
+                # listening: started|partial=话语进行中，final|aborted=话语结束
                 for topic in reversed(_hearing_window.values()):
-                    if topic.kind == "started":
+                    if topic.kind in ("started", "partial"):
                         return "listening"
                     elif topic.kind in ("final", "aborted"):
                         return "idle"

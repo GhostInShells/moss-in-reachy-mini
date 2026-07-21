@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 24;
+  var VER = 29;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -63,11 +63,11 @@
   // 杀死整个 IIFE（版本号已写入，重试被单例守卫挡掉）→ 球体与轨道全灭。
 
   var MOODS = {
-    idle:      { a: [138, 152, 255], b: [70, 76, 168],  c: [120, 240, 220], breath: 6.0, ring: 0.05, wobble: 0.14, dust: 26, energy: 0.22, fil: 3 },
-    listening: { a: [94, 234, 212],  b: [26, 138, 152], c: [200, 255, 240], breath: 4.0, ring: 0.10, wobble: 0.30, dust: 44, energy: 0.50, fil: 5 },
-    thinking:  { a: [176, 150, 255], b: [92, 88, 220],  c: [255, 170, 240], breath: 3.2, ring: 0.22, wobble: 0.44, dust: 60, energy: 0.62, fil: 8 },
-    speaking:  { a: [255, 196, 130], b: [186, 92, 118], c: [255, 238, 200], breath: 3.0, ring: 0.13, wobble: 0.38, dust: 50, energy: 0.68, fil: 6 },
-    executing: { a: [84, 226, 175],  b: [22, 142, 132], c: [190, 255, 220], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7 }
+    idle:      { a: [138, 152, 255], b: [70, 76, 168],  c: [120, 240, 220], breath: 6.0, ring: 0.05, wobble: 0.14, dust: 26, energy: 0.22, fil: 3, bias: 0 },
+    listening: { a: [80, 245, 210],  b: [25, 160, 145],  c: [200, 255, 245], breath: 2.5, ring: 0.16, wobble: 0.45, dust: 54, energy: 0.60, fil: 6, bias: -0.9 },
+    thinking:  { a: [176, 150, 255], b: [92, 88, 220],  c: [255, 170, 240], breath: 3.2, ring: 0.22, wobble: 0.44, dust: 60, energy: 0.62, fil: 8, bias: 0 },
+    speaking:  { a: [255, 196, 130], b: [186, 92, 118], c: [255, 238, 200], breath: 2.8, ring: 0.13, wobble: 0.42, dust: 54, energy: 0.72, fil: 6, bias: 0.7 },
+    executing: { a: [84, 226, 175],  b: [22, 142, 132], c: [190, 255, 220], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7, bias: 0 }
   };
   var MAX_DUST = 72;
   var YF = 0.46;              // 轨道纵向压扁率（canvas 轨道线与 DOM 图标共用）
@@ -76,7 +76,7 @@
   var cur = {
     a: MOODS.idle.a.slice(), b: MOODS.idle.b.slice(), c: MOODS.idle.c.slice(),
     breath: MOODS.idle.breath, ring: MOODS.idle.ring, wobble: MOODS.idle.wobble,
-    dust: MOODS.idle.dust, energy: MOODS.idle.energy, fil: MOODS.idle.fil
+    dust: MOODS.idle.dust, energy: MOODS.idle.energy, fil: MOODS.idle.fil, bias: MOODS.idle.bias
   };
   var scale = 1, alpha = 1, pulse = 0;
   // 相位累加器:呼吸/彗星的角速度随 mood 插值变化,若用「绝对时间 × 当前速度」
@@ -91,7 +91,8 @@
       yf: 0.4 + Math.random() * 0.5,
       sp: (0.10 + Math.random() * 0.35) * (Math.random() < 0.5 ? 1 : -1),
       sz: 0.6 + Math.random() * 1.7,
-      ph: Math.random() * 6.283
+      ph: Math.random() * 6.283,
+      drift: 0
     });
   }
   var sparks = [];
@@ -179,20 +180,29 @@
     }
   }
 
-  function drawDust(ctx, cx, cy, R, t, front) {
+  function drawDust(ctx, cx, cy, R, t, dt, front) {
     var nd = cur.dust | 0;
+    var bias = cur.bias;
     for (var i = 0; i < nd && i < MAX_DUST; i++) {
       var d = dust[i];
+      // 径向漂移：bias 负→内吸，正→外抛，速度跟粒子自身角速相关
+      d.drift += bias * (0.15 + Math.abs(d.sp) * 1.8) * dt;
+      // 漂移超界→从另一端重生，形成源源不断的流动感
+      var eff = d.rad + d.drift;
+      if (eff < 0.25) d.drift += 3.5;
+      if (eff > 4.2) d.drift -= 3.5;
       var a = d.ang + t * d.sp;
       var dep = Math.sin(a);
       if ((dep > 0) !== front) continue;
-      var r = R * d.rad * (1 + 0.06 * Math.sin(t * 0.7 + d.ph));
+      var r = R * (d.rad + d.drift) * (1 + 0.06 * Math.sin(t * 0.7 + d.ph));
       var x = cx + Math.cos(a) * r;
       var y = cy + dep * r * d.yf;
       var tw = 0.5 + 0.5 * Math.sin(t * 2 + d.ph * 5);
       var f = (dep + 1) / 2;
+      // 靠近中心时粒子缩小（融入心核），远离时放大
+      var szMod = 0.5 + 0.5 * Math.min(1, (d.rad + d.drift) / 2.0);
       ctx.beginPath();
-      ctx.arc(x, y, d.sz * (0.6 + 0.5 * f), 0, 6.283);
+      ctx.arc(x, y, d.sz * (0.6 + 0.5 * f) * szMod, 0, 6.283);
       ctx.fillStyle = rgba(cur.a, (0.06 + 0.20 * tw) * (0.35 + 0.65 * f));
       ctx.fill();
     }
@@ -228,6 +238,7 @@
     cur.dust = lerp(cur.dust, target.dust, k);
     cur.energy = lerp(cur.energy, target.energy, k);
     cur.fil = lerp(cur.fil, target.fil, k);
+    cur.bias = lerp(cur.bias, target.bias, k);
     // 聚焦态自压放轻:dim 遮罩已在上层统一压暗,这里压太狠会让轨道线/呼吸彻底不可见
     scale = lerp(scale, focused ? 0.78 : 1, 0.06);
     alpha = lerp(alpha, focused ? 0.72 : 1, 0.06);
@@ -251,9 +262,11 @@
     rawP = (rawP + Math.sqrt(rawP * rawP + 0.16)) / 2;
     pulse = lerp(pulse, rawP * cur.energy, 0.12);
     // 呼吸：相位累加（角速度可变），主频叠加半频副波（错相）打破节拍器感
+    // cur.bias 偏移振荡中心：0=对称，负值=内收(listening)，正值=外扩(speaking)
     bphase += dt * 6.283 / cur.breath;
     if (bphase > 12.566) bphase -= 12.566;   // 4π：半频副波同步回绕
-    var breath = (Math.sin(bphase) * 0.7 + Math.sin(bphase * 0.5 + 1.2) * 0.3) * 0.05;
+    var raw = Math.sin(bphase) * 0.7 + Math.sin(bphase * 0.5 + 1.2) * 0.3;
+    var breath = (raw * 0.2 + cur.bias * 2.0) * 0.10;
     cometPh += dt * cur.ring * 4;
     if (cometPh > 6.283) cometPh -= 6.283;
     var R = Math.min(W, H) * BALL * scale * (1 + breath + pulse * 0.06);
@@ -264,10 +277,20 @@
 
     ctx.globalAlpha = alpha;
 
+    // 全屏 mood 底色：bias 越强，背景色越浓
+    var moodBg = Math.abs(cur.bias);
+    if (moodBg > 0.01) {
+      ctx.fillStyle = rgba(cur.b, moodBg * 0.08);
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    // 轨道环随 bias 收扩
+    var ringScale = Math.max(0.6, 1 + cur.bias * 0.30);
+
     // 外层辉光星云
     var glow = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 2.8);
-    glow.addColorStop(0, rgba(cur.a, 0.22 + pulse * 0.14));
-    glow.addColorStop(0.5, rgba(cur.b, 0.08));
+    glow.addColorStop(0, rgba(cur.a, 0.22 + pulse * 0.14 + moodBg * 0.25));
+    glow.addColorStop(0.5, rgba(cur.b, 0.08 + moodBg * 0.12));
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, W, H);
@@ -275,16 +298,16 @@
     // ── 后段：被球体遮住的部分先画 ──
     ctx.globalCompositeOperation = 'lighter';
     if (orbitEl) {
-      ringPass(ctx, cx, cy, Rt, cosP, sinP, cur.a, 1.0, 0.16, false);
-      ringComets(ctx, cx, cy, Rt, cosP, sinP, cur.c, t, false, 3, 0.14);
-      ringPass(ctx, cx, cy, Rt2, cosP, -sinP, cur.b, 0.9, 0.13, false);
-      ringComets(ctx, cx, cy, Rt2, cosP, -sinP, cur.a, t, false, 2, -0.10);
+      ringPass(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.a, 1.0, 0.16, false);
+      ringComets(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.c, t, false, 3, 0.14);
+      ringPass(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.b, 0.9, 0.13, false);
+      ringComets(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.a, t, false, 2, -0.10);
     }
     ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.30 + pulse * 0.2, false);
     ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.20, false);
     ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, false, 2, 1);
     ctx.globalCompositeOperation = 'source-over';
-    drawDust(ctx, cx, cy, R, t, false);
+    drawDust(ctx, cx, cy, R, t, dt, false);
 
     // ── 球体 ──
     var wob = cur.wobble * (0.6 + pulse * 0.8);
@@ -376,16 +399,16 @@
     ctx.globalCompositeOperation = 'source-over';
 
     // ── 前段 ──
-    drawDust(ctx, cx, cy, R, t, true);
+    drawDust(ctx, cx, cy, R, t, dt, true);
     ctx.globalCompositeOperation = 'lighter';
     ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.42 + pulse * 0.25, true);
     ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.28, true);
     ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, true, 2, 1);
     if (orbitEl) {
-      ringPass(ctx, cx, cy, Rt, cosP, sinP, cur.a, 1.0, 0.26, true);
-      ringComets(ctx, cx, cy, Rt, cosP, sinP, cur.c, t, true, 3, 0.14);
-      ringPass(ctx, cx, cy, Rt2, cosP, -sinP, cur.b, 0.9, 0.20, true);
-      ringComets(ctx, cx, cy, Rt2, cosP, -sinP, cur.a, t, true, 2, -0.10);
+      ringPass(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.a, 1.0, 0.26, true);
+      ringComets(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.c, t, true, 3, 0.14);
+      ringPass(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.b, 0.9, 0.20, true);
+      ringComets(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.a, t, true, 2, -0.10);
     }
 
     // 火花：能量高（如 speaking）时从膜面喷出
@@ -879,7 +902,8 @@
       var n = groups[g].length;
       if (!n) continue;
       var cfg = RING_CFG[g];
-      var R = Rbase * cfg.rk;
+      var ringScale = Math.max(0.6, 1 + cur.bias * 0.30);
+      var R = Rbase * cfg.rk * ringScale;
       var sP = sinP * cfg.mir;
       var spin = now * cfg.spin + cfg.phase;
       for (var j = 0; j < n; j++) {
