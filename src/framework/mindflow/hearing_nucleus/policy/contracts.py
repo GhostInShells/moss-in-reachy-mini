@@ -94,7 +94,7 @@ class InterjectPolicy(ABC):
     def reset(self) -> None:
         """话轮结束/作废时清节奏状态,下一轮从零起窗。
 
-        耳核在 UtteranceTopic(或 UtteranceSignal)进入 final/aborted
+        耳核在 HearingTopic(或 HearingSignal)进入 final/aborted
         时调用此方法。实现必须重置话轮内累积的所有节奏状态,
         使下次 decide() 对新话轮从零开始。
         """

@@ -1,10 +1,10 @@
 """Listener App — ASR consumer (multi backend).
 
 Consumes PCM streams from audio sources, feeds them to an ASR backend, publishes
-SpeechTopic on final recognition, emits UtteranceSignal to mindflow.
+SpeechTopic on final recognition, emits HearingSignal to mindflow.
 
 Phase 5: 仲裁/停用词/应和决策移入 ghost 进程(HearingNucleus),
-listener 只负责 ASR + 声纹 + 话题发布 + UtteranceSignal 信号发布。
+listener 只负责 ASR + 声纹 + 话题发布 + HearingSignal 信号发布。
 
 deliberate-speech-model: 所有音频源平等对待，按 listener.yml 的 sources 列表
 订阅 audio/pcm/{source} 流；ECAPA 声纹模型全进程共享一份(embed 加锁串行)，
@@ -52,7 +52,7 @@ from framework.identity.attribution import (
 
 from policy.asr_hotwords import AsrHotwordsConfig
 
-from recognize.pipeline import UtterancePipeline
+from recognize.pipeline import HearingPipeline
 from recognize.turn_policy import SilenceThresholdPolicy
 
 
@@ -162,7 +162,7 @@ async def main(matrix: Matrix) -> None:
     )
 
     # -- 装配: 每个 source 一条 pipeline(自持 stream/ASR/gate 生命周期) --
-    pipelines: list[UtterancePipeline] = []
+    pipelines: list[HearingPipeline] = []
     for source in listener_cfg.sources:
         logger = _SourcePrefixLogger(base_logger, {"source": source})
         asr = _create_asr_backend(
@@ -171,7 +171,7 @@ async def main(matrix: Matrix) -> None:
             hotwords=hotwords,
             logger=logger,
         )
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(),
             config=listener_cfg,
@@ -182,6 +182,7 @@ async def main(matrix: Matrix) -> None:
             transport=SourceAudioTransport(matrix=matrix, source_name=source),
             session=matrix.session,
             gate=gate,
+            logger=logger,
         )
         await pipeline.start()
         pipelines.append(pipeline)

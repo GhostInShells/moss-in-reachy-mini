@@ -16,6 +16,7 @@ from framework.mindflow.hearing_nucleus.policy.config import InterjectWordsConfi
 
 __all__ = ["WordPoolInterjectPolicy"]
 
+
 class WordPoolInterjectPolicy(InterjectPolicy):
     """从软情感词池随机抽超短应和词,按 first/repeat 窗定节奏。
 

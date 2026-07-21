@@ -1,4 +1,4 @@
-# recognize 层:UtterancePipeline(议题 6 定稿, 2026-07-19)
+# recognize 层:HearingPipeline(议题 6 定稿, 2026-07-19)
 
 > 本文记录结论**和看懂结论所需的背景**。读完不应该需要再问"为什么"。
 
@@ -6,7 +6,7 @@
 
 recognize 层是"把声音变成关于说话的事实"的进程:从总线读 PCM → 喂 ASR 转文字
 → 发布"谁在什么时候说了什么"。它要替掉现在 1157 行的 listener/main.py 大循环
-(唯一真正的重写)。对外发什么议题1/4 已定(UtteranceTopic + UtteranceSignal),
+(唯一真正的重写)。对外发什么议题1/4 已定(HearingTopic + HearingSignal),
 本议题定它**内部怎么组织**。
 
 ## 1. 背景知识
@@ -21,7 +21,7 @@ recognize 层是"把声音变成关于说话的事实"的进程:从总线读 PCM
   每秒最多几条,**每条都不能丢**——丢一段音频没人察觉,丢一条"说完了"
   就是整句话蒸发。
 
-所以:声音走流,关于声音的事实(UtteranceTopic 四种公告:started/partial/
+所以:声音走流,关于声音的事实(HearingTopic 四种公告:started/partial/
 final/aborted)走 topic。
 
 ### 1.2 现状的病
@@ -46,7 +46,7 @@ final/aborted)走 topic。
 
 ## 3. 结论②:字幕、音量一律不发——消费方自理
 
-- **字幕**:GUI 订 UtteranceTopic 自己显示。"发布方不关心消费方"原则的直接
+- **字幕**:GUI 订 HearingTopic 自己显示。"发布方不关心消费方"原则的直接
   应用——耳朵只发话语事实,GUI 是只读观众,不配拥有专门为它服务的代码。
 - **麦克风音量**(GUI 上跳动的音量条,现由 listener 专门计算发布):音量不是
   话语事实,连新 topic 都不设;GUI 订总线上的原始 PCM 流自己算响度,零契约。
@@ -54,7 +54,7 @@ final/aborted)走 topic。
 ## 4. 结论③:taps 机制取消,pipeline 单文件成为全部
 
 原方案 4 个 tap(字幕/音量/回声区间重建/发信号),前三个随结论①②死亡,
-只剩"发 UtteranceSignal"——而 signal 与 topic 镜像,发它就是 pipeline 广播
+只剩"发 HearingSignal"——而 signal 与 topic 镜像,发它就是 pipeline 广播
 生命周期的**本职**(双发),不算特性。只剩一个订阅者的订阅机制无存在价值,
 **taps 连同目录取消**。
 
@@ -64,7 +64,7 @@ final/aborted)走 topic。
 recognize/
 ├── pipeline.py      # 状态机: 空闲 → 听写中(逐 partial 广播)
 │                    #   → 收尾(TurnPolicy 判停 + attribution 声纹)
-│                    #   → 双发 UtteranceTopic + UtteranceSignal → 回空闲
+│                    #   → 双发 HearingTopic + HearingSignal → 回空闲
 ├── backends/        # volcengine(默认) / funasr / qwen, 只实现 StreamingASR
 ├── attribution/     # 声纹认人(原 framework/speaker 整包迁入)
 └── app.py           # 装配: 选后端 + 选判停策略, 几十行
@@ -72,7 +72,7 @@ recognize/
 
 - 作废出口只剩三种:`silence_timeout`(静音超时)/ `mute_flush`(用户按了
   静音,听写中的半句作废)/ `no_text`(开口后没出字,即假开口)。
-  回声类作废原因(echo/tts_barge)随防御删除,UtteranceTopic 的 abort_reason
+  回声类作废原因(echo/tts_barge)随防御删除,HearingTopic 的 abort_reason
   注释同步修订(字段本身是 str,契约不变)。
 - 逐句 try + 静音超时合成 final 保留(2026-07-17 故障学来,测试钉住)。
 - 判停语义归 TurnPolicy(议题3),换后端不再等于换对话节奏。

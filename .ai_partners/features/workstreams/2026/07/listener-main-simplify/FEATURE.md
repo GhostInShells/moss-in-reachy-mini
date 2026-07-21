@@ -193,7 +193,7 @@ main 的 finally(267-271)清 gate 任务 + hotkey listener;run_pipeline 的 fina
 `main.py:314-318`:
 
 ```python
-def _on_signal(sig: UtteranceSignal) -> None:
+def _on_signal(sig: HearingSignal) -> None:
     signal = sig.to_signal(stale_timeout=stale_seconds)
     matrix.session.add_signal(signal)
 ```
@@ -267,7 +267,7 @@ wheel 的 VOLCENGINE_BM_ASR_* env 需要,但模块 import 时执行副作用,违
 
 - **Step 11(PCM 消费简化)**: 5 层消费链→1 层 `matrix.session.get_stream()`，删 transport/source/consumer 三个装配对象
 - **`_ChunkFeeder` → `read_chunk` 内联闭包**: 删 50 行类，per-utterance 的 feeder.start()/stop() 生命周期消失
-- **`create_pipeline` 内联**: 删工厂函数，`UtterancePipeline(...)` 直接在 run_pipeline 构造
+- **`create_pipeline` 内联**: 删工厂函数，`HearingPipeline(...)` 直接在 run_pipeline 构造
 - **`pipeline_assembly.py` → `_pcm.py`**: 纯工具模块，只保留 `_resample` + `_unpack_pcm`
 
 run_pipeline 从 401 行缩至约 110 行，装配与运行虽未完全分离到不同对象，但装配步骤已大幅减少且全部集中在函数前半部，读起来是清晰的"先装配、后 while True"两段式。
@@ -416,7 +416,7 @@ async def read_chunk():
 
 - `main()`: ~120 行，共享资源初始化(identity/hotwords/ECAPA/gate) + 装配循环 + `asyncio.gather(*(p.run() for p in pipelines))`
 - **`run_pipeline` 已消除**——装配和运行全部在 `main()` 内，不经过独立函数
-- `UtterancePipeline.run()`: 零参数自循环，扁平单层 while，内部采样 `gate.is_open`、内联 `_read_chunk`，`_reset()` 惰性状态管理
+- `HearingPipeline.run()`: 零参数自循环，扁平单层 while，内部采样 `gate.is_open`、内联 `_read_chunk`，`_reset()` 惰性状态管理
 - 测试: 8 passed（pipeline 单测，Event-based `_collect` 替 `run_once`）
 
 ### 深度简化(2026-07-21，本日交付)
@@ -429,7 +429,7 @@ async def read_chunk():
 # 装配
 for source in listener_cfg.sources:
     asr = _create_asr_backend(...)
-    p = UtterancePipeline(asr=asr, config=listener_cfg, source=source, ..., gate=gate)
+    p = HearingPipeline(asr=asr, config=listener_cfg, source=source, ..., gate=gate)
     await p.start()
     pipelines.append(p)
 
@@ -437,7 +437,7 @@ for source in listener_cfg.sources:
 await asyncio.gather(*(p.run() for p in pipelines))
 ```
 
-**`UtterancePipeline` 自持生命周期:**
+**`HearingPipeline` 自持生命周期:**
 - `__init__`: 通过 `transport.sub_pcm_stream()` 订阅 PCM 流，注入 `session`/`gate`
 - `start()`/`stop()`: 管理 stream + ASR 生命周期（原 `__aenter__`/`__aexit__`，改名去 Python 魔术方法歧义）
 - `run()`: 零参数——内部 `self._gate.is_open` 快照 deliberate，内联 `_read_chunk` 闭包
@@ -486,7 +486,7 @@ await asyncio.gather(*(p.run() for p in pipelines))
 
 **测试**: 16 个 volcengine 测试（5 ctx + 11 resilience）全部适配新接口，通过。
 
-### UtterancePipeline.run() 双层 while 摊平 (2026-07-21)
+### HearingPipeline.run() 双层 while 摊平 (2026-07-21)
 
 `run()` 原为双层 `while True` 嵌套：外层管理 utterance 生命周期（创建 ID、重置 turn_policy、初始化状态），内层处理单个 utterance 的 chunk 流（silence 检测、读 PCM、喂 ASR、判停）。内层 `break` 的四种情况（silence / 无音频 / final segment / turn_policy complete）全部回到外层重置状态后重进。外层本质上只是"状态重置 + 重试"的 wrapper。
 

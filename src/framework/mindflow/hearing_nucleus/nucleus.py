@@ -1,6 +1,6 @@
 """单核 HearingNucleus——一个仲裁域一个核,显式多意图槽。
 
-消费 UtteranceSignal,翻译为 ArbitrationPort 调用。
+消费 HearingSignal,翻译为 ArbitrationPort 调用。
 从零设计,不继承 AudioNucleus。多意图槽 peek 序:meta > interject > utterance。
 
 设计定稿:design/arbitration-nucleus.md 结论③⑤。
@@ -15,6 +15,7 @@ from typing_extensions import Self
 
 from ghoshell_container import IoCContainer
 from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts.configs import ConfigStore
 from ghoshell_moss.contracts.logger import get_moss_logger
 from ghoshell_moss.core.blueprint.mindflow import (
     Impulse,
@@ -26,13 +27,21 @@ from ghoshell_moss.core.blueprint.mindflow import (
     SignalName,
 )
 
+from framework.mindflow.hearing_nucleus.policy import (
+    BucketReactionPolicy,
+    SubstringStopWordMatcher,
+    WordPoolInterjectPolicy,
+)
 from framework.mindflow.hearing_nucleus.policy.contracts import (
     InterjectPolicy,
     ReactionPolicy,
     StopWordMatcher,
 )
-from framework.mindflow.hearing_nucleus.signal import UtteranceSignal
-from framework.topics.utterance import UtteranceTopic
+from framework.mindflow.hearing_nucleus.policy.reaction.qwen_ollama import (
+    QwenReactionClassifier,
+)
+from framework.mindflow.hearing_nucleus.signal import HearingSignal
+from framework.topics.hearing import HearingTopic
 from framework.mindflow.hearing_nucleus.arbitration_adapter import ArbitrationAdapter, IntentSlot
 
 __all__ = [
@@ -60,15 +69,15 @@ class HearingNucleus(Nucleus):
         *,
         name: str = NAME,
         description: str = "",
-        reaction: ReactionPolicy | None = None,
-        interject: InterjectPolicy | None = None,
-        stop_words: StopWordMatcher | None = None,
+        reaction: ReactionPolicy,
+        interject: InterjectPolicy,
+        stop_words: StopWordMatcher,
         stale_seconds: float = 3.0,
         logger: LoggerItf | None = None,
     ) -> None:
         self._name = name
         self._description = description or (
-            "hearing nucleus — UtteranceSignal → ArbitrationPort → wheel Impulse"
+            "hearing nucleus — HearingSignal → ArbitrationPort → wheel Impulse"
         )
         self._reaction = reaction
         self._interject = interject
@@ -104,7 +113,7 @@ class HearingNucleus(Nucleus):
         return ""
 
     def signals(self) -> list[SignalName]:
-        return [UtteranceSignal.signal_name()]
+        return [HearingSignal.signal_name()]
 
     def is_running(self) -> bool:
         return self._is_running
@@ -131,10 +140,10 @@ class HearingNucleus(Nucleus):
         if not self._is_running:
             return
 
-        utt_signal = UtteranceSignal.from_signal(signal)
+        utt_signal = HearingSignal.from_signal(signal)
         if utt_signal is None:
             return
-        topic = utt_signal.utterance
+        topic = utt_signal.hearing
 
         # -- non-deliberate:只进 side-buffer,永不触发 --
         if not utt_signal.deliberate:
@@ -160,26 +169,25 @@ class HearingNucleus(Nucleus):
                 topic.utterance_id, topic.abort_reason,
             ))
 
-    def _on_started(self, topic: UtteranceTopic) -> None:
+    def _on_started(self, topic: HearingTopic) -> None:
         self._ts_start = topic.ts_start
         self._stopped_fast = False
         self._utterance_id = topic.utterance_id
-        if self._interject:
-            self._interject.reset()
+        self._interject.reset()
         self._schedule(self._adapter.user_turn_opened(topic.utterance_id))
 
-    def _on_partial(self, topic: UtteranceTopic) -> None:
+    def _on_partial(self, topic: HearingTopic) -> None:
         if not topic.text:
             return
 
         # ① 停用词匹配(一轮一次,最高优先)
-        if self._stop_words and not self._stopped_fast:
+        if not self._stopped_fast:
             if self._stop_words.match(topic.text):
                 self._stopped_fast = True
                 self._schedule(self._adapter.meta_command("stop"))
 
         # ② 应和决策
-        if self._interject and self._utterance_id:
+        if self._utterance_id:
             speaking_seconds = time.time() - self._ts_start
             decision = self._interject.decide(
                 speaking_seconds=speaking_seconds,
@@ -187,30 +195,29 @@ class HearingNucleus(Nucleus):
             if decision.interject:
                 self._schedule(self._adapter.interject(decision.logos))
 
-    async def _on_final(self, topic: UtteranceTopic) -> None:
+    async def _on_final(self, topic: HearingTopic) -> None:
         # 取消待发应和(FINAL 后不"嗯")
         self._adapter.suppress_by_kind(IntentSlot.INTERJECT)
 
         # 获取 opening_logos
         opening_logos = ""
-        if self._reaction:
-            try:
-                opening_logos = self._reaction.render(
-                    topic.text or "",
-                    speaker=topic.speaker_name,
-                )
-            except Exception:
-                self._logger.debug(
-                    "Reaction render failed for text=%r → empty logos",
-                    topic.text[:50] if topic.text else "",
-                )
+        try:
+            opening_logos = self._reaction.render(
+                topic.text or "",
+                speaker=topic.speaker_name,
+            )
+        except Exception:
+            self._logger.debug(
+                "Reaction render failed for text=%r → empty logos",
+                topic.text[:50] if topic.text else "",
+            )
 
         # 收集 ambient context
-        context: list[UtteranceTopic] = []
+        context: list[HearingTopic] = []
         for s in self._nondeliberate_signals:
-            ambient_sig = UtteranceSignal.from_signal(s)
+            ambient_sig = HearingSignal.from_signal(s)
             if ambient_sig is not None:
-                context.append(ambient_sig.utterance)
+                context.append(ambient_sig.hearing)
 
         await self._adapter.user_turn_closed(topic, opening_logos, context)
 
@@ -269,8 +276,7 @@ class HearingNucleus(Nucleus):
 class HearingNucleusMeta(NucleusMeta):
     """生产 HearingNucleus 的工厂。
 
-    name() 返回 "audio_nucleus",与 FillerAudioNucleusMeta 同名——
-    利用 mode manifests 的 dict.update 覆盖默认音频核。
+    name() 返回 "hearing_nucleus",覆盖默认音频核。
     同时取代 FastCommandNucleusMeta(fast_command_nucleus 槽自然消失,
     HearingNucleus 内部处理停用词)。
     """
@@ -285,13 +291,13 @@ class HearingNucleusMeta(NucleusMeta):
         self._pin_chan = pin_chan
 
     def name(self) -> str:
-        return "audio_nucleus"
+        return "hearing_nucleus"
 
     def description(self) -> str:
-        return "hearing nucleus — UtteranceSignal → ArbitrationPort → wheel Impulse"
+        return "hearing nucleus — HearingSignal → ArbitrationPort → wheel Impulse"
 
     def signals(self) -> Iterable[type[SignalMeta]]:
-        yield UtteranceSignal
+        yield HearingSignal
 
     def factory(self, container: IoCContainer) -> Nucleus:
         """从容器组装 HearingNucleus 的全部策略组件。
@@ -299,17 +305,6 @@ class HearingNucleusMeta(NucleusMeta):
         所有策略从 ConfigStore 读配置(Phase 4 落地的类型化 ConfigType),
         改配置=改 yml,不重启音频进程。
         """
-        from ghoshell_moss.contracts.configs import ConfigStore
-
-        from framework.mindflow.hearing_nucleus.policy import (
-            BucketReactionPolicy,
-            SubstringStopWordMatcher,
-            WordPoolInterjectPolicy,
-        )
-        from framework.mindflow.hearing_nucleus.policy.reaction.qwen_ollama import (
-            QwenReactionClassifier,
-        )
-
         configs = container.force_fetch(ConfigStore)
 
         # Reaction policy: Qwen 分类 → 桶查表 → CTML logos

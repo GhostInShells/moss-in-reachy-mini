@@ -36,8 +36,6 @@ class Head:
 
         self._idle_mode: str = IdleMode.hold.value
         self._last_idle_mode: str = IdleMode.hold.value
-        # 聆听态专用返回位: 与 _last_idle_mode 隔离(后者被 tracking 占用且只有一层深度)
-        self._mode_before_listening: str = IdleMode.breathing.value
         self._idle_mode_changed = asyncio.Event()
         try:
             self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
@@ -83,33 +81,6 @@ class Head:
         self._last_idle_mode = self._idle_mode
         self._idle_mode = mode
         self._idle_mode_changed.set()
-
-    async def enter_listening(self) -> None:
-        """CTML 入口: `<reachy_mini:enter_listening/>`。UtteranceSignal(started) 经
-        ArbitrationAdapter → Impulse.logos → Articulator → shell 调到此。
-
-        替代旧 MicKeyTopic(mic_open) 直触发路径。状态语义不变: 进入聆听姿态,
-        记住之前的 idle_mode 供 exit_listening 恢复。
-        """
-        self._enter_listening()
-
-    async def exit_listening(self) -> None:
-        """CTML 入口: `<reachy_mini:exit_listening/>`。UtteranceSignal(final/aborted)
-        经 ArbitrationAdapter → Impulse.logos 调到此。"""
-        self._exit_listening()
-
-    def _enter_listening(self) -> None:
-        if self._idle_mode in (IdleMode.listening.value, IdleMode.head_tracking.value):
-            return
-        self._mode_before_listening = self._idle_mode
-        self.switch_idle_mode(IdleMode.listening.value)
-        self.logger.info("Head entering listening posture (was '%s')", self._mode_before_listening)
-
-    def _exit_listening(self) -> None:
-        if self._idle_mode != IdleMode.listening.value:
-            return
-        self.switch_idle_mode(self._mode_before_listening)
-        self.logger.info("Head leaving listening posture -> '%s'", self._idle_mode)
 
     async def set_idle(self, mode: str):
         """

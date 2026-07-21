@@ -100,8 +100,8 @@ class ArbitrationPort(ABC):
 
 ## 4. 结论②:单信号——耳朵只说一件事
 
-**信号只有一种 `UtteranceSignal`(kind = started | partial | final | aborted)**,
-与 UtteranceTopic 完美镜像,携 text/channel/speaker/ts_start。听觉进程零解读,
+**信号只有一种 `HearingSignal`(kind = started | partial | final | aborted)**,
+与 HearingTopic 完美镜像,携 text/channel/speaker/ts_start。听觉进程零解读,
 只报"一句话正在发生什么"。
 
 曾经的三信号方案(+MetaCommandSignal、+UtteranceBeatSignal)被用户推演否决,
@@ -188,13 +188,13 @@ opening_logos;分类仍锁外异步(~150ms)、超时回退模板,时序性质不
 
 ## 8. 端到端场景(用户插话问天气,ghost 正讲故事)
 
-1. 用户开口 → 听觉进程发 `UtteranceSignal(started)` → 核 →
+1. 用户开口 → 听觉进程发 `HearingSignal(started)` → 核 →
    `port.user_turn_opened` → adapter 造 strength=200 impulse → ghost 让位;
 2. 说到第 5 秒 → partial 持续流入,核见时长达标 → 问 interject policy →
    `port.interject("嗯。")` → adapter 冒 id 走 absorb → "嗯"一声,用户话不受扰;
-3. 说完 → TurnPolicy 判轮结束 → `UtteranceSignal(final)` → 核问 filler policy
+3. 说完 → TurnPolicy 判轮结束 → `HearingSignal(final)` → 核问 filler policy
    拿垫话 → `port.user_turn_closed` → t0 垫话出声,LLM 正文接上;
-4. (某日)咳嗽一声,started 后无字 → `UtteranceSignal(aborted)` →
+4. (某日)咳嗽一声,started 后无字 → `HearingSignal(aborted)` →
    `port.user_turn_abandoned` → 今日空操作,将来可恢复被掐断的播报。
 
 ## 9. 已知框架坑(动 adapter 必读,与 FEATURE.md 同步)

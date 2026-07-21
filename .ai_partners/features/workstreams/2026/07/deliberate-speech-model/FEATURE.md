@@ -68,12 +68,12 @@ updated: '2026-07-21'
 │  订阅所有 audio/pcm/{source} 流                          │
 │  → ASR 转写（所有来源同等对待）                          │
 │  → 声纹归属（识别 who，不判断意图）                      │
-│  → 发布 UtteranceTopic {                                 │
+│  → 发布 HearingTopic {                                 │
 │        source: "lapel" | "vpio" | "body"  // 物理源      │
 │        speaker_id: "wang" | "stranger_3"                 │
 │     }                                                   │
-│  → 包装 UtteranceSignal {                                │
-│        utterance: UtteranceTopic                         │
+│  → 包装 HearingSignal {                                │
+│        utterance: HearingTopic                         │
 │        deliberate: true | false          // ★核心字段    │
 │     }                                                   │
 │                                                         │
@@ -114,7 +114,7 @@ updated: '2026-07-21'
 
 ### KD-1: 用 `deliberate: bool`（在 Signal 上）替代 `channel: "primary"|"ambient"`（在 Topic 上）
 
-**物理源和意图解耦，且路由指令不进领域契约。** `source` 字段留在 `UtteranceTopic` 上记录"从哪个设备来"（领域事实），`deliberate` 写在 `UtteranceSignal` 上记录"是否需要 ghost 回应"（信号总线路由指令）。Topic 回答"发生了什么"，Signal 回答"你该怎么做"——各归各层。
+**物理源和意图解耦，且路由指令不进领域契约。** `source` 字段留在 `HearingTopic` 上记录"从哪个设备来"（领域事实），`deliberate` 写在 `HearingSignal` 上记录"是否需要 ghost 回应"（信号总线路由指令）。Topic 回答"发生了什么"，Signal 回答"你该怎么做"——各归各层。
 
 **声纹终局路径自然**：`deliberate = voiceprint_match(佩戴者) OR PTT_pressed`。声纹好了自动退化为声纹判定，没好的部署 PTT 顶上，判定逻辑是可插拔策略，listener 和 nucleus 行为不变。
 
@@ -141,7 +141,7 @@ updated: '2026-07-21'
 
 **同 deliberate 窗口内、同 speaker_id、同 final text（或相似度 > 阈值）的 utterance → 保留首个，后续丢弃。** 不等到 ghost 侧。窗口 = 当前 deliberate utterance 的 ts_start 到 ts_end ± buffer（如 2s 前后容差）。
 
-当前"不去重，ghost 侧处理"是临时占位。本 feature 落地 listener 侧去重是自然结果——source 和 speaker_id 都在 UtteranceTopic 里，去重只需要同窗口比对。
+当前"不去重，ghost 侧处理"是临时占位。本 feature 落地 listener 侧去重是自然结果——source 和 speaker_id 都在 HearingTopic 里，去重只需要同窗口比对。
 
 ### KD-5: audio_capture 不持有 gate
 
@@ -167,8 +167,8 @@ Reachy 机体麦由 ghost 进程 host cell 发布 `audio/pcm/body` 流，见 `ro
 
 | 维度 | 现状 | 目标 | 状态 |
 |---|---|---|---|
-| UtteranceTopic 区分字段 | `channel: "primary"/"ambient"` | `source: str`（领域事实） | ✅ 步骤1 |
-| UtteranceSignal 路由字段 | 无 | `deliberate: bool`（信号总线路由） | ✅ 步骤1 |
+| HearingTopic 区分字段 | `channel: "primary"/"ambient"` | `source: str`（领域事实） | ✅ 步骤1 |
+| HearingSignal 路由字段 | 无 | `deliberate: bool`（信号总线路由） | ✅ 步骤1 |
 | PCM 流 key | `audio/pcm/{role}` | `audio/pcm/{source_name}` | ✅ 步骤2 |
 | 闸门作用 | 截断 PCM 消费（软件静音） | 不改 PCM，只改 deliberate 标签 | ✅ 步骤3 |
 | 多麦双收去重 | 靠 `channel` 硬编码跳过（占位） | listener 侧同 deliberate 窗口 speaker_id 去重 | ⏳ 步骤4 |
@@ -186,15 +186,15 @@ Reachy 机体麦由 ghost 进程 host cell 发布 `audio/pcm/body` 流，见 `ro
 
 5 步，按依赖关系排列。每步一个 commit，保持测试全绿。
 
-### 步骤 1: UtteranceTopic 加 source + UtteranceSignal 加 deliberate，同步删 channel 分支 ✅
+### 步骤 1: HearingTopic 加 source + HearingSignal 加 deliberate，同步删 channel 分支 ✅
 
 **状态**：done (2026-07-21)
 
 **依赖**：无
 
 **改动**：
-- `UtteranceTopic` 加 `source: str` 字段（默认 `""` 向后兼容）
-- `UtteranceSignal` 加 `deliberate: bool` 字段（默认 `True` 向后兼容）
+- `HearingTopic` 加 `source: str` 字段（默认 `""` 向后兼容）
+- `HearingSignal` 加 `deliberate: bool` 字段（默认 `True` 向后兼容）
 - listener pipeline 写 `topic.source` + `signal.deliberate`，删 `channel` 写
 - `HearingNucleus.add_signal` 改为读 `signal.deliberate`，删 `if topic.channel == _AMBIENT_CHANNEL` 分支
 - `ArbitrationAdapter` 删 `_AMBIENT_CHANNEL` / `_AMBIENT_BUFFER_MAX` 常量，ambient side-buffer 改名为 `_nondeliberate_buffer`
@@ -232,7 +232,7 @@ Reachy 机体麦由 ghost 进程 host cell 发布 `audio/pcm/body` 流，见 `ro
 **实际改动**：
 - `MicGate` 行为从"is_open 截断 PCM 消费"改为"is_open 写 deliberate 标签"——gate 关时 PCM 照流、ASR 照跑，utterance 标 `deliberate=false` 进 side-buffer
 - listener 主循环删除 `await gate.wait_open()` 阻塞、`abort_event`、`gate.on_close` 回调；在 utterance 开始处快照 `gate.is_open` 传入 `pipeline.run_once(deliberate=...)`
-- `pipeline.run_once` 参数 `abort_event` → `deliberate`；删除 ASR 内循环的 `gate_closed` abort 路径；`_finalize`/`_abort`/`_emit` 三处 `UtteranceSignal` 构造传 `deliberate`
+- `pipeline.run_once` 参数 `abort_event` → `deliberate`；删除 ASR 内循环的 `gate_closed` abort 路径；`_finalize`/`_abort`/`_emit` 三处 `HearingSignal` 构造传 `deliberate`
 - `ListenerConfig.mic_mode: Literal["ptt","always_open"]` → `deliberate_mode: Literal["ptt","always_open","free_talk"]`
 - `listener.yml` 字段同步
 - `gate.py` docstring 更新（API 不变）
@@ -257,7 +257,7 @@ Reachy 机体麦由 ghost 进程 host cell 发布 `audio/pcm/body` 流，见 `ro
 - **source_name 变化时 listener 订阅跟不上**：listener 启动时收集 source 列表，运行时 source 离线/上线需动态适配。首版不做动态：source 列表改配置需重启 listener
 - **robot-onboard-mic-capture 延迟**：Reachy 机体麦未上线前，多源去重无法真机验证。本 feature 可在单源部署（只 lapel 或只 vpio）先行落地，去重步骤等 body 源上线后再测
 
-**回退**：分 commit 每步可独立 revert。步骤 1 删除 channel 相关代码最多，回退需恢复 UtteranceTopic.channel、HearingNucleus 的 _AMBIENT_CHANNEL 分支、ArbitrationAdapter 常量、ListenerConfig.ambient_channel 等。
+**回退**：分 commit 每步可独立 revert。步骤 1 删除 channel 相关代码最多，回退需恢复 HearingTopic.channel、HearingNucleus 的 _AMBIENT_CHANNEL 分支、ArbitrationAdapter 常量、ListenerConfig.ambient_channel 等。
 
 ## 对其他 Feature 的具体影响
 

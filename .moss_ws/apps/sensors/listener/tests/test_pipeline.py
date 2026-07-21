@@ -1,4 +1,4 @@
-"""UtterancePipeline 测试——真链路原则:真 TurnPolicy + 脚本化 ASR 验证管道行为。
+"""HearingPipeline 测试——真链路原则:真 TurnPolicy + 脚本化 ASR 验证管道行为。
 
 ASR 后端用脚本替身,TurnPolicy 用真 S0 实现。
 pipeline 输出经 _FakeSession 替身观察。
@@ -23,7 +23,7 @@ from framework.identity.attribution import (
     UtteranceAudio,
 )
 from listener_config import ListenerConfig
-from recognize.pipeline import UtterancePipeline
+from recognize.pipeline import HearingPipeline
 from recognize.turn_policy import SilenceThresholdPolicy
 
 
@@ -132,7 +132,7 @@ class _FakeAttributor(SpeakerAttributor):
 
 # -- 辅助 --
 
-async def _collect(pipeline: UtterancePipeline, chunks: list[np.ndarray], timeout: float = 5.0) -> list:
+async def _collect(pipeline: HearingPipeline, chunks: list[np.ndarray], timeout: float = 5.0) -> list:
     """注入脚本化 PCM 流,跑 pipeline.run(),等待终态信号后取消,返回 signals 列表。
 
     替换 pipeline._stream 为 _FakeStream(chunks),并发跑 run() 直到观察到
@@ -150,7 +150,7 @@ async def _collect(pipeline: UtterancePipeline, chunks: list[np.ndarray], timeou
 
     def _hooked_add(signal) -> None:
         _original_add(signal)
-        if signal.metadata["utterance"]["kind"] in ("final", "aborted"):
+        if signal.metadata["hearing"]["kind"] in ("final", "aborted"):
             done.set()
 
     session.add_signal = _hooked_add
@@ -188,7 +188,7 @@ class TestPipelineBasic:
             ASRResult(text="今天天", is_final=False),
             ASRResult(text="今天天气", is_final=True),
         ])
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
             config=_cfg(),
@@ -201,15 +201,15 @@ class TestPipelineBasic:
 
         signals = await _collect(pipeline, _make_chunks(50))
 
-        kinds = [s.metadata["utterance"]["kind"] for s in signals]
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
         assert kinds == ["started", "partial", "final"]
-        assert "天气" in signals[-1].metadata["utterance"]["text"]
+        assert "天气" in signals[-1].metadata["hearing"]["text"]
 
     @pytest.mark.asyncio
     async def test_no_text_aborts(self):
         """空 final → 无 started → 无声,不产生终态信号。"""
         asr = _ScriptedASR([ASRResult(text="", is_final=True)])
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(),
             config=_cfg(),
@@ -222,7 +222,7 @@ class TestPipelineBasic:
 
         signals = await _collect(pipeline, _make_chunks(10))
 
-        kinds = [s.metadata["utterance"]["kind"] for s in signals]
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
         assert all(k not in ("final", "aborted") for k in kinds)
 
 
@@ -231,9 +231,9 @@ class TestPipelineAttribution:
 
     @pytest.mark.asyncio
     async def test_attribution_on_final(self):
-        """final 时自动归因,speaker_id 写入 UtteranceTopic。"""
+        """final 时自动归因,speaker_id 写入 HearingTopic。"""
         asr = _ScriptedASR([ASRResult(text="测试一句话", is_final=True)])
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
             config=_cfg(),
@@ -246,7 +246,7 @@ class TestPipelineAttribution:
 
         signals = await _collect(pipeline, _make_chunks(50))
 
-        utt = signals[-1].metadata["utterance"]
+        utt = signals[-1].metadata["hearing"]
         assert utt["kind"] == "final"
         assert utt["speaker_id"] == "person:test"
         assert utt["speaker_name"] == "测试"
@@ -314,7 +314,7 @@ class TestMultiSegmentTurn:
         session = _FakeSession()
 
         asr = _MultiSegmentASR(["今天天气", "怎么样"], chunks_per_segment=5)
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=_SlowReleasePolicy(release_on_segment=2),
             config=_cfg(silence_timeout=0.2),
@@ -327,10 +327,10 @@ class TestMultiSegmentTurn:
 
         signals = await _collect(pipeline, _make_chunks(30))
 
-        kinds = [s.metadata["utterance"]["kind"] for s in signals]
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
         assert kinds.count("started") == 1
         assert kinds.count("final") == 1
-        final_text = signals[-1].metadata["utterance"]["text"]
+        final_text = signals[-1].metadata["hearing"]["text"]
         assert "今天天气" in final_text
         assert "怎么样" in final_text
 
@@ -338,7 +338,7 @@ class TestMultiSegmentTurn:
     async def test_silence_timeout_releases_held_segments(self):
         """流耗尽 → 静音超时 → 持有的 segment 被释放(防丢失)。"""
         asr = _MultiSegmentASR(["未完的话"], chunks_per_segment=5)
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=_SlowReleasePolicy(release_on_segment=99),  # 永远不会自发释放
             config=_cfg(silence_timeout=0.1),
@@ -351,7 +351,7 @@ class TestMultiSegmentTurn:
 
         signals = await _collect(pipeline, _make_chunks(20))
 
-        utt = signals[-1].metadata["utterance"]
+        utt = signals[-1].metadata["hearing"]
         assert utt["kind"] == "final"
         assert "未完的话" in utt["text"]
 
@@ -378,7 +378,7 @@ class TestEquivalenceVerification:
             ASRResult(text="你好吗", is_final=False),
             ASRResult(text="你好吗今天", is_final=True),
         ])
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
             config=_cfg(),
@@ -391,18 +391,18 @@ class TestEquivalenceVerification:
 
         signals = await _collect(pipeline, _make_chunks(50))
 
-        kinds = [s.metadata["utterance"]["kind"] for s in signals]
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
         assert kinds[0] == "started", f"expected started first, got {kinds}"
         assert kinds[-1] == "final", f"expected final last, got {kinds}"
         for k in kinds[1:-1]:
             assert k == "partial", f"expected only partials between, got {k}"
-        assert "你好吗今天" in signals[-1].metadata["utterance"]["text"]
+        assert "你好吗今天" in signals[-1].metadata["hearing"]["text"]
 
     @pytest.mark.asyncio
     async def test_final_text_matches_asr_output(self):
         """final text = TurnPolicy 拼接的所有 segment 文本——不丢字。"""
         asr = _ScriptedASR([ASRResult(text="完整的一句话", is_final=True)])
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
             config=_cfg(),
@@ -415,7 +415,7 @@ class TestEquivalenceVerification:
 
         signals = await _collect(pipeline, _make_chunks(50))
 
-        assert signals[-1].metadata["utterance"]["text"] == "完整的一句话"
+        assert signals[-1].metadata["hearing"]["text"] == "完整的一句话"
 
     @pytest.mark.asyncio
     async def test_abort_reasons_are_deterministic(self):
@@ -426,7 +426,7 @@ class TestEquivalenceVerification:
             ASRResult(text="开始", is_final=False),
             # 不发 final——流耗尽后 silence_timeout 触发作废
         ])
-        pipeline = UtterancePipeline(
+        pipeline = HearingPipeline(
             asr=asr,
             turn_policy=SilenceThresholdPolicy(0.1),
             config=_cfg(silence_timeout=0.1),
@@ -439,7 +439,7 @@ class TestEquivalenceVerification:
 
         signals = await _collect(pipeline, _make_chunks(5))
 
-        kinds = [s.metadata["utterance"]["kind"] for s in signals]
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
         assert "aborted" in kinds
-        abort_signal = next(s for s in signals if s.metadata["utterance"]["kind"] == "aborted")
-        assert abort_signal.metadata["utterance"]["abort_reason"] in valid_reasons
+        abort_signal = next(s for s in signals if s.metadata["hearing"]["kind"] == "aborted")
+        assert abort_signal.metadata["hearing"]["abort_reason"] in valid_reasons

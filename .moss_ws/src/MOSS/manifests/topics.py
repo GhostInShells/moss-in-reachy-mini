@@ -12,8 +12,8 @@
 # 深入：moss codex get-interface ghoshell_moss.core.concepts.topic:TopicModel
 
 # 契约②(m1-voice-track): 私有麦按键事件已退役(mic-key-retirement, 2026-07-20)。
-# 按键三态闸门移入 listener(软件静音), Head 聆听姿态走 UtteranceSignal(started)
-# → HearingNucleus → Impulse.logos(CTML) → shell → Head.enter_listening。
+# 按键三态闸门移入 listener(软件静音), Head 聆听姿态走 HearingSignal(started)
+# → HearingNucleus → Impulse.logos(CTML) → shell → Head.set_idle。
 # framework/audio/mic_key.py 删除, MicKeyTopic 不再注册。
 
 # 契约①(m1-voice-track T3) 已撤回(2026-07-21, hearing-app-migration 步骤7):

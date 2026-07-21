@@ -1,4 +1,4 @@
-"""UtterancePipeline——recognize 层单状态机。
+"""HearingPipeline——recognize 层单状态机。
 
 PCM 流入 → ASR 转写 → TurnPolicy 判停 → 声纹归因 → 双发 SpeechTopic + Signal。
 
@@ -6,7 +6,7 @@ PCM 流入 → ASR 转写 → TurnPolicy 判停 → 声纹归因 → 双发 Spee
 - 回声防御:整体删除(AEC 在 capture 层物理解决)
 - 字幕/音量:不发(消费方自理)
 - 判停:归 TurnPolicy,ASR 后端纯 segment 供应商
-- 输出:SpeechTopic(Zenoh topic 总线) + UtteranceSignal(mindflow 信号总线),双发
+- 输出:SpeechTopic(Zenoh topic 总线) + HearingSignal(mindflow 信号总线),双发
 - 多 segment 拼装:TurnPolicy 判"未完"→ pipeline 继续启动新 ASR session 读后续音频
 
 Pipeline 持有自己的 stream、ASR、gate。start() 打开流,run() 零参数自循环,stop() 清理。
@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Awaitable, Callable
+from logging import Logger
 
 import numpy as np
 
@@ -27,20 +27,16 @@ from ghoshell_moss.topics.audio import SpeechTopic
 
 from _pcm import _resample, _unpack_pcm
 from contracts.asr import TurnPolicy
-from framework.mindflow.hearing_nucleus import UtteranceSignal
+from framework.mindflow.hearing_nucleus import HearingSignal
 from framework.identity.attribution import SpeakerAttributor, UtteranceAudio
-from framework.topics.utterance import UtteranceTopic
+from framework.topics.hearing import HearingTopic
 from gate import MicGate
 from listener_config import ListenerConfig
 
-__all__ = ["UtterancePipeline"]
-
-_LOGGER = logging.getLogger("moss.hearing.recognize")
-
-_ChunkReader = Callable[[], Awaitable[np.ndarray | None]]
+__all__ = ["HearingPipeline"]
 
 
-class UtterancePipeline:
+class HearingPipeline:
     """识别层单状态机:空闲→听写中→收尾→空闲。
 
     run() 自持 stream 订阅 + ASR 生命周期,零参数自循环。
@@ -57,6 +53,7 @@ class UtterancePipeline:
         transport: AudioTransport,
         session: Session,
         gate: MicGate,
+        logger: Logger | None = None,
     ):
         self._asr = asr
         self._turn_policy = turn_policy
@@ -67,7 +64,7 @@ class UtterancePipeline:
         self._stale_seconds = config.stale_seconds
         self._silence_timeout = config.silence_timeout
         self._attribution_timeout = config.attribution_timeout
-        self._logger = _LOGGER.getChild(source)
+        self._logger = (logger or logging.getLogger("moss.hearing.recognize")).getChild(source)
 
         self._stream = transport.sub_pcm_stream(maxsize=128)
 
@@ -84,14 +81,6 @@ class UtterancePipeline:
 
     async def run(self) -> None:
         """消费自身 stream 直到 CancelledError。"""
-
-        async def _read_chunk():
-            try:
-                sample = await self._stream.__anext__()
-            except StopAsyncIteration:
-                return None
-            samples, rate = _unpack_pcm(sample.payload)
-            return _resample(samples, rate)
 
         def _reset():
             nonlocal utterance_id, started, ts_start, held_audio, last_activity
@@ -126,7 +115,7 @@ class UtterancePipeline:
                         _reset()
                         continue
 
-                peek = await _read_chunk()
+                peek = await self._read_chunk()
                 if peek is None:
                     await asyncio.sleep(0.05)
                     continue
@@ -140,7 +129,7 @@ class UtterancePipeline:
 
                 segment_text = ""
                 async for result in self._asr.recognize(
-                    self._iter_rest(_read_chunk, peek, held_audio)
+                    self._iter_rest(peek, held_audio)
                 ):
                     last_activity = time.monotonic()
 
@@ -148,13 +137,13 @@ class UtterancePipeline:
                         if not started:
                             started = True
                             ts_start = time.time()
-                            self._emit(UtteranceTopic(
+                            self._emit(HearingTopic(
                                 utterance_id=utterance_id, kind="started", text="",
                                 source=self._source,
                                 ts_start=ts_start, ts=ts_start,
                             ), deliberate=deliberate)
                         if result.text:
-                            self._emit(UtteranceTopic(
+                            self._emit(HearingTopic(
                                 utterance_id=utterance_id, kind="partial",
                                 text=result.text, source=self._source,
                                 ts_start=ts_start, ts=time.time(),
@@ -169,7 +158,7 @@ class UtterancePipeline:
                 if not started:
                     started = True
                     ts_start = time.time()
-                    self._emit(UtteranceTopic(
+                    self._emit(HearingTopic(
                         utterance_id=utterance_id, kind="started", text="",
                         source=self._source,
                         ts_start=ts_start, ts=ts_start,
@@ -186,7 +175,7 @@ class UtterancePipeline:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                _LOGGER.exception(
+                self._logger.exception(
                     "Recognition failed for this utterance, dropping (pipeline stays up)"
                 )
                 if started:
@@ -195,12 +184,22 @@ class UtterancePipeline:
 
     # -- private --
 
+    async def _read_chunk(self) -> np.ndarray | None:
+        """从自身 stream 读一块 PCM，解包并重采样。"""
+        try:
+            sample = await self._stream.__anext__()
+        except StopAsyncIteration:
+            return None
+        samples, rate = _unpack_pcm(sample.payload)
+        return _resample(samples, rate)
+
     async def _iter_rest(
-        self, read_chunk: _ChunkReader, first: np.ndarray, held_audio: list[np.ndarray],
+        self, first: np.ndarray, held_audio: list[np.ndarray],
     ):
+        """从 first 起续读，边喂 ASR 边攒 held_audio。"""
         yield first
         while True:
-            chunk = await read_chunk()
+            chunk = await self._read_chunk()
             if chunk is None:
                 return
             held_audio.append(chunk)
@@ -214,7 +213,7 @@ class UtterancePipeline:
         ts_start: float,
         *,
         deliberate: bool,
-    ) -> UtteranceTopic:
+    ) -> HearingTopic:
         speaker_id = ""
         speaker_name = ""
         speaker_status = "skipped"
@@ -235,9 +234,9 @@ class UtterancePipeline:
                     speaker_name = attribution.speaker_name
                     speaker_status = "matched" if attribution.is_known else "anonymous"
             except asyncio.TimeoutError:
-                _LOGGER.warning("Speaker attribution timed out for %s", utterance_id)
+                self._logger.warning("Speaker attribution timed out for %s", utterance_id)
 
-        topic = UtteranceTopic(
+        topic = HearingTopic(
             utterance_id=utterance_id,
             kind="final",
             text=text,
@@ -258,16 +257,17 @@ class UtterancePipeline:
         )
         if self._source:
             speech.meta.creator = f"listener/{self._source}"
+        self._session.topics.pub(topic)
         self._session.topics.pub(speech)
         self._logger.info("Published SpeechTopic: %s", text)
 
-        signal = UtteranceSignal(utterance=topic, deliberate=deliberate)
+        signal = HearingSignal(hearing=topic, deliberate=deliberate)
         self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
 
         return topic
 
-    async def _abort(self, utterance_id: str, reason: str, *, deliberate: bool) -> UtteranceTopic:
-        topic = UtteranceTopic(
+    async def _abort(self, utterance_id: str, reason: str, *, deliberate: bool) -> HearingTopic:
+        topic = HearingTopic(
             utterance_id=utterance_id,
             kind="aborted",
             abort_reason=reason,
@@ -276,13 +276,15 @@ class UtterancePipeline:
         )
         self._logger.info("Utterance aborted: reason=%s", reason)
 
-        signal = UtteranceSignal(utterance=topic, deliberate=deliberate)
+        self._session.topics.pub(topic)
+        signal = HearingSignal(hearing=topic, deliberate=deliberate)
         self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
 
         return topic
 
-    def _emit(self, topic: UtteranceTopic, *, deliberate: bool) -> None:
-        signal = UtteranceSignal(utterance=topic, deliberate=deliberate)
+    def _emit(self, topic: HearingTopic, *, deliberate: bool) -> None:
+        self._session.topics.pub(topic)
+        signal = HearingSignal(hearing=topic, deliberate=deliberate)
         self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
 
 

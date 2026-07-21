@@ -32,7 +32,6 @@ def _make_head(mini) -> Head:
     head.logger = logging.getLogger("test_head")
     head._idle_mode = IdleMode.breathing.value
     head._last_idle_mode = IdleMode.hold.value
-    head._mode_before_listening = IdleMode.breathing.value
     head._idle_mode_changed = asyncio.Event()
     head._loop = None
     head._head_tracker = None
@@ -55,11 +54,9 @@ def test_listening_move_distinct_from_breathing():
 
     lp, la, _ = listening.evaluate(2.0)
     bp, ba, _ = breathing.evaluate(2.0)
-    # 聆听态: 头微抬定住(z=+5mm 无正弦), 天线竖起 ~40°; 呼吸态: z 起伏, 天线 ~15° 摆
     assert abs(lp[2, 3] - 0.005) < 1e-6
     assert abs(np.rad2deg(la[0])) > 35
     assert abs(np.rad2deg(ba[0])) < 20
-    # 定住: 相隔半个呼吸周期 z 不变
     lp2, _, _ = listening.evaluate(7.0)
     assert abs(lp[2, 3] - lp2[2, 3]) < 1e-9
 
@@ -72,11 +69,11 @@ async def test_on_idle_switches_mode_mid_infinite_move():
     try:
         await _wait_for(lambda: any(isinstance(m, BreathingMove) for m in mini.played))
 
-        head._enter_listening()
+        head.switch_idle_mode(IdleMode.listening.value)
         await _wait_for(lambda: any(isinstance(m, ListeningMove) for m in mini.played))
         assert head._idle_mode == IdleMode.listening.value
 
-        head._exit_listening()
+        head.switch_idle_mode(IdleMode.breathing.value)
         await _wait_for(
             lambda: isinstance(mini.played[-1], BreathingMove) and len(mini.played) >= 3
         )
@@ -88,17 +85,16 @@ async def test_on_idle_switches_mode_mid_infinite_move():
 
 
 @pytest.mark.asyncio
-async def test_enter_listening_via_async_command():
-    """mic-key-retirement 后: enter_listening/exit_listening 是 CTML 入口
-    (替代旧 notify_mic_key)。on_idle 已捕获 _loop, 异步命令直接 await。"""
+async def test_set_idle_listening():
+    """set_idle 统一入口: listening 与 breathing 互切。"""
     mini = _FakeMini()
     head = _make_head(mini)
     task = asyncio.create_task(head.on_idle())
     try:
         await _wait_for(lambda: head._loop is not None)
-        await head.enter_listening()
+        await head.set_idle(IdleMode.listening.value)
         await _wait_for(lambda: head._idle_mode == IdleMode.listening.value)
-        await head.exit_listening()
+        await head.set_idle(IdleMode.breathing.value)
         await _wait_for(lambda: head._idle_mode == IdleMode.breathing.value)
     finally:
         task.cancel()
@@ -106,21 +102,17 @@ async def test_enter_listening_via_async_command():
             await task
 
 
-def test_enter_listening_noop_when_tracking():
+def test_set_idle_to_listening_from_tracking():
     head = _make_head(_FakeMini())
     head._idle_mode = IdleMode.head_tracking.value
-    head._enter_listening()
-    assert head._idle_mode == IdleMode.head_tracking.value
+    head.switch_idle_mode(IdleMode.listening.value)
+    assert head._idle_mode == IdleMode.listening.value
 
 
-def test_exit_listening_only_from_listening():
+def test_set_idle_hold_to_listening():
     head = _make_head(_FakeMini())
     head._idle_mode = IdleMode.hold.value
-    head._exit_listening()
-    assert head._idle_mode == IdleMode.hold.value
-
-    head._idle_mode = IdleMode.hold.value
-    head._enter_listening()
+    head.switch_idle_mode(IdleMode.listening.value)
     assert head._idle_mode == IdleMode.listening.value
-    head._exit_listening()
-    assert head._idle_mode == IdleMode.hold.value
+    head.switch_idle_mode(IdleMode.breathing.value)
+    assert head._idle_mode == IdleMode.breathing.value

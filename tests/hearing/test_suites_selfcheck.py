@@ -19,7 +19,7 @@ import numpy as np
 from ghoshell_moss.contracts.asr import ASR, ASRResult
 
 from framework.mindflow.hearing_nucleus import ArbitrationPort
-from framework.topics.utterance import UtteranceTopic
+from framework.topics.hearing import HearingTopic
 
 from tests.hearing.suites.arbitration_port_suite import ArbitrationPortContractSuite
 from tests.hearing.suites.streaming_asr_suite import StreamingASRContractSuite
@@ -61,7 +61,7 @@ class _RecordingPort(ArbitrationPort):
     async def user_turn_opened(self, utterance_id: str) -> None:
         self.calls.append(f"opened:{utterance_id}")
 
-    async def user_turn_closed(self, utterance: UtteranceTopic, opening_logos: str, context=()) -> None:
+    async def user_turn_closed(self, utterance: HearingTopic, opening_logos: str, context=()) -> None:
         self.calls.append(f"closed:{utterance.utterance_id}")
 
     async def user_turn_abandoned(self, utterance_id: str, reason: str) -> None:

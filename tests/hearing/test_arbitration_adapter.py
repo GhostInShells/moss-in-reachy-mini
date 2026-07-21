@@ -10,7 +10,7 @@ import pytest
 from ghoshell_moss.core.blueprint.mindflow import Impulse, Priority
 
 from framework.mindflow.hearing_nucleus import ArbitrationPort
-from framework.topics.utterance import UtteranceTopic
+from framework.topics.hearing import HearingTopic
 from framework.mindflow.hearing_nucleus.arbitration_adapter import (
     ArbitrationAdapter,
     IntentSlot,
@@ -62,7 +62,7 @@ class TestImpulseShape:
         adapter = ArbitrationAdapter()
         adapter.set_notify(recorded.append)
 
-        topic = UtteranceTopic(
+        topic = HearingTopic(
             utterance_id="u1", kind="final", text="今天天气不错",
             source="primary", speaker_name="leo",
         )
@@ -72,8 +72,8 @@ class TestImpulseShape:
         imp = recorded[0]
         assert imp.id == "u1"
         assert imp.complete is True
-        # logos = exit_listening CTML + opening_logos(mic-key-retirement: Head 姿态走 CTML)
-        assert imp.logos == "<reachy_mini:exit_listening/>嗯,"
+        # logos = exit listening CTML + opening_logos(Head 姿态走 set_idle)
+        assert imp.logos == '<reachy_mini:set_idle mode="breathing"/>嗯,'
         assert len(imp.messages) >= 1
         # Message uses .contents (plural)
         msg_text = str(imp.messages[0].contents[0]) if imp.messages[0].contents else ""
@@ -94,7 +94,7 @@ class TestImpulseShape:
         assert bc_imp is not None
         adapter.pop_impulse(bc_imp)  # sets _bc_used_id = "u1"
 
-        topic = UtteranceTopic(
+        topic = HearingTopic(
             utterance_id="u1", kind="final", text="你好", source="primary",
         )
         await adapter.user_turn_closed(topic, opening_logos="")
@@ -202,7 +202,7 @@ class TestFloorStateMachine:
         adapter = ArbitrationAdapter()
         await adapter.user_turn_opened("u1")
 
-        topic = UtteranceTopic(
+        topic = HearingTopic(
             utterance_id="u1", kind="final", text="你好", source="primary",
         )
         await adapter.user_turn_closed(topic, opening_logos="")

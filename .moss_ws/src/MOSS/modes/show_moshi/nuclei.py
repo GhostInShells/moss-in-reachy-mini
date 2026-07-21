@@ -7,7 +7,7 @@ from framework.mindflow.hearing_nucleus import HearingNucleusMeta
 from framework.mindflow.greeting_nucleus import GreetingNucleusMeta
 from ghoshell_moss.core.mindflow.command_nucleus import CommandNucleusMeta
 
-# 听觉感知核(Phase 5)——消费 listener 发布的 UtteranceSignal,翻译为 wheel Impulse。
+# 听觉感知核(Phase 5)——消费 listener 发布的 HearingSignal,翻译为 wheel Impulse。
 # show_moshi 无机体：emotion_chan="" 关掉 <reachy_mini:emotion/> 标签。
 audio_nucleus_factory = HearingNucleusMeta(emotion_chan="")
 

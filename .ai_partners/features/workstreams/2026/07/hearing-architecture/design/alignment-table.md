@@ -16,7 +16,7 @@
 | 9 | 不听自己说话(回声防御) | AEC 物理解决(VPIO + reachymini 机体自带);业务侧防御整体退役,不迁移(议题6 定稿) | 四道门+T2-5+词池禁热词+500ms cooldown 散落 5 个文件,与业务逻辑长在一起,无法整块拆除 | mic_gate / listener×3 / filler / greeting | ⚠️ | P2(依赖 #8) |
 | 10 | 句子绝不静默丢失 | 逐句兜异常 + 超时合成 final | 已达成,有回归测试钉住(2026-07-17 故障学来) | _iter_with_silence_timeout | ✅ | — |
 | 11 | ASR 后端可插拔 | 统一 ASR 契约,后端自治 | 契约做到了;但判停语义各后端不一致(volc 700ms / funasr stable-ticks 变通判停 / qwen 能量 VAD),换后端=换对话节奏,契约缺 turn-taking 抽象 | 三个 engine 文件 | ⚠️ | P2 |
-| 12 | 一句话一份契约 | 单一 UtteranceTopic(kind/speaker/channel/ts),Signal 携引用 | 三份契约(SpeechTopic+TranscriptTopic+Signal 内嵌),channel 三种写法(metadata 顶层 / 借 meta.creator 偷运 / 自有字段) | topics.py + listener 发布段 | ❌ | P2 |
+| 12 | 一句话一份契约 | 单一 HearingTopic(kind/speaker/channel/ts),Signal 携引用 | 三份契约(SpeechTopic+TranscriptTopic+Signal 内嵌),channel 三种写法(metadata 顶层 / 借 meta.creator 偷运 / 自有字段) | topics.py + listener 发布段 | ❌ | P2 |
 | 13 | 流格式自描述 | PCM 流携带 (rate, channels) 或握手声明 | 44100 硬编码;机器人路径 16k→44.1k→16k 双重重采样,纯浪费 | AudioCaptureConfig + robot_audio_capture | ❌ | P2 |
 | 14 | listener 结构可演化 | utterance 生命周期=显式管道,特性作为 partial/final 事件订阅者 | 1157 行上帝循环,八个关注点平铺同一 while True,时序 bug 跨特性污染 | listener main.py run_pipeline | ❌ | P2(与 #12 同做) |
 | 15 | 配置单一事实来源 | 生效配置+来源启动时一行打全;env 仅调试 | 三层覆盖链(代码默认 funasr / yml volcengine / env),反义布尔 DISABLE_TTS_GATE,mic 设备四层 fallback | voice_setup + 各 main | ⚠️ | P3 |

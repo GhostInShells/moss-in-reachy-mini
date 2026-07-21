@@ -9,7 +9,7 @@ status: in-progress
 status_note: '阶段5 收尾: listener app 零 env(LISTENER_ROLES/ASR_BACKEND/ASR_HOTWORDS +
   FUNASR_HOTWORDS + SUPPRESS_PRIMARY + PUBLISH_PARTIALS 全删,改 yml 即改行为);
   热词单源(asr_hotwords.yml + PersonRegistry,两后端共用同一份 static_hotwords);
-  话语契约收编——TranscriptTopic + SpeakingStateTopic 删除(议题1 兑现,UtteranceTopic
+  话语契约收编——TranscriptTopic + SpeakingStateTopic 删除(议题1 兑现,HearingTopic
   字段全覆盖);T2-5 区间重叠去重删除(双麦同收不去重,佩戴者说话双发由 ghost 侧处理,
   根治方案是声纹预筛,见 §Unresolved);FunASRConfig.hotwords 死字段删,hotwords 走
   构造器注入,协议边界 join。listener 30 绿 + hearing/mindflow 147 绿。死代码删除链
@@ -62,7 +62,7 @@ updated: '2026-07-21'
 ## Design Index
 
 - `design/alignment-table.md` — 19 项需求/正确实现/现状问题对齐表(P0-P3 定级)
-- `design/target-architecture.md` — 四层目标架构、目录架子、UtterancePipeline、打磨回路
+- `design/target-architecture.md` — 四层目标架构、目录架子、HearingPipeline、打磨回路
 - `design/audio-stream-contract.md` — 议题2 定稿:PCM 流契约(含背景知识:Matrix
   stream/topic 双通道区别、pack_chunk 现有线上格式)。**文档约定:结论必须连同看懂
   结论所需的背景一起记录**,读者不应需要追问"为什么"。
@@ -72,7 +72,7 @@ updated: '2026-07-21'
   强度比大小仲裁机制、四处内部依赖写法的具体手法、项目侧 Signal/Nucleus 三个结构病)。
 - `design/capture-vpio.md` — 议题5 定稿:capture 层与 macOS VPIO(含背景:现状
   audio_capture 哪些保留、推/拉模式裁决、Swift 工具管道协议、声纹验证项)。
-- `design/recognize-pipeline.md` — 议题6 定稿:UtterancePipeline(含背景:topic
+- `design/recognize-pipeline.md` — 议题6 定稿:HearingPipeline(含背景:topic
   与流的区别、回声防御为何整体删除、taps 机制为何取消、等价性验证方案)。
 - `design/reaction-policy.md` — 议题7 定稿:policy 层落法(含背景:"意图识别"
   正名第一反应分类、桶+池 vs 生成式对比、二维桶论证——**桶维度未定稿**)。
@@ -94,7 +94,7 @@ updated: '2026-07-21'
   > 整包消失。原四层架子按进程归属切散——capture/ + audio 契约进 audio_capture app、
   > recognize/ + asr 契约 + AsrHotwordsConfig 进 listener app、nuclei/ + policy/ + arbitration
   > + signal 进 `framework/mindflow/hearing_nucleus/`(单子包收编,非原 plan 顶层散文件 +
-  > hearing_policy/ 并列)、UtteranceTopic 进新建 `framework/topics/`、attribution/ + speaker
+  > hearing_policy/ 并列)、HearingTopic 进新建 `framework/topics/`、attribution/ + speaker
   > 契约进 `framework/identity/attribution/`(用户裁决声纹独立不进 listener)。四层逻辑分层
   > 不变,物理目录跨三进程拆散。详见本文档 Implementation Notes "目录树重构" 节与
   > `hearing-app-migration/FEATURE.md`。
@@ -105,20 +105,20 @@ updated: '2026-07-21'
   FATAL 绕死锁、absorb 改名)必须全部集中在 `arbitration_adapter.py` 一个文件,上层只说
   `port.declare_barge_in()`。wheel 出原语后整文件替换,四处内部依赖写法同时退役。
   拒绝的替代:直接给 wheel 提原语再动手——依赖外部节奏,防腐层让两边解耦。
-- **【议题1 定稿】话语契约 = SpeechTopic(wheel 会话流) + UtteranceTopic(hearing 生命周期),
+- **【议题1 定稿】话语契约 = SpeechTopic(wheel 会话流) + HearingTopic(hearing 生命周期),
   不做"合三为一"**。查证发现 SpeechTopic 是跨域契约(wheel speech_module 的 ghost TTS 侧
   也发布 role='ghost',TopicWindow 即会话窗口),取代它会把 ghost 的话踢出会话上下文——
-  原"唯一 UtteranceTopic"方案在此修正。缺字段(channel/turn_id/speaker_status)走子类
+  原"唯一 HearingTopic"方案在此修正。缺字段(channel/turn_id/speaker_status)走子类
   HearingSpeechTopic 扩展(topic_type 不变,extra=ignore 双向兼容),同步给 wheel 提 PR。
-  UtteranceTopic 收编 TranscriptTopic+SpeakingStateTopic。Signal 信封直接用 wheel 的
+  HearingTopic 收编 TranscriptTopic+SpeakingStateTopic。Signal 信封直接用 wheel 的
   AudioSignal,不自造。
 - **契约设计原则:topic 领域内聚,发布方不关心消费方**(已写入项目 CLAUDE.md)。
   字段/事件的辩护词必须是领域事实,"为了让 X 能……"式理由打回。反例:旧 TranscriptTopic
   为 GUI 字幕设计,消费方语义倒灌传感器域。
-- **【议题6 定稿修订】千行 main 的解法 = UtterancePipeline 单状态机,初稿的 taps
+- **【议题6 定稿修订】千行 main 的解法 = HearingPipeline 单状态机,初稿的 taps
   订阅者与 AdmissionPolicy 全部取消**:回声防御整体删除不迁移(AEC 在采集口物理
   解决——macOS VPIO + reachymini 机体自带 AEC,残余问题回采集层解,不撒 if 进
-  recognize);字幕/音量不发(GUI 订 UtteranceTopic 看字幕、订 PCM 流自算音量,
+  recognize);字幕/音量不发(GUI 订 HearingTopic 看字幕、订 PCM 流自算音量,
   消费方自理);砍完唯一订阅者只剩发信号,并入 pipeline 本职(双发 topic+signal),
   taps 机制无存在价值。作废原因剩 silence_timeout/mute_flush/no_text。
   判停语义归 TurnPolicy 契约,与 ASR 后端分离(解决换后端=换对话节奏)。
@@ -172,7 +172,7 @@ updated: '2026-07-21'
   签名不含 wheel 内部概念词(impulse/strength 等);abandoned(假开口归还发言权)是正推独有产物,首版空操作占位。
   项目侧 Signal/Nucleus 重设计(用户质疑现设计后确诊三病:一个 "audio" 信号名靠
   metadata 标记复用四种事件、FillerAudioNucleus 682 行上帝核、发言权状态机隐式):
-  **单信号 UtteranceSignal(started/partial/final/aborted,镜像 UtteranceTopic)+
+  **单信号 HearingSignal(started/partial/final/aborted,镜像 HearingTopic)+
   单耳核 HearingNucleus**(一个仲裁域一个核;从零写显式多意图槽,不继承 AudioNucleus)。
   热词匹配进核、应和节拍由 partial 流推导——两个专用信号不设,停止词表进 policy 层
   (改停止词不重启音频进程)。backchannel 统一改名 interject/应和。
@@ -307,12 +307,12 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
 
 **落地物**(库代码 `src/framework/hearing/recognize/`):
 
-- `pipeline.py` — UtterancePipeline 单状态机(224 行):空闲→听写中→收尾→空闲。
+- `pipeline.py` — HearingPipeline 单状态机(224 行):空闲→听写中→收尾→空闲。
   ChunkReader 回调式输入(peek-first 防忙等),支持多 ASR session 跨 segment 拼装
   (TurnPolicy 判"未完"→自动启动新 session 读后续音频)。内置:声纹归因
   (SpeakerAttributor,含超时降级)、停止词→ArbitrationPort.meta_command、
   句中应和→ArbitrationPort.interject、中止(abort_event)→aborted。
-  双发 UtteranceTopic + UtteranceSignal(镜像)。
+  双发 HearingTopic + HearingSignal(镜像)。
 - `turn_policy.py` — S0 SilenceThresholdPolicy(segment 总是 hold,静音超阈值拼接放行;
   过 TurnPolicyContractSuite 5 不变式)+ S1 AdaptiveThresholdPolicy 骨架
   (句末标点/尾接续词启发式调阈值 300ms/1500ms + 灰区 LLM 判完整 0.6s 硬超时)。
@@ -348,7 +348,7 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
   `reachy_present` 正名 `ambient_channel`; 三字段(`ambient_channel`/`asr_backend`/`tts_gate`)
   读 `configs/hearing/listener.yml`。`VoiceSetupConfig` + `voice_setup.yml` 已删,
   `framework/audio/__init__.py` 移除导出。
-- `pipeline_assembly.py`(330 行) — UtterancePipeline 装配层:
+- `pipeline_assembly.py`(330 行) — HearingPipeline 装配层:
   - `_ChunkFeeder` — 音频消费封装(buffer+pump+TTS 检测+mute flush+重采样),暴露
     `read() -> np.ndarray | None` 供 pipeline 的 ChunkReader 回调
   - `ListenerArbitrationPort` — ArbitrationPort Phase 3 最小实现:
@@ -356,7 +356,7 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
     user_turn_opened/closed/abandoned 空操作(Phase 5 HearingNucleus 收拢)
   - `ListenerStopWordMatcher` — 包装旧 `_match_fast_command` 归一化子串匹配
   - `ListenerInterjectPolicy` — 包装旧 `_BackchannelPacer` + 交互状态机门控
-  - `create_pipeline()` — 组装 UtterancePipeline + 注入全部组件
+  - `create_pipeline()` — 组装 HearingPipeline + 注入全部组件
 - `main.py` `run_pipeline` 重写(560 行 → ~250 行):
   - setup(transport/source/windows/状态机/ASR backend)保留不动
   - `_on_topic` 回调处理 SPEECH_STARTED/SpeakingStateTopic/TranscriptTopic(partial);
@@ -370,8 +370,8 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
 **实施期裁决**:
 
 1. **Phase 3 过渡态:后处理仍在外层**。T2-5 压制/匿名命名/SpeechTopic/SPEECH_FINAL
-   等后处理逻辑暂留在 `run_pipeline` 主循环中(~100 行),不拆入 UtterancePipeline——
-   这些属于 HearingNucleus 职责(Phase 5),届时 listener 只发 UtteranceTopic/Signal,
+   等后处理逻辑暂留在 `run_pipeline` 主循环中(~100 行),不拆入 HearingPipeline——
+   这些属于 HearingNucleus 职责(Phase 5),届时 listener 只发 HearingTopic/Signal,
    不再自己拼 SpeechTopic/AudioSignal。
 2. **SPEECH_STARTED/SpeakingStateTopic/TranscriptTopic(partial)进 `_on_topic` 回调**,
    pipeline 在 started/partial 时调回调,外层据此发射旧格式 Signal。TRANscript_seq
@@ -471,7 +471,7 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
 - **StreamingASR 继承 wheel `ASR`,不另起 ABC**——"ASR 后端契约保留不动"的
   直接兑现,现有后端迁入时零重写;is_final 语义在 docstring 降格为 segment。
   热词注入 `update_context(hotwords)` 进契约,默认空实现(不支持的后端静默接受)。
-- **UtteranceTopic topic_type = `"hearing/utterance"`**(循 wheel `audio/runtime`
+- **HearingTopic topic_type = `"hearing"`**(循 wheel `audio/runtime`
   的域前缀命名式)。
 - **speaker 契约数据类型(UtteranceAudio/SpeakerAttribution)暂从
   `framework.speaker.contracts` import**,不复制不搬家——阶段3 attribution
@@ -519,7 +519,7 @@ ECAPA 共享+锁串行+超时降级。
 | `nuclei/hearing_nucleus.py` + `nuclei/arbitration_adapter.py` | `src/framework/mindflow/hearing_nucleus/{nucleus,arbitration_adapter}.py` | framework/mindflow(单子包收编,非原 plan 顶层散文件) |
 | `contracts/signals.py` + `contracts/arbitration.py` | `src/framework/mindflow/hearing_nucleus/{signal,arbitration}.py` | framework/mindflow |
 | `contracts/policy.py` + `policy/`(扣 AsrHotwordsConfig/MergedHotwordProvider) | `src/framework/mindflow/hearing_nucleus/policy/` | framework/mindflow(ghost 业务) |
-| `contracts/utterance.py`(UtteranceTopic) | `src/framework/topics/utterance.py` | framework/topics(新建,跨进程总线消息,跟 nucleus/signal 不是一层概念) |
+| `contracts/hearing.py`(HearingTopic) | `src/framework/topics/hearing.py` | framework/topics(新建,跨进程总线消息,跟 nucleus/signal 不是一层概念) |
 | `policy/config.py` 的 `AsrHotwordsConfig` + `policy/hotwords.py` 的 `MergedHotwordProvider` | listener app `policy/asr_hotwords.py`(只 AsrHotwordsConfig 迁入;MergedHotwordProvider 评估为 Phase 5 后孤儿删除) | listener app |
 
 **保留不动的 framework/audio**:`role_transport.py`(capture+listener 共用 RoleAudioTransport)、
@@ -532,10 +532,30 @@ ECAPA 共享+锁串行+超时降级。
 `reaction_buckets.yml`/`reaction_classifier.yml`)留全局 `.moss_ws/configs/hearing/`,代码位置
 与 config 文件位置不必绑定。
 
-**listener main.py 重构**(借迁移顺手做):新增 `sinks.py`,按 role 消费 UtteranceTopic
+**listener main.py 重构**(借迁移顺手做):新增 `sinks.py`,按 role 消费 HearingTopic
 的行为封装成 `PrimarySink`/`AmbientSink` 对象;main.py 只做装配 + 干净分发循环,final/aborted
 统一走 `on_topic` 回调(路径合一),`_LISTENER_CFG` 模块全局 + `global` 覆盖 + 闭包 nonlocal
 状态全清。从 401 行降到装配区 + 干净循环。
 
 **Key Decisions 落位条目状态**:原文"落位 `src/framework/hearing/`"已被本节取代,但保留
 历史决策文本不删(迁移理由与四层分层论证仍有效),仅在该条加更新注解指向本节。
+
+### enter_listening/exit_listening 合并入 set_idle(2026-07-21)
+
+`Head.enter_listening` / `exit_listening` 两个专用 CTML 命令删除,聆听姿态切回走
+`set_idle` 统一入口:
+
+- `<reachy_mini:enter_listening/>` → `<reachy_mini:set_idle mode="listening"/>`
+- `<reachy_mini:exit_listening/>` → `<reachy_mini:set_idle mode="breathing"/>`
+
+**改动范围**:
+- `Head`:删 `enter_listening`/`exit_listening`/`_enter_listening`/`_exit_listening`
+  四个方法 + `_mode_before_listening` 变量
+- `WakenState`:删 `enter_listening`/`exit_listening` CTML 命令注册
+- `ArbitrationAdapter`:CTML 常量改为 `set_idle` 形式,注释同步
+- 测试:`test_head_listening.py` 重写(用 `set_idle`/`switch_idle_mode` 替代),
+  `test_arbitration_adapter.py`/`test_hearing_nucleus.py` 断言更新;51 绿
+
+**理由**:listening 本质是 IdleMode 枚举的一个值,`_run_idle_mode` 已能处理,不需要
+专用 CTML 命令。`_mode_before_listening` 的"记住上一个 mode"逻辑在简化后不再需要
+——exit 时硬编码回 `breathing`。

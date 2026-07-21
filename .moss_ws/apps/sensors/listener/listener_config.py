@@ -32,7 +32,7 @@ class ListenerConfig(ConfigType):
     )
     stale_seconds: float = Field(
         default=3.0,
-        description="UtteranceSignal stale 超时(秒)。超过此窗口的信号被 mindflow 丢弃。",
+        description="HearingSignal stale 超时(秒)。超过此窗口的信号被 mindflow 丢弃。",
     )
     silence_timeout: float = Field(
         default=5.0,
@@ -43,7 +43,7 @@ class ListenerConfig(ConfigType):
         description="deliberate 判定模式: ptt=启动静音按住说话(隐私安全默认); "
         "always_open=启动即开麦(所有语音标记 deliberate); "
         "free_talk=声纹判定 deliberate(终局,步骤5落地)。"
-        "闸门归 listener 持有, gate.is_open 写 UtteranceSignal.deliberate 标签。",
+        "闸门归 listener 持有, gate.is_open 写 HearingSignal.deliberate 标签。",
     )
 
     @classmethod

@@ -1,7 +1,7 @@
 """麦克风闸门 — 三态状态机 + 全局热键(mic-key-retirement 后控制 deliberate 标签)。
 
 deliberate-speech-model 后: 闸门从 audio_capture 进程移入 listener 进程,
-gate.is_open 决定 UtteranceSignal.deliberate 标签而非截断 PCM。
+gate.is_open 决定 HearingSignal.deliberate 标签而非截断 PCM。
 PCM 持续流, ASR 持续跑, gate 关时 utterance 标 deliberate=false 进 side-buffer。
 MicKeyTopic 跨进程广播完全退役 —— 闸门只是 listener 进程内的状态机。
 
@@ -46,7 +46,7 @@ class MicGate:
     """三态状态机 + 闸门布尔量(deliberate 标签控制, listener 进程内)。
 
     `is_open` 被 listener 主循环每 utterance 周期读取(deliberate 标签:
-    关时 UtteranceSignal.deliberate=false) —— bool 赋值/读取 GIL 原子, 无锁。
+    关时 HearingSignal.deliberate=false) —— bool 赋值/读取 GIL 原子, 无锁。
     状态迁移只发生在 asyncio 侧(apply), 无并发写。
 
     封装 pynput 热键、stdin 控制台输入、事件同步、边沿回调, 调用方只看到:

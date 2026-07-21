@@ -96,7 +96,7 @@ pipecat Smart Turn v2:开源 BSD,直接吃音频波形判 end-of-utterance,
 | segment 拼接引入的状态 | 收敛在 TurnPolicy 单类内,pipeline 与 taps 无感知 |
 | S1 灰区走 LLM 的延迟 | 只在启发式拿不准时触发;0.6s 硬超时兜底,最坏退化为 S0 行为 |
 | 防丢失不变式(#10) | silence_timeout 兜底随判停语义一并迁入 TurnPolicy,回归测试继续钉住 |
-| turn 拼接后的 UtteranceTopic | utterance 生命周期不变;turn_id 字段本就为此预留(议题 1) |
+| turn 拼接后的 HearingTopic | utterance 生命周期不变;turn_id 字段本就为此预留(议题 1) |
 
 ## 参考
 

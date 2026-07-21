@@ -6,7 +6,7 @@ from MOSS.manifests.nuclei import *  # noqa: F403
 from framework.mindflow.hearing_nucleus import HearingNucleusMeta
 from framework.mindflow.greeting_nucleus import GreetingNucleusMeta
 
-# 听觉感知核(Phase 5)——消费 listener 发布的 UtteranceSignal,翻译为 wheel Impulse。
+# 听觉感知核(Phase 5)——消费 listener 发布的 HearingSignal,翻译为 wheel Impulse。
 # 取代旧 FillerAudioNucleusMeta + FastCommandNucleusMeta,所有 wheel 内部依赖写法
 # 集中在 arbitration_adapter.py 一个文件。停用词/应和/反应均由 ConfigStore 驱动。
 audio_nucleus_factory = HearingNucleusMeta()

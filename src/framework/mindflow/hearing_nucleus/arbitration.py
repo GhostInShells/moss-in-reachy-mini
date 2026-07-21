@@ -17,7 +17,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Sequence
 
-from framework.topics.utterance import UtteranceTopic
+from framework.topics.hearing import HearingTopic
 
 __all__ = [
     "ArbitrationPort",
@@ -40,9 +40,9 @@ class ArbitrationPort(ABC):
     @abstractmethod
     async def user_turn_closed(
         self,
-        utterance: UtteranceTopic,
+        utterance: HearingTopic,
         opening_logos: str,
-        context: Sequence[UtteranceTopic] = (),
+        context: Sequence[HearingTopic] = (),
     ) -> None:
         """话轮结束,发言权移交 ghost。
 

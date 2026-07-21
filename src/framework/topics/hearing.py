@@ -5,10 +5,10 @@
 - **SpeechTopic(wheel 所有,final-only,会话流——"说了什么")**:跨域契约,
   wheel speech_module 的 ghost TTS 侧也发布 role='ghost',TopicWindow 即会话
   窗口。取代它会把 ghost 的话踢出会话上下文。
-- **UtteranceTopic(hearing 域新建,生命周期观测——"一句话正在发生什么")**:
+- **HearingTopic(hearing 域新建,生命周期观测——"一句话正在发生什么")**:
   收编 TranscriptTopic + SpeakingStateTopic(均为生命周期的投影/消费方倒灌产物)。
 
-final 双发:SpeechTopic 进会话窗口 + UtteranceTopic 关闭生命周期。
+final 双发:SpeechTopic 进会话窗口 + HearingTopic 关闭生命周期。
 
 设计原则(项目 CLAUDE.md):topic 领域内聚,发布方不关心消费方——每个字段的
 存在理由只能是领域事实,不能是"某消费者需要它"。
@@ -20,11 +20,11 @@ from typing import Literal
 from ghoshell_moss.core.concepts.topic import TopicModel
 
 __all__ = [
-    "UtteranceTopic",
+    "HearingTopic",
 ]
 
 
-class UtteranceTopic(TopicModel):
+class HearingTopic(TopicModel):
     """一句话的生命周期观测。
 
     事件流不变式:``started → partial* → (final | aborted)``,恰好一个终态。
@@ -51,9 +51,9 @@ class UtteranceTopic(TopicModel):
 
     @classmethod
     def topic_type(cls) -> str:
-        return "hearing/utterance"
+        return "hearing"
 
     @classmethod
     def default_topic_name(cls) -> str:
-        return "hearing/utterance"
+        return "hearing"
 

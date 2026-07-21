@@ -68,7 +68,7 @@ scenarios, `test_channel` is not enough — read `moss howtos read app-dev/test-
 ## This app: ASR consumer (Phase 5 hearing-architecture)
 
 Consumes `sensors/audio_capture` PCM, runs ASR, publishes `SpeechTopic` + emits
-`UtteranceSignal` to mindflow. Phase 5 后 listener 只负责"识别+发布"——
+`HearingSignal` to mindflow. Phase 5 后 listener 只负责"识别+发布"——
 仲裁/停用词/应和决策全部移入 ghost 进程的 `HearingNucleus`
 (`src/framework/mindflow/hearing_nucleus/nucleus.py`)。
 
@@ -77,9 +77,9 @@ Consumes `sensors/audio_capture` PCM, runs ASR, publishes `SpeechTopic` + emits
 一个进程内按 `listener.yml` 的 `ambient_channel` 推导 role 列表跑多条识别 pipeline:
 
 - **primary** — 消费 `audio/pcm/primary`(私有麦),全反馈:发 `SpeechTopic` +
-  `UtteranceSignal`(to mindflow)
+  `HearingSignal`(to mindflow)
 - **ambient** — 消费 `audio/pcm/ambient`(Reachy 板载麦),只感知:
-  发 `SpeechTopic` + `UtteranceSignal` + 匿名观众命名(cluster:N → 现场观众N+1)。
+  发 `SpeechTopic` + `HearingSignal` + 匿名观众命名(cluster:N → 现场观众N+1)。
   双麦同收不去重——佩戴者说话双发由 ghost 侧处理(或后续声纹预筛根治)。
 
 单 role 调试改 `listener.yml` `ambient_channel: false`(只跑 primary)。
@@ -106,7 +106,7 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
 
 ### 信号契约(Phase 5)
 
-- **`UtteranceSignal`** → `matrix.session.add_signal()` → ghost 侧 `HearingNucleus`
+- **`HearingSignal`** → `matrix.session.add_signal()` → ghost 侧 `HearingNucleus`
   消费,翻译为 `ArbitrationPort` 调用(user_turn_opened/closed/abandoned +
   meta_command("stop") + interject)。仲裁/停用词/应和决策全部在 ghost 进程。
 - **`SpeechTopic`** — final 人类语音文本,跨域会话窗口。
@@ -172,10 +172,10 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
 
 - **`TranscriptTopic`(已删,hearing-architecture 议题1 兑现)** — 旧 `audio/transcript`
   topic,partial(全量替换)+ final 逐字稿,utterance 内 `seq` 递增。原消费方为 GUI 字幕
-  + 基5 日志 + `t3_topic_sniffer` 调试脚本。删因:`UtteranceTopic`(hearing 域生命周期
+  + 基5 日志 + `t3_topic_sniffer` 调试脚本。删因:`HearingTopic`(hearing 域生命周期
   契约)字段已完全覆盖(`kind` 超集 / `text` / `utterance_id` / `turn_id` / `channel` /
-  `ts_start`;`seq` 用 `ts` 墙钟可定序,冗余),三发(UtteranceTopic + SpeechTopic +
-  TranscriptTopic)收敛为双发(UtteranceTopic + SpeechTopic)。`t3_topic_sniffer` 脚本
+  `ts_start`;`seq` 用 `ts` 墙钟可定序,冗余),三发(HearingTopic + SpeechTopic +
+  TranscriptTopic)收敛为双发(HearingTopic + SpeechTopic)。`t3_topic_sniffer` 脚本
   随删(麦克风能量电平 topic 已先死,脚本半残)。`publish_transcripts` / `LISTENER_PUBLISH_PARTIALS`
   开关同步退役。`framework/audio/transcript.py` + `MOSS/manifests/topics.py` 注册删。
 
@@ -203,7 +203,7 @@ speaker_id 退为 unknown。超时由 `listener.yml attribution_timeout` 控制(
   后续阶段。当前决定:**双麦同收不去重,开放麦收到就发**——双通道部署(ambient_channel: true)
   佩戴者说话会双发 SpeechTopic,由 ghost 侧处理或等声纹预筛落地。`SpeakingStateTopic` class、
   `framework/audio/speaking_state.py`、manifest 注册、`_overlaps_primary_speech`、
-  `last_speaking_ended_ts`、`speaking_window` 全删。`UtteranceTopic` 议题1 收编完成
+  `last_speaking_ended_ts`、`speaking_window` 全删。`HearingTopic` 议题1 收编完成
   (TranscriptTopic + SpeakingStateTopic 都已删)。
 
 - **`FUNASR_HOTWORDS` env(Phase 5 删)** — 旧路径:env 逗号分隔热词 + 人名 +

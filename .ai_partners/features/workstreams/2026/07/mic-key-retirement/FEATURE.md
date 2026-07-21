@@ -2,7 +2,7 @@
 created: 2026-07-20
 depends: []
 description: MicKeyTopic 跨进程控制信号退役。audio_capture 纯化为采集层(持续发 PCM,AEC 持续运行); 按键三态闸门(常开/静音/PTT)移入
-  listener(软件静音);Head 聆听姿态改走 UtteranceSignal(started) → nucleus。framework/audio/mic_key.py
+  listener(软件静音);Head 聆听姿态改走 HearingSignal(started) → nucleus。framework/audio/mic_key.py
   + capture/gate.py 闸门部分删除。
 milestone: null
 priority: P1
@@ -41,7 +41,7 @@ updated: '2026-07-20'
 - **audio_capture 纯采集层** —— 持续发 PCM(不管订阅者),AEC(VPIO)持续运行不断。删 gate.py 的三态闸门 + hotkeys + stdin reader。audio_capture 只剩:VPIO/miniaudio source + PCM 发布。
 - **listener 持三态闸门(软件静音)** —— listener 自己捕键(pynput + stdin reader),持三态机(常开/静音/PTT),控制 feeder 是否消费 PCM。闸门关时 feeder 不读,PCM 订阅持续不取消(避免重新订阅延迟)。
 - **MicKeyTopic 完全退役** —— `framework/audio/mic_key.py` 删;`MOSS/manifests/topics.py` 删注册;listener 不再订;ghost channel.py 不再订;`MicGate` 重构为纯状态机(去 publish 回调/turn_id/_publish_edge)。
-- **turn_id 字段直接删** —— grep 全仓零外部消费方(ghost/desktop/reflex 无引用),保留字段是为假想未来需求,违反"不为未来设计"原则。`UtteranceTopic.turn_id` / `UtteranceSignal.turn_id`(`HearingSpeechTopic.turn_id` 也一并删)字段删;`recognize/pipeline.py` 的 `turn_id` 参数删;listener `_current_turn_id` 助手删。MicKeyTopic/MicLevelTopic 自身的 turn_id 字段随 topic 退役时一起清(MicLevelTopic 留作单独 cleanup)。
+- **turn_id 字段直接删** —— grep 全仓零外部消费方(ghost/desktop/reflex 无引用),保留字段是为假想未来需求,违反"不为未来设计"原则。`HearingTopic.turn_id` / `HearingSignal.turn_id`(`HearingSpeechTopic.turn_id` 也一并删)字段删;`recognize/pipeline.py` 的 `turn_id` 参数删;listener `_current_turn_id` 助手删。MicKeyTopic/MicLevelTopic 自身的 turn_id 字段随 topic 退役时一起清(MicLevelTopic 留作单独 cleanup)。
 - **mute flush 机制删** —— listener 持按键状态,松键时 gate close 边沿直接 `abort_event.set()`,pipeline 在下个 ASR segment 边界 abort 当前 utterance(reason=`"gate_closed"`)。不需要跨进程边沿事件,feeder 不再持 flush 状态。PCM EOF 也自然到达,双保险。
 - **Head 聆听姿态走 Impulse.logos → CTML** —— 不注册 Head 到 Container。`ArbitrationAdapter` 三个 utterance 生命周期方法各发 CTML 经 `Impulse.logos` → Articulator → shell → Head 命令:
   - `user_turn_opened` → `<reachy_mini:enter_listening/>`(incomplete barge-in impulse 携 logos)
@@ -57,7 +57,7 @@ updated: '2026-07-20'
 
 grep `turn_id` 在 `.moss_ws/` + `src/` 全量引用:**无外部消费方**。
 
-- 引用全在生产侧 + 契约层:`listener/main.py:98` `_current_turn_id`、`capture/gate.py`(生成)、`recognize/pipeline.py`(透传)、`contracts/utterance.py:52,75`(`UtteranceTopic/UtteranceSignal` 字段)、`audio/mic_key.py`+`mic_level.py`(字段)、`manifests/topics.py:16`(注释)、`listener/CLAUDE.md`(文档)
+- 引用全在生产侧 + 契约层:`listener/main.py:98` `_current_turn_id`、`capture/gate.py`(生成)、`recognize/pipeline.py`(透传)、`contracts/hearing.py:52,75`(`HearingTopic/HearingSignal` 字段)、`audio/mic_key.py`+`mic_level.py`(字段)、`manifests/topics.py:16`(注释)、`listener/CLAUDE.md`(文档)
 - ghost / desktop / reflex **零引用**
 - 结论:既然零消费方,保留字段属于"为假想未来需求设计",直接删字段比 listener 自生更彻底。Key Decisions 已相应更新。
 
@@ -89,7 +89,7 @@ grep `turn_id` 在 `.moss_ws/` + `src/` 全量引用:**无外部消费方**。
 | 无键盘监听 | import `framework.hearing.capture.gate` 的 `MicGate` + `start_hotkeys` + `run_stdin_reader`(hearing-app-migration 后再迁入 listener app 本地) |
 | 订 MicKeyTopic 取 turn_id / mute flush | 删,改 listener 内部持按键状态 |
 | `_ChunkFeeder` 的 mute_flush 机制 | 删,改 gate close 边沿直接 `abort_event.set()` |
-| `UtteranceTopic.turn_id` 来自 mic_window | 删字段(零消费方,见 Key Decisions) |
+| `HearingTopic.turn_id` 来自 mic_window | 删字段(零消费方,见 Key Decisions) |
 | `_current_turn_id` 助手 | 删 |
 | `ListenerConfig` 加 mic_mode 字段 | 闸门归 listener,初始态语义属 listener |
 
@@ -113,13 +113,13 @@ grep `turn_id` 在 `.moss_ws/` + `src/` 全量引用:**无外部消费方**。
 | `framework/audio/__init__.py` 导出 MicKeyTopic | 删导出 |
 | `framework/hearing/capture/gate.py` 的 `MicGate`(持 publish 回调 + turn_id) | 重构为纯状态机(去 publish 回调 / turn_id / `_publish_edge`) |
 | `framework/hearing/recognize/pipeline.py` abort reason `"mute_flush"` | 改名 `"gate_closed"` |
-| `framework/hearing/contracts/utterance.py` abort_reason 注释 | 更新 |
+| `framework/hearing/contracts/hearing.py` abort_reason 注释 | 更新 |
 
 ## 实施顺序(分 commit,每步全绿再进下一步)
 
 1. **查卡点** —— Zenoh 流行为 + turn_id 消费方 + keyboard 库 + queue 背压 + VPIO 生命周期。卡点未清不实施。
 2. **listener 加键盘监听 + 三态闸门 + audio_capture 删闸门** —— 放弃双轨(原 step 2+4 合并)。listener 自持 MicGate + hotkeys + stdin reader(软件静音:gate close 边沿触发 abort_event 替代 MicKeyTopic mic_mute 边沿);audio_capture 删 GatedRoleAudioTransport + hotkeys + stdin,改用 plain RoleAudioTransport 持续发 PCM。mic_mode 从 CaptureConfig 迁 ListenerConfig(闸门归 listener,初始态语义属 listener)。
-3. **Head 聆听姿态切 UtteranceSignal** —— ghost channel.py 删 MicKeyTopic 订阅,ArbitrationAdapter 三个 utterance 生命周期方法发 CTML(经 Impulse.logos),Head 加 `enter_listening`/`exit_listening` 公开方法,WakenState 注册命令。
+3. **Head 聆听姿态切 HearingSignal** —— ghost channel.py 删 MicKeyTopic 订阅,ArbitrationAdapter 三个 utterance 生命周期方法发 CTML(经 Impulse.logos),Head 加 `enter_listening`/`exit_listening` 公开方法,WakenState 注册命令。
 4. **MicKeyTopic 删除** —— framework/audio/mic_key.py 删,topics.py 删注册,`__init__.py` 删导出,MicGate 重构为纯状态机(连 publish 回调一起删),全仓 grep 清零。
 5. **清理** —— mute_flush 机制删(feeder 改用 abort_event),abort reason 从 `"mute_flush"` 改名 `"gate_closed"`,turn_id 字段从 contracts/pipeline/listener 全删(已在 step 2 完成)。
 
@@ -130,7 +130,7 @@ grep `turn_id` 在 `.moss_ws/` + `src/` 全量引用:**无外部消费方**。
 3. **framework 测试**:`pytest tests/hearing/ tests/state/test_head_listening.py -v`(144 passed,含新 test_capture_gate + test_enter_listening_via_async_command)
 4. **集成**:`moss apps test sensors/audio_capture` + `moss apps test sensors/listener` 双进程启动,audio_capture 日志出持续 PCM 流,listener 日志出按键闸门状态
 5. **真机复测**(需用户在场,未跑):
-   - PTT 按住右 Option → listener 出 utterance,Head 摆聆听姿态(经 UtteranceSignal started → Impulse.logos → CTML → Head.enter_listening,延迟 ~200-500ms 可接受)
+   - PTT 按住右 Option → listener 出 utterance,Head 摆聆听姿态(经 HearingSignal started → Impulse.logos → CTML → Head.enter_listening,延迟 ~200-500ms 可接受)
    - 松开 → utterance 干净 abort(reason=gate_closed,同步停消费,不等 PCM EOF)
    - F1 常开 → 持续消费 PCM,ambient 噪声不触发 utterance(ASR 静音判停)
    - F2 静音 → 不消费 PCM,audio_capture 仍持续发(日志可验)

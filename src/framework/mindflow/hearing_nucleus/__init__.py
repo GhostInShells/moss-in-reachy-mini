@@ -1,4 +1,4 @@
-"""听觉核子包——UtteranceSignal → ArbitrationPort → wheel Impulse 翻译层。
+"""听觉核子包——HearingSignal → ArbitrationPort → wheel Impulse 翻译层。
 
 单核 HearingNucleus(一个仲裁域一个核,显式多意图槽)+
 arbitration_adapter(ArbitrationPort 的 wheel 实现,所有内部依赖写法的唯一集中文件)。
@@ -15,7 +15,7 @@ from framework.mindflow.hearing_nucleus.arbitration_adapter import (
     IntentSlot,
 )
 from framework.mindflow.hearing_nucleus.nucleus import HearingNucleus, HearingNucleusMeta
-from framework.mindflow.hearing_nucleus.signal import UtteranceSignal
+from framework.mindflow.hearing_nucleus.signal import HearingSignal
 
 __all__ = [
     "ArbitrationPort",
@@ -23,5 +23,5 @@ __all__ = [
     "IntentSlot",
     "HearingNucleus",
     "HearingNucleusMeta",
-    "UtteranceSignal",
+    "HearingSignal",
 ]

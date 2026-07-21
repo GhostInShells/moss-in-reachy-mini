@@ -4,7 +4,7 @@ depends:
 - hearing-architecture
 description: hearing 框架按进程归属切:recognize/asr/speaker 归 listener app、capture/audio 契约归
   audio_capture app;framework/hearing 整包消失——signal/nucleus/arbitration/policy 进 mindflow,跨进程
-  Topic(UtteranceTopic)进新建 framework/topics/;各 app config 用 matrix.cell_workspace
+  Topic(HearingTopic)进新建 framework/topics/;各 app config 用 matrix.cell_workspace
   自管;顺手把 listener main.py 拆成装配区 + sinks.py。 (MicKeyTopic 原 plan 迁 framework/topics/,2026-07-20
   被 mic-key-retirement feature 整个删除,本 feature 不再处理。)
 milestone: null
@@ -29,7 +29,7 @@ hearing-architecture feature Phase 5 收尾后,代码与 config 分布与"app �
 
 1. **代码全堆 `src/framework/hearing/`**,但实际跨三进程消费——listener 用 `recognize/`+`contracts/asr`+`contracts/speaker`、audio_capture 用 `capture/`+`contracts/audio`、ghost 用 `nuclei/`+`policy/`+`contracts/signals`+`contracts/arbitration`+`contracts/policy`。framework/hearing 成了三个进程的公共垃圾桶,改一处要担心三处。
 2. **config 全堆 `.moss_ws/configs/hearing/`**,用全局 `matrix.configs` 读。listener 的 `listener.yml`/`funasr.yml`/`asr_hotwords.yml` 与 audio_capture 的 `capture.yml` 都不是跨进程共享的,却放在全局位置;要改 listener 配置得进 `.moss_ws/configs/hearing/`,而不是 listener app 自己目录。
-3. **listener `main.py`(401行)绕麻花**——final 走 `run_once` 返回值 + `_handle_final_utterance`,started 走 `_on_topic` 闭包,同一 UtteranceTopic 流被劈两条路径;role 分支散 3 处(`run_pipeline`/`_on_topic`/`_handle_final_utterance`);`_LISTENER_CFG` 模块全局 + `global` 覆盖双轨;闭包 nonlocal 状态(`last_speaking_ended_ts`/`mute_flush`)。
+3. **listener `main.py`(401行)绕麻花**——final 走 `run_once` 返回值 + `_handle_final_utterance`,started 走 `_on_topic` 闭包,同一 HearingTopic 流被劈两条路径;role 分支散 3 处(`run_pipeline`/`_on_topic`/`_handle_final_utterance`);`_LISTENER_CFG` 模块全局 + `global` 覆盖双轨;闭包 nonlocal 状态(`last_speaking_ended_ts`/`mute_flush`)。
 
 **目标判断标准**:framework/hearing/ 目录整个消失;listener app 自包含(改 listener 只动 listener app 目录);audio_capture app 自包含;listener main.py 是"纯装配区 + 干净分发循环",role 行为归 sink 对象。
 
@@ -42,13 +42,13 @@ hearing-architecture feature Phase 5 收尾后,代码与 config 分布与"app �
 - **按进程归属切 + framework/hearing 整包消失**——hearing 框架跨三进程(listener/audio_capture/ghost),迁完后没有"hearing"这个独立 framework 模块,它就是 mindflow 的听觉实现 + 两个 app 的内部实现:
   - **listener 收** `recognize/` + `contracts/asr` + `contracts/speaker` + policy 的 `AsrHotwordsConfig`/`MergedHotwordProvider`(只 listener 装配 ASR 热词用)
   - **audio_capture 收** `capture/` + `contracts/audio`(自描述 PCM 流,只 audio_capture 用)
-  - **mindflow 收** `nuclei/`(HearingNucleus + ArbitrationAdapter)+ `contracts/signals`(UtteranceSignal,本就是 SignalMeta 子类)+ `contracts/arbitration`(ArbitrationPort,ghost 进程内)+ `policy/`(reaction/interject/stop_words,ghost 业务)+ `contracts/policy`(策略层契约)
-  - **新建 `framework/topics/` 收** `contracts/utterance`(UtteranceTopic + HearingSpeechTopic,跨进程总线消息,TopicModel 子类)——Topic 跟 nucleus/signal 不是一层概念,SpeechTopic 已在 `ghoshell_moss.topics.audio` 验证此分层,本仓库内对应建 `framework/topics/`。(MicKeyTopic 原计划也迁此,2026-07-20 被 mic-key-retirement feature 删除,不再迁。)
+  - **mindflow 收** `nuclei/`(HearingNucleus + ArbitrationAdapter)+ `contracts/signals`(HearingSignal,本就是 SignalMeta 子类)+ `contracts/arbitration`(ArbitrationPort,ghost 进程内)+ `policy/`(reaction/interject/stop_words,ghost 业务)+ `contracts/policy`(策略层契约)
+  - **新建 `framework/topics/` 收** `contracts/utterance`(HearingTopic + HearingSpeechTopic,跨进程总线消息,TopicModel 子类)——Topic 跟 nucleus/signal 不是一层概念,SpeechTopic 已在 `ghoshell_moss.topics.audio` 验证此分层,本仓库内对应建 `framework/topics/`。(MicKeyTopic 原计划也迁此,2026-07-20 被 mic-key-retirement feature 删除,不再迁。)
 - **`framework/audio` 不拆**——`role_transport`(capture+listener 都用 RoleAudioTransport)、`patched_tts_speech`(ghost TTS)留 framework/audio;`mic_key.py` 已被 mic-key-retirement 删除;`mic_level.py`(`MicLevelTopic` 已死)删,`__init__.py` 同步删导出,`MOSS/manifests/topics.py` 删 MicLevelTopic 注册。
 - **config 切 `matrix.cell_workspace`**——每个 app 用 `YamlConfigStore(matrix.cell_workspace.configs())` 读自己 `configs/` 下的 yml。仓库已有 5 个现成例子(resource_server/email/reminder/feishu/moshi)。ConfigType 的 `conf_name()` 去掉 `hearing/` 前缀(yml 在 app configs/ 根下)。
 - **ghost policy config 位置不动**——`stop_words.yml`/`interject_words.yml`/`reaction_buckets.yml`/`reaction_classifier.yml` 留 `.moss_ws/configs/hearing/`,代码进 `framework/mindflow/hearing_policy/` 后继续用全局 `matrix.configs` 读。代码位置与 config 文件位置不必绑定,framework 模块的 config 留全局 configs/<module>/ 是合理的;真要后续整合,另开 feature。
 - **app 不加 src/ 包,不加 pyproject.toml**——listener/audio_capture 是 workspace 内进程,现有扁平结构(main.py 直接在 app 根)就是目标形态;不要再套 `src/hearing/` 一层,recognize/capture 直接在 app 根下。
-- **main.py RoleSink 重构借迁移顺手做**——分身收尾后 T2-5/SpeakingState/Transcript 都删了,sink 很薄。新增 `sinks.py`,把"按 role 消费 UtteranceTopic"封装成对象(PrimarySink/AmbientSink),持自己的状态;main.py 只做装配 + 干净分发循环。final/aborted 统一走 `on_topic` 回调(路径合一),`run_once` 返回值只判断 continue。
+- **main.py RoleSink 重构借迁移顺手做**——分身收尾后 T2-5/SpeakingState/Transcript 都删了,sink 很薄。新增 `sinks.py`,把"按 role 消费 HearingTopic"封装成对象(PrimarySink/AmbientSink),持自己的状态;main.py 只做装配 + 干净分发循环。final/aborted 统一走 `on_topic` 回调(路径合一),`run_once` 返回值只判断 continue。
 
 ## 迁移映射表
 
@@ -81,7 +81,7 @@ hearing-architecture feature Phase 5 收尾后,代码与 config 分布与"app �
 |---|---|
 | `src/framework/hearing/nuclei/hearing_nucleus.py` | `src/framework/mindflow/hearing_nucleus.py` |
 | `src/framework/hearing/nuclei/arbitration_adapter.py` | `src/framework/mindflow/hearing_arbitration_adapter.py` |
-| `src/framework/hearing/contracts/signals.py`(UtteranceSignal) | `src/framework/mindflow/hearing_signal.py` |
+| `src/framework/hearing/contracts/signals.py`(HearingSignal) | `src/framework/mindflow/hearing_signal.py` |
 | `src/framework/hearing/contracts/arbitration.py`(ArbitrationPort) | `src/framework/mindflow/hearing_arbitration.py` |
 | `src/framework/hearing/contracts/policy.py`(策略层契约) | `src/framework/mindflow/hearing_policy/contracts.py` |
 | `src/framework/hearing/policy/`(扣 AsrHotwordsConfig + MergedHotwordProvider) | `src/framework/mindflow/hearing_policy/`(reaction/interject/stop_words + config) |
@@ -90,7 +90,7 @@ hearing-architecture feature Phase 5 收尾后,代码与 config 分布与"app �
 
 | 源 | 目标 |
 |---|---|
-| `src/framework/hearing/contracts/utterance.py`(UtteranceTopic) | `src/framework/topics/utterance.py` |
+| `src/framework/hearing/contracts/hearing.py`(HearingTopic) | `src/framework/topics/hearing.py` |
 
 > MicKeyTopic 原计划也迁此,2026-07-20 被 `mic-key-retirement` feature 整个删除,不再迁。
 >
@@ -177,15 +177,31 @@ def create_sink(*, role, transport, logger) -> UtteranceSink: ...
 
 ```python
 # 旧 → 新
-from framework.hearing.recognize.backends import ...      →  from recognize.backends import ...
-from framework.hearing.recognize.attribution import ...   →  from recognize.attribution import ...
-from framework.hearing.contracts.asr import ...           →  from contracts.asr import ...
-from framework.hearing.contracts.speaker import ...       →  from contracts.speaker import ...
+from framework.hearing.recognize.backends import
+
+...      →  from recognize.backends import
+
+...
+from framework.hearing.recognize.attribution import
+
+...   →  from recognize.attribution import
+
+...
+from framework.hearing.contracts.asr import
+
+...           →  from contracts.asr import
+
+...
+from framework.hearing.contracts.speaker import
+
+...       →  from contracts.speaker import
+
+...
 from framework.hearing.policy.config import AsrHotwordsConfig  →  from policy.asr_hotwords import AsrHotwordsConfig
 # 跨进程契约
-from framework.hearing.contracts import UtteranceTopic    →  from framework.topics.utterance import UtteranceTopic
+from framework.hearing.contracts import HearingTopic    →  from framework.topics.hearing import HearingTopic
 from framework.audio import MicKeyTopic, RoleAudioTransport  →  from framework.topics import MicKeyTopic
-                                                              from framework.audio import RoleAudioTransport
+from framework.audio import RoleAudioTransport
 ```
 
 ### audio_capture app 内
@@ -204,11 +220,19 @@ from framework.topics import MicKeyTopic                    # 改路径
 
 ```python
 # 旧 → 新
-from framework.hearing.nuclei import HearingNucleusMeta            →  from framework.mindflow.hearing_nucleus import HearingNucleusMeta
-from framework.hearing.contracts import UtteranceSignal             →  from framework.mindflow.hearing_signal import UtteranceSignal
-from framework.hearing.contracts import ArbitrationPort             →  from framework.mindflow.hearing_arbitration import ArbitrationPort
-from framework.hearing.policy import ...                            →  from framework.mindflow.hearing_policy import ...
-from framework.hearing.contracts import UtteranceTopic              →  from framework.topics.utterance import UtteranceTopic
+from framework.hearing.nuclei import HearingNucleusMeta            →  from framework.mindflow.hearing_nucleus import
+    HearingNucleusMeta
+from framework.hearing.contracts import HearingSignal             →  from framework.mindflow.hearing_signal import
+    HearingSignal
+from framework.hearing.contracts import
+    ArbitrationPort             →  from framework.mindflow.hearing_arbitration import ArbitrationPort
+from framework.hearing.policy import
+
+...                            →  from framework.mindflow.hearing_policy import
+
+...
+from framework.hearing.contracts import HearingTopic              →  from framework.topics.hearing import
+    HearingTopic
 ```
 
 `MOSS/modes/*/nuclei.py` 等调用点同步改 import。
@@ -251,25 +275,25 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 
 ### 步骤 2:新建 framework/topics/ ✅ 已完成(2026-07-20)
 
-**目标**:`UtteranceTopic` 迁到新建的 `src/framework/topics/`,全仓 import 路径同步更新。
+**目标**:`HearingTopic` 迁到新建的 `src/framework/topics/`,全仓 import 路径同步更新。
 
-**状态前置**:步骤 1 已 commit。`UtteranceTopic` 在 `src/framework/hearing/contracts/utterance.py`。`MicKeyTopic` 已被 `mic-key-retirement` feature(2026-07-20 commit `2874251`)整个删除,本步不再处理。
+**状态前置**:步骤 1 已 commit。`HearingTopic` 在 `src/framework/hearing/contracts/hearing.py`。`MicKeyTopic` 已被 `mic-key-retirement` feature(2026-07-20 commit `2874251`)整个删除,本步不再处理。
 
 **上下文锚点**:
-- 现状定义点:`src/framework/hearing/contracts/utterance.py`(`UtteranceTopic` + `HearingSpeechTopic`)
-- import 调用点(全仓 grep):`UtteranceTopic` / `HearingSpeechTopic`,跨 `src/`、`.moss_ws/apps/`、`tests/`
+- 现状定义点:`src/framework/hearing/contracts/hearing.py`(`HearingTopic` + `HearingSpeechTopic`)
+- import 调用点(全仓 grep):`HearingTopic` / `HearingSpeechTopic`,跨 `src/`、`.moss_ws/apps/`、`tests/`
 - 基类参考:`TopicModel` 来自 `ghoshell_moss.core.concepts.topic`;`SpeechTopic` 已在 `ghoshell_moss.topics.audio`——验证"本仓 topics 包"的分层先例
 
 **完成判据**(自验):
 - `pytest tests/hearing/ -v` 全绿
-- `python -c "from framework.topics import UtteranceTopic"` 无报错
-- `grep -rn "framework.hearing.contracts.utterance\|framework.hearing.contracts import UtteranceTopic" src/ .moss_ws/apps/ tests/` 无命中
+- `python -c "from framework.topics import HearingTopic"` 无报错
+- `grep -rn "framework.hearing.contracts.utterance\|framework.hearing.contracts import HearingTopic" src/ .moss_ws/apps/ tests/` 无命中
 
 **实施裁决(2026-07-20)**:
 
-- **`HearingSpeechTopic` 评估为死代码删除** —— 迁移过程中核查两扩展字段(`channel` / `speaker_status`)的消费情况:listener 生产代码 `main.py:302` 发的是基类 `SpeechTopic`,channel 偷运进 `meta.creator = f"listener/{role}"`;`HearingSpeechTopic` 类在生产代码中**零构造点**,两字段**零消费点**,只 `test_utterance_contract.py` round-trip 自测。`hearing_nucleus.py:143` 读的 `topic.channel` 是 `UtteranceTopic.channel`(活字段),非 `HearingSpeechTopic.channel`。原 docstring "同步给 wheel 提 PR 加字段,合入即删本类" 是面向未来占位,与项目"不面向未来构造"原则冲突——删类 + 删 `TestHearingSpeechTopic` + 清 `__all__` / `__init__` 导出 + 删 `SpeechTopic` import + 改 `test_pipeline.py:244` 注释。`utterance.py` 模块 docstring 同步去掉"缺字段走子类扩展"段。wheel PR 落地后再加回。
-- **`framework/hearing/contracts/__init__.py` 同步清 re-export** —— 不止删 `utterance.py` 文件,`__init__.py` 里 `from ... import HearingSpeechTopic, UtteranceTopic` 行 + `__all__` 中两字符串也一起删,避免 contracts 包仍 re-export 已迁走的契约。
-- **bulk import 拆分姿势** —— 5 处 `from framework.hearing.contracts import (..., UtteranceTopic, ...)` 拆成两行:contracts bulk 减去 UtteranceTopic,单加 `from framework.topics.utterance import UtteranceTopic`(直引子模块,不走 `framework.topics` 顶层——与 contracts 内其他文件直引 `.utterance` 风格一致)。
+- **`HearingSpeechTopic` 评估为死代码删除** —— 迁移过程中核查两扩展字段(`channel` / `speaker_status`)的消费情况:listener 生产代码 `main.py:302` 发的是基类 `SpeechTopic`,channel 偷运进 `meta.creator = f"listener/{role}"`;`HearingSpeechTopic` 类在生产代码中**零构造点**,两字段**零消费点**,只 `test_utterance_contract.py` round-trip 自测。`hearing_nucleus.py:143` 读的 `topic.channel` 是 `HearingTopic.channel`(活字段),非 `HearingSpeechTopic.channel`。原 docstring "同步给 wheel 提 PR 加字段,合入即删本类" 是面向未来占位,与项目"不面向未来构造"原则冲突——删类 + 删 `TestHearingSpeechTopic` + 清 `__all__` / `__init__` 导出 + 删 `SpeechTopic` import + 改 `test_pipeline.py:244` 注释。`hearing.py` 模块 docstring 同步去掉"缺字段走子类扩展"段。wheel PR 落地后再加回。
+- **`framework/hearing/contracts/__init__.py` 同步清 re-export** —— 不止删 `hearing.py` 文件,`__init__.py` 里 `from ... import HearingSpeechTopic, HearingTopic` 行 + `__all__` 中两字符串也一起删,避免 contracts 包仍 re-export 已迁走的契约。
+- **bulk import 拆分姿势** —— 5 处 `from framework.hearing.contracts import (..., HearingTopic, ...)` 拆成两行:contracts bulk 减去 HearingTopic,单加 `from framework.topics.hearing import HearingTopic`(直引子模块,不走 `framework.topics` 顶层——与 contracts 内其他文件直引 `.utterance` 风格一致)。
 - **测试套件结果** —— `pytest tests/hearing/` 原 139 passed,删 `TestHearingSpeechTopic` 3 个用例后 136 passed,无回归。
 
 ---
@@ -398,7 +422,7 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 
 ### 步骤 6:main.py RoleSink 重构
 
-**目标**:listener main.py 拆成"装配区 + 干净分发循环";按 role 消费 UtteranceTopic 的行为封装成 sink 对象(`PrimarySink` / `AmbientSink`),归 `sinks.py`;final/aborted 统一走 `on_topic` 回调(路径合一),`run_once` 返回值只判 continue;`pipeline_assembly.create_pipeline` 加回 `on_topic` 参数。
+**目标**:listener main.py 拆成"装配区 + 干净分发循环";按 role 消费 HearingTopic 的行为封装成 sink 对象(`PrimarySink` / `AmbientSink`),归 `sinks.py`;final/aborted 统一走 `on_topic` 回调(路径合一),`run_once` 返回值只判 continue;`pipeline_assembly.create_pipeline` 加回 `on_topic` 参数。
 
 **状态前置**:步骤 5 已 commit。listener main.py 仍 401 行,final/started 双路径,role 分支散 3 处,`_LISTENER_CFG` 模块全局 + `global` 覆盖,闭包 nonlocal 状态(`last_speaking_ended_ts` / `mute_flush`)。`pipeline_assembly.create_pipeline` 已无 `on_topic` 参数(分身收尾时删了)。sink 接口与 Primary/Ambient 职责见上文"main.py RoleSink 重构"节。
 
@@ -463,7 +487,7 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 ## 风险与回退
 
 **风险**:
-- recognize/ 依赖跨进程契约(UtteranceTopic),listener app 既要 import 本地 recognize/,又要 import framework.topics / framework.audio——framework 仍是 listener app 的依赖,只是不再有 hearing 子包。
+- recognize/ 依赖跨进程契约(HearingTopic),listener app 既要 import 本地 recognize/,又要 import framework.topics / framework.audio——framework 仍是 listener app 的依赖,只是不再有 hearing 子包。
 - AsrHotwordsConfig 从 policy/config.py 拆出,MergedHotwordProvider 依赖它——两者一起迁 listener app policy/。
 - mindflow 收 HearingNucleus 后,跟 email_nucleus/greeting_nucleus 同列,注意 `framework/mindflow/__init__.py` 不要把 hearing_policy 子模块全部 re-export(避免 import 爆炸)。
 - (MicKeyTopic 迁移风险已随 mic-key-retirement 删除消失。)
@@ -497,9 +521,9 @@ import 路径映射规则见上文"import path 更新"节,分身按需查。
 
 `mic-key-retirement` feature 已在 2026-07-20 完成,把 `MicKeyTopic` + `framework/audio/mic_key.py` 整个删除(而非本 feature 原 plan 的"迁 framework/topics/")。本 feature 文档已同步:
 - description frontmatter 标注 MicKeyTopic 不再迁
-- Key Decisions: `framework/topics/` 只收 UtteranceTopic
+- Key Decisions: `framework/topics/` 只收 HearingTopic
 - 映射表: 删 mic_key.py 行
-- step 2 状态前置 + 完成判据: 只处理 UtteranceTopic
+- step 2 状态前置 + 完成判据: 只处理 HearingTopic
 - 风险节: MicKeyTopic 风险条目标注已随 mic-key-retirement 消失
 
 step 6 的 PrimarySink 不再订 MicKeyTopic(mic-key-retirement 已把 mute flush 机制改成 listener 内部 abort_event + 软件静音闸门);step 6 接手时按 mic-key-retirement 后的现状设计 sink,不参考本文档原 PrimarySink 描述。step 3 同理:`gate.py` 不进 audio_capture(原 plan),按 mic-key-retirement 后的现状迁 listener app(软件静音闸门归 listener 持有),详见 step 3 实施裁决。

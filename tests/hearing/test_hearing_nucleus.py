@@ -1,6 +1,6 @@
 """HearingNucleus 测试——信号路由 / ambient 缓冲 / 停用词 / 应和 reset / ABC 合规。
 
-HearingNucleus 消费 UtteranceSignal,翻译为 ArbitrationPort(wheel Impulse)调用。
+HearingNucleus 消费 HearingSignal,翻译为 ArbitrationPort(wheel Impulse)调用。
 内部通过 event loop 调度异步 port 方法,测试需在 add_signal 后 sleep 等待调度。
 """
 from __future__ import annotations
@@ -11,14 +11,14 @@ import pytest
 
 from ghoshell_moss.core.blueprint.mindflow import Impulse, Priority, Signal
 
-from framework.mindflow.hearing_nucleus import HearingNucleus, UtteranceSignal
+from framework.mindflow.hearing_nucleus import HearingNucleus, HearingSignal
 from framework.mindflow.hearing_nucleus.policy import (
     InterjectDecision,
     InterjectPolicy,
     ReactionPolicy,
     StopWordMatcher,
 )
-from framework.topics.utterance import UtteranceTopic
+from framework.topics.hearing import HearingTopic
 
 
 # =====================================================================
@@ -76,6 +76,11 @@ class _SimpleStopWords(StopWordMatcher):
         return False
 
 
+_NOOP_REACTION = _FixedReaction("")
+_NOOP_INTERJECT = _NeverInterject()
+_NOOP_STOP_WORDS = _SimpleStopWords([])
+
+
 # =====================================================================
 # 信号路由
 # =====================================================================
@@ -87,15 +92,17 @@ class TestSignalRouting:
     @pytest.mark.asyncio
     async def test_started_creates_incomplete_impulse(self):
         """started → user_turn_opened → incomplete impulse。"""
-        nucleus = HearingNucleus()
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
-            topic = UtteranceTopic(
+            topic = HearingTopic(
                 utterance_id="u1", kind="started", source="primary", ts_start=1000.0,
             )
-            signal = UtteranceSignal(utterance=topic).to_signal()
+            signal = HearingSignal(hearing=topic).to_signal()
             nucleus.add_signal(signal)
             # user_turn_opened 通过 event loop 调度,需等待
             await asyncio.sleep(0.01)
@@ -111,31 +118,33 @@ class TestSignalRouting:
     async def test_final_with_reaction(self):
         """final → reaction.render → user_turn_closed, logos 来自 reaction。"""
         reaction = _FixedReaction("好的。")
-        nucleus = HearingNucleus(reaction=reaction)
+        nucleus = HearingNucleus(
+            reaction=reaction, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
             # Open turn first
-            started_topic = UtteranceTopic(
+            started_topic = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started_topic).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started_topic).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
             # Final
-            final_topic = UtteranceTopic(
+            final_topic = HearingTopic(
                 utterance_id="u1", kind="final", text="今天天气不错",
                 source="primary", speaker_name="leo",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=final_topic).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=final_topic).to_signal())
             await asyncio.sleep(0.05)
 
         assert len(got) >= 1
         final_imp = got[-1]
         assert final_imp.complete is True
-        assert final_imp.logos == "<reachy_mini:exit_listening/>好的。"
+        assert final_imp.logos == '<reachy_mini:set_idle mode="breathing"/>好的。'
         assert len(reaction.render_calls) == 1
         assert reaction.render_calls[0][0] == "今天天气不错"
         assert reaction.render_calls[0][1] == "leo"
@@ -143,28 +152,32 @@ class TestSignalRouting:
     @pytest.mark.asyncio
     async def test_aborted_triggers_abandoned(self):
         """aborted → user_turn_abandoned(首版空操作,接口占位)。"""
-        nucleus = HearingNucleus()
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
-            topic = UtteranceTopic(
+            topic = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=topic).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=topic).to_signal())
             await asyncio.sleep(0.01)
 
-            abort_topic = UtteranceTopic(
+            abort_topic = HearingTopic(
                 utterance_id="u1", kind="aborted",
                 abort_reason="silence_timeout", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=abort_topic).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=abort_topic).to_signal())
             await asyncio.sleep(0.01)
 
     @pytest.mark.asyncio
     async def test_non_utterance_signal_ignored(self):
         """非 utterance 信号被静默忽略。"""
-        nucleus = HearingNucleus()
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
@@ -189,16 +202,18 @@ class TestAmbientBuffering:
     @pytest.mark.asyncio
     async def test_ambient_final_buffered_not_triggered(self):
         """ambient final 只缓冲,不产生 impulse。"""
-        nucleus = HearingNucleus()
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
-            topic = UtteranceTopic(
+            topic = HearingTopic(
                 utterance_id="a1", kind="final", text="(旁听)",
                 source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=topic, deliberate=False).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=topic, deliberate=False).to_signal())
             await asyncio.sleep(0.01)
 
         assert len(got) == 0  # non-deliberate never triggers port
@@ -206,31 +221,33 @@ class TestAmbientBuffering:
     @pytest.mark.asyncio
     async def test_ambient_merged_on_main_final(self):
         """ambient 在下个 main final 时作为 context 合并。"""
-        nucleus = HearingNucleus()
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
             # Buffer an ambient final
-            amb_topic = UtteranceTopic(
+            amb_topic = HearingTopic(
                 utterance_id="a1", kind="final", text="(旁听)",
                 source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=amb_topic, deliberate=False).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=amb_topic, deliberate=False).to_signal())
 
             # Main turn
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
-            final = UtteranceTopic(
+            final = HearingTopic(
                 utterance_id="u1", kind="final", text="你好",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=final).to_signal())
             await asyncio.sleep(0.05)
 
         # main final 的 messages 应包含 ambient 文本
@@ -243,31 +260,33 @@ class TestAmbientBuffering:
     @pytest.mark.asyncio
     async def test_ambient_buffer_cleared_after_complete_pop(self):
         """complete pop 后 ambient buffer 被清空。"""
-        nucleus = HearingNucleus()
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
             # Buffer ambient
-            amb_topic = UtteranceTopic(
+            amb_topic = HearingTopic(
                 utterance_id="a1", kind="final", text="(旁听1)",
                 source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=amb_topic, deliberate=False).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=amb_topic, deliberate=False).to_signal())
 
             # Main turn
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
-            final = UtteranceTopic(
+            final = HearingTopic(
                 utterance_id="u1", kind="final", text="你好",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=final).to_signal())
             await asyncio.sleep(0.05)
 
         # Pop the final impulse (complete)
@@ -279,24 +298,24 @@ class TestAmbientBuffering:
         nucleus.with_bus(lambda s: None, got2.append)
 
         async with nucleus:
-            amb2 = UtteranceTopic(
+            amb2 = HearingTopic(
                 utterance_id="a2", kind="final", text="(旁听2)",
                 source="ambient",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=amb2, deliberate=False).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=amb2, deliberate=False).to_signal())
 
-            started2 = UtteranceTopic(
+            started2 = HearingTopic(
                 utterance_id="u2", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started2).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started2).to_signal())
             await asyncio.sleep(0.01)
             got2.clear()
 
-            final2 = UtteranceTopic(
+            final2 = HearingTopic(
                 utterance_id="u2", kind="final", text="再见",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=final2).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=final2).to_signal())
             await asyncio.sleep(0.05)
 
         final_imp2 = got2[-1]
@@ -309,32 +328,34 @@ class TestAmbientBuffering:
     @pytest.mark.asyncio
     async def test_ambient_buffer_capped(self):
         """ambient buffer 上限 16 条, 超限剪 head。"""
-        nucleus = HearingNucleus()
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
             # Push 20 ambient finals
             for i in range(20):
-                amb = UtteranceTopic(
+                amb = HearingTopic(
                     utterance_id=f"a{i}", kind="final", text=f"(旁听{i})",
                     source="ambient",
                 )
-                nucleus.add_signal(UtteranceSignal(utterance=amb, deliberate=False).to_signal())
+                nucleus.add_signal(HearingSignal(hearing=amb, deliberate=False).to_signal())
 
             # Main turn
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
-            final = UtteranceTopic(
+            final = HearingTopic(
                 utterance_id="u1", kind="final", text="你好",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=final).to_signal())
             await asyncio.sleep(0.05)
 
         final_imp = got[-1]
@@ -358,25 +379,27 @@ class TestStopWords:
     async def test_stop_word_triggers_meta_command(self):
         """partial 命中停用词 → meta_command("stop") → FATAL impulse。"""
         stop_words = _SimpleStopWords(["停下"])
-        nucleus = HearingNucleus(stop_words=stop_words)
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
             # Open turn
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
             # Partial with stop word
-            partial = UtteranceTopic(
+            partial = HearingTopic(
                 utterance_id="u1", kind="partial", text="快停下",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=partial).to_signal())
             await asyncio.sleep(0.05)
 
         # Should have meta impulse
@@ -389,25 +412,27 @@ class TestStopWords:
     async def test_stop_word_once_per_turn(self):
         """同 turn 停用词只触发一次(partial 整段重解码会反复命中)。"""
         stop_words = _SimpleStopWords(["停下"])
-        nucleus = HearingNucleus(stop_words=stop_words)
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
             # Multiple partials with stop word
             for text in ["快停下", "立刻停下", "停下!"]:
-                partial = UtteranceTopic(
+                partial = HearingTopic(
                     utterance_id="u1", kind="partial", text=text,
                     source="primary",
                 )
-                nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
+                nucleus.add_signal(HearingSignal(hearing=partial).to_signal())
 
             await asyncio.sleep(0.05)
 
@@ -418,23 +443,25 @@ class TestStopWords:
     async def test_no_stop_word_no_meta(self):
         """无停用词时 partial 不产生 meta impulse。"""
         stop_words = _SimpleStopWords(["停下"])
-        nucleus = HearingNucleus(stop_words=stop_words)
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
-            partial = UtteranceTopic(
+            partial = HearingTopic(
                 utterance_id="u1", kind="partial", text="今天天气不错",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=partial).to_signal())
             await asyncio.sleep(0.05)
 
         meta_imps = [i for i in got if i.priority == Priority.FATAL]
@@ -447,32 +474,34 @@ class TestStopWords:
 
 
 class TestInterjectPolicy:
-    """句中应和——说话时长 + ghost 状态 → 是否应和。"""
+    """句中应和——说话时长 → 是否应和。"""
 
     @pytest.mark.asyncio
     async def test_interject_fires_on_partial(self):
         """interject.decide 返回 True 时 partial 触发 interject impulse。"""
         interject = _AlwaysInterject()
-        nucleus = HearingNucleus(interject=interject)
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary", ts_start=0.0,
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
             # Wait a moment so speaking_seconds > 0
             await asyncio.sleep(0.05)
 
-            partial = UtteranceTopic(
+            partial = HearingTopic(
                 utterance_id="u1", kind="partial", text="我觉得这个方案",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=partial).to_signal())
             await asyncio.sleep(0.05)
 
         bc_imps = [i for i in got if i.strength == 1]
@@ -483,13 +512,15 @@ class TestInterjectPolicy:
     async def test_interject_reset_on_started(self):
         """每个 turn 开始时 interject policy 被 reset。"""
         interject = _AlwaysInterject()
-        nucleus = HearingNucleus(interject=interject)
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS,
+        )
 
         async with nucleus:
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
 
         assert interject.reset_count == 1
@@ -498,33 +529,35 @@ class TestInterjectPolicy:
     async def test_interject_suppressed_on_final(self):
         """FINAL 后待发应和被取消(suppress_by_kind(INTERJECT))。"""
         interject = _AlwaysInterject()
-        nucleus = HearingNucleus(interject=interject)
+        nucleus = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
 
         async with nucleus:
-            started = UtteranceTopic(
+            started = HearingTopic(
                 utterance_id="u1", kind="started", source="primary", ts_start=0.0,
             )
-            nucleus.add_signal(UtteranceSignal(utterance=started).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=started).to_signal())
             await asyncio.sleep(0.01)
 
             # 发一个 partial 触发应和
             await asyncio.sleep(0.05)
-            partial = UtteranceTopic(
+            partial = HearingTopic(
                 utterance_id="u1", kind="partial", text="你好",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=partial).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=partial).to_signal())
             await asyncio.sleep(0.01)
             got.clear()
 
             # 立即发 final — 应和应被 suppress_by_kind
-            final = UtteranceTopic(
+            final = HearingTopic(
                 utterance_id="u1", kind="final", text="你好",
                 source="primary",
             )
-            nucleus.add_signal(UtteranceSignal(utterance=final).to_signal())
+            nucleus.add_signal(HearingSignal(hearing=final).to_signal())
             await asyncio.sleep(0.05)
 
         # final 后的 impulse 应为 complete utterance，不是 interject
@@ -541,30 +574,43 @@ class TestNucleusABC:
     """HearingNucleus 满足 Nucleus ABC 所有方法。"""
 
     def test_name_and_description(self):
-        n = HearingNucleus(name="test_nuc", description="test desc")
+        n = HearingNucleus(
+            name="test_nuc", description="test desc",
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         assert n.name() == "test_nuc"
         assert n.description() == "test desc"
 
     def test_default_name(self):
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         assert n.name() == "hearing_nucleus"
 
     def test_signals(self):
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         sigs = n.signals()
         assert "utterance" in sigs
 
     def test_is_running_tracks_lifecycle(self):
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         assert n.is_running() is False
 
     def test_status(self):
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         assert n.status() == ""
 
     @pytest.mark.asyncio
     async def test_context_manager_lifecycle(self):
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         assert n.is_running() is False
 
         async with n:
@@ -575,15 +621,17 @@ class TestNucleusABC:
     @pytest.mark.asyncio
     async def test_clear_while_running(self):
         """clear 在运行中排空全部状态。"""
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         n.with_bus(lambda s: None, got.append)
 
         async with n:
-            topic = UtteranceTopic(
+            topic = HearingTopic(
                 utterance_id="u1", kind="started", source="primary",
             )
-            n.add_signal(UtteranceSignal(utterance=topic).to_signal())
+            n.add_signal(HearingSignal(hearing=topic).to_signal())
             await asyncio.sleep(0.01)
             assert n.peek() is not None
 
@@ -593,20 +641,24 @@ class TestNucleusABC:
     @pytest.mark.asyncio
     async def test_add_signal_ignored_when_not_running(self):
         """未运行时 add_signal 被忽略。"""
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         got: list[Impulse] = []
         n.with_bus(lambda s: None, got.append)
 
-        topic = UtteranceTopic(
+        topic = HearingTopic(
             utterance_id="u1", kind="started", source="primary",
         )
-        n.add_signal(UtteranceSignal(utterance=topic).to_signal())
+        n.add_signal(HearingSignal(hearing=topic).to_signal())
         assert len(got) == 0
 
     @pytest.mark.asyncio
     async def test_pop_impulse_ignored_when_not_running(self):
         """未运行时 pop_impulse 被忽略。"""
-        n = HearingNucleus()
+        n = HearingNucleus(
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+        )
         # Should not raise
         n.pop_impulse(None)
         n.pop_impulse(Impulse(

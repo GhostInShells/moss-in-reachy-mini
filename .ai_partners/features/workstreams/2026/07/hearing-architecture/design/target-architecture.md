@@ -27,8 +27,8 @@
 src/framework/hearing/
 ├── contracts/                  # 稳定契约区 — 改这里需评审, 其他随便改
 │   ├── audio.py                #   PcmFormat(rate/channels/dtype) + PcmChunk(自描述, 消灭44100硬编码)
-│   ├── utterance.py            #   UtteranceTopic: 唯一话语契约
-│   ├── signals.py              #   UtteranceSignal: 唯一听觉信号(镜像 UtteranceTopic, 议题4)
+│   ├── hearing.py            #   HearingTopic: 唯一话语契约
+│   ├── signals.py              #   HearingSignal: 唯一听觉信号(镜像 HearingTopic, 议题4)
 │   ├── asr.py                  #   StreamingASR(ABC) + TurnPolicy(ABC) — 判停语义独立于后端
 │   ├── speaker.py              #   SpeakerAttributor(ABC): audio → (speaker_id, embedding, score)
 │   └── arbitration.py          #   ArbitrationPort(ABC): 发言权模型五方法(议题4, 签名不含 wheel 内部概念词)
@@ -48,9 +48,9 @@ src/framework/hearing/
 │                               #     design/audio-stream-contract.md
 │
 ├── recognize/                  # 【进程2】(议题6 定稿: taps/admission 取消, 比初稿更薄)
-│   ├── pipeline.py             #   UtterancePipeline: 生命周期状态机, ~200 行
+│   ├── pipeline.py             #   HearingPipeline: 生命周期状态机, ~200 行
 │   │                           #     空闲 → 听写中(逐 partial 广播) → 收尾(TurnPolicy 判停
-│   │                           #     + attribution 声纹) → 双发 UtteranceTopic+UtteranceSignal → 空闲
+│   │                           #     + attribution 声纹) → 双发 HearingTopic+HearingSignal → 空闲
 │   │                           #     作废出口三种: silence_timeout / mute_flush / no_text
 │   │                           #     回声防御无 —— AEC 在采集口物理解决(VPIO + reachymini 机体自带)
 │   ├── backends/               #   volcengine.py(线上默认) / funasr.py / qwen.py, 只实现 StreamingASR
@@ -110,12 +110,12 @@ SpeechTopic (wheel 所有, final-only, 会话流 —— "说了什么")
   安全忽略新字段,hearing 侧用子类还原拿全。消灭 meta.creator 偷运,零 fork。
   (同时给 wheel 提 PR 加字段,合入即删子类)
 
-UtteranceTopic (hearing 域新建, 生命周期观测 —— "一句话正在发生什么")
+HearingTopic (hearing 域新建, 生命周期观测 —— "一句话正在发生什么")
   收编 TranscriptTopic + SpeakingStateTopic(均为生命周期的投影/消费方倒灌产物)
 ```
 
 ```python
-class UtteranceTopic(TopicModel):
+class HearingTopic(TopicModel):
     utterance_id: str
     kind: Literal["started", "partial", "final", "aborted"]
     text: str = ""                 # partial/final 全量替换; started 可空(见下)
@@ -140,13 +140,13 @@ class UtteranceTopic(TopicModel):
 3. **channel 用 str**:role 集合是 capture 层配置产物,契约不锁死。
 4. **speaker_status 四态**:归因结果(命中/匿名/未知/超时略过)是识别层事实。
 
-final 双发:SpeechTopic 进会话窗口 + UtteranceTopic 关闭生命周期——条数与现状
+final 双发:SpeechTopic 进会话窗口 + HearingTopic 关闭生命周期——条数与现状
 (Speech+Transcript)相同,但每份契约有清晰域归属。
 
 Signal 信封不自造:直接用 wheel 现成 AudioSignal。fast_command 能否映射
 WAKE_WORD action,归议题 4(ArbitrationPort)讨论。
 
-## 四、UtterancePipeline —— 千行 main 的正确形态(议题6 修订)
+## 四、HearingPipeline —— 千行 main 的正确形态(议题6 修订)
 
 main.py 乱的本质是生命周期(何时开始/结束一句话)和无关关注点(字幕/音量/
 回声防御)搅在一起。议题6 裁决:无关关注点不是"整理进小模块",而是整体不要——
@@ -154,16 +154,16 @@ main.py 乱的本质是生命周期(何时开始/结束一句话)和无关关注
 - **回声防御删除**:AEC 在采集口物理解决(macOS VPIO + reachymini 机体自带
   AEC),recognize 不设任何回声逻辑;残余问题回采集层解,不撒 if 进本层。
   初稿的 AdmissionPolicy(三决策点)随之取消。
-- **字幕/音量不发**:GUI 订 UtteranceTopic 看字幕、订 PCM 流自算音量,
+- **字幕/音量不发**:GUI 订 HearingTopic 看字幕、订 PCM 流自算音量,
   消费方自理("发布方不关心消费方"原则)。
-- **taps 机制取消**:砍完之后唯一订阅者只剩发 UtteranceSignal,而它与
-  UtteranceTopic 镜像,就是 pipeline 广播生命周期的本职(双发),不算特性。
+- **taps 机制取消**:砍完之后唯一订阅者只剩发 HearingSignal,而它与
+  HearingTopic 镜像,就是 pipeline 广播生命周期的本职(双发),不算特性。
   只剩一个订阅者的订阅机制无存在价值。
 
 ```python
-class UtterancePipeline:          # 唯一持有 while True 的地方, ~200 行
+class HearingPipeline:          # 唯一持有 while True 的地方, ~200 行
     """空闲 → 喂 ASR(带 TurnPolicy 判停) → 逐 partial 广播
-       → final → attribution 声纹 → 双发 UtteranceTopic + UtteranceSignal → 空闲。
+       → final → attribution 声纹 → 双发 HearingTopic + HearingSignal → 空闲。
        作废出口三种: silence_timeout / mute_flush / no_text。
        逐句 try(2026-07-17 故障学来, 测试钉住)。不含任何 if xxx_enabled。"""
 ```
@@ -196,7 +196,7 @@ policy/ 用评测集;capture/ 用设备回环冒烟——三层各测各的,互�
    这是对"不可控依赖"的标准防腐层打法。
 
 2. **策略上移改变应和(interject)数据流向。** 现在是 listener(传感器)决定何时应和;
-   新架构里传感器只发 UtteranceSignal 生命周期事实,耳核从 partial 流推导"用户已
+   新架构里传感器只发 HearingSignal 生命周期事实,耳核从 partial 流推导"用户已
    连续说话 N 秒"(议题4:partial 停发=沉默,不会在安静里应和),由 policy 层结合
    ghost 自己的状态决定要不要"嗯"一声——符合"耳朵只报事实"原则,也顺手解决
    交互状态机悬空(#16):需要心智状态的是策略层,它就在 ghost 进程里,直接读,
@@ -217,7 +217,7 @@ listener 侧零改动。
 
 ## 八、落地顺序(增量,不大爆炸)
 
-1. **立 contracts/ + 删死代码**——UtteranceTopic/PcmChunk/各 ABC 定下来;
+1. **立 contracts/ + 删死代码**——HearingTopic/PcmChunk/各 ABC 定下来;
    删 framework/listener 整包(~3000 行,零风险)
 2. **capture/ 平移 + macos_vpio 新增**——gate 和现有 source 基本平移,AEC 纯新增分支
 3. **recognize/ 重写**——唯一真正的重写(千行 main → pipeline+taps),

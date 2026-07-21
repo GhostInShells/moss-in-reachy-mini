@@ -44,7 +44,7 @@ hearing-architecture 议题2 定稿"ambient(瑞奇板载麦)发布权移交 host
 3. **`audio/pcm/ambient` 流没人发**——listener 的 `AmbientSink`(`sinks.py`)是死代码运行时,`listener.yml` 的 `ambient_channel: true` 配置打开后,ambient pipeline 起来但永远等不到 PCM。
 4. **Mac 部署(VPIO 默认)不暴露**——日常纯电脑形态机体本来不在,缺陷被掩盖。
 
-**目标判断标准**:机器人本体部署时,机体板载麦经 ghost 进程采集 → 发 `audio/pcm/ambient` 流 → listener `AmbientSink` 收到现场观众语音 → ghost 侧 HearingNucleus 收到对应 UtteranceSignal。
+**目标判断标准**:机器人本体部署时,机体板载麦经 ghost 进程采集 → 发 `audio/pcm/ambient` 流 → listener `AmbientSink` 收到现场观众语音 → ghost 侧 HearingNucleus 收到对应 HearingSignal。
 
 ## Design Index
 
@@ -89,7 +89,7 @@ ghost 进程(host cell)
 └── 经 Zenoh 发 audio/pcm/reachy_mini 流
                 ↓
 listener 进程 (待接)
-└── 订阅 audio/pcm/reachy_mini → ASR → UtteranceSignal
+└── 订阅 audio/pcm/reachy_mini → ASR → HearingSignal
 ```
 
 ## 风险与回退

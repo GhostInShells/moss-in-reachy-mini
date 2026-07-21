@@ -27,7 +27,7 @@ from ghoshell_moss.core.blueprint.mindflow import (
 from ghoshell_moss.message import Message
 
 from framework.mindflow.hearing_nucleus.arbitration import ArbitrationPort
-from framework.topics.utterance import UtteranceTopic
+from framework.topics.hearing import HearingTopic
 
 __all__ = [
     "ArbitrationAdapter",
@@ -52,13 +52,10 @@ _BARGE_IN_STRENGTH = 200
 
 _ADAPTER_SOURCE = "hearing_nucleus"
 
-# Head 聆听姿态 CTML(mic-key-retirement: 替代旧 MicKeyTopic 直触发路径)。
-# Utterance 生命周期经 Impulse.logos → Articulator → shell → Head 命令:
-#   started  → enter_listening(记住当前 idle_mode)
-#   final    → exit_listening(恢复 _mode_before_listening)
-#   aborted  → exit_listening(对称归还)
-_HEAD_ENTER_LISTENING = "<reachy_mini:enter_listening/>"
-_HEAD_EXIT_LISTENING = "<reachy_mini:exit_listening/>"
+# Head 聆听姿态 CTML: 走 set_idle 切 idle mode,不设专用 enter/exit 命令。
+# started → set_idle mode="listening", final/aborted → set_idle mode="breathing"。
+_HEAD_ENTER_LISTENING = '<reachy_mini:set_idle mode="listening"/>'
+_HEAD_EXIT_LISTENING = '<reachy_mini:set_idle mode="breathing"/>'
 
 
 class IntentSlot(enum.StrEnum):
@@ -233,9 +230,9 @@ class ArbitrationAdapter(ArbitrationPort):
 
     async def user_turn_closed(
         self,
-        utterance: UtteranceTopic,
+        utterance: HearingTopic,
         opening_logos: str = "",
-        context: Sequence[UtteranceTopic] = (),
+        context: Sequence[HearingTopic] = (),
     ) -> None:
         """话轮结束 → complete impulse 携 opening_logos;bc_used_id 撞名则改名。
 
@@ -282,10 +279,7 @@ class ArbitrationAdapter(ArbitrationPort):
     async def user_turn_abandoned(self, utterance_id: str, reason: str) -> None:
         """假开口归还发言权 —— 发 command-only impulse 携 Head 退出聆听姿态 CTML。
 
-        user_turn_opened 已发 enter_listening, 这里对称归还。command_only =
-        logos 派发 + thinking_effort='none', 不抢发言权不抢注意力, 只让 shell
-        把 CTML 下发给 Head。
-        """
+        user_turn_opened 已发 enter listening, 这里对称归还到 breathing。"""
         impulse = Impulse(
             id=f"{utterance_id}::abandoned",
             source=_ADAPTER_SOURCE,

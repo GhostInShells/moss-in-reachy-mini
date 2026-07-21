@@ -8,11 +8,11 @@ from __future__ import annotations
 import pytest
 
 from framework.mindflow.hearing_nucleus import ArbitrationPort
-from framework.topics.utterance import UtteranceTopic
+from framework.topics.hearing import HearingTopic
 
 
-def _final(utterance_id: str, text: str) -> UtteranceTopic:
-    return UtteranceTopic(utterance_id=utterance_id, kind="final", text=text, source="primary")
+def _final(utterance_id: str, text: str) -> HearingTopic:
+    return HearingTopic(utterance_id=utterance_id, kind="final", text=text, source="primary")
 
 
 class ArbitrationPortContractSuite:
@@ -58,7 +58,7 @@ class ArbitrationPortContractSuite:
         """ambient side-buffer 随轮合并:带 context 的移交必须可达。"""
         port = self.make_port()
         await port.user_turn_opened("u5")
-        ambient = UtteranceTopic(
+        ambient = HearingTopic(
             utterance_id="a1", kind="final", text="(旁听)", source="ambient",
         )
         await port.user_turn_closed(
