@@ -322,28 +322,46 @@ async def moss():
 
     matrix = Matrix.discover()
     async with matrix:
-        # ── 心核接线:audio/runtime → orb_mood(feature: orb-mood-wiring)──
-        # AudioRuntimeTopic 是状态快照、多设备共用;speaker 的 running 即
-        # 「TTS 正在出声」的硬信号(发布端 miniaudio_player 已防抖)。
-        # 逆序扫最新一条 speaker 状态,同 listener 的 _speaker_running。
+        # ── 心核接线:audio/runtime + hearing → orb_mood ──
+        # speaking: AudioRuntimeTopic(device_name=="speaker", running=True/False)
+        #   TTS 硬信号,发布端 miniaudio_player 已防抖。
+        # listening: HearingTopic(kind="started"/"final"/"aborted")
+        #   话语生命周期,listener pipeline 发布。
+        # 优先级: speaking > listening。两路任一变化统一 eval,避免竞争覆盖。
         try:
             from ghoshell_moss.topics.audio import AudioRuntimeTopic
+            from framework.topics.hearing import HearingTopic
 
             _rt_loop = asyncio.get_running_loop()
             _runtime_window = matrix.session.topics.create_window_for(
                 AudioRuntimeTopic, max_size=10,
             )
+            _hearing_window = matrix.session.topics.create_window_for(
+                HearingTopic, max_size=5,
+            )
             await _runtime_window.wait_started()
+            await _hearing_window.wait_started()
 
             _last_mood = [""]
 
-            def _on_audio_runtime(window):
-                mood = ""
-                for topic in reversed(window.values()):
+            def _eval_mood():
+                # speaking 优先
+                for topic in reversed(_runtime_window.values()):
                     if topic.device_name == "speaker":
-                        mood = "speaking" if topic.running else "idle"
+                        if topic.running:
+                            return "speaking"
                         break
-                if not mood or mood == _last_mood[0]:
+                # listening
+                for topic in reversed(_hearing_window.values()):
+                    if topic.kind == "started":
+                        return "listening"
+                    elif topic.kind in ("final", "aborted"):
+                        return "idle"
+                return "idle"
+
+            def _on_mood_change(_window):
+                mood = _eval_mood()
+                if mood == _last_mood[0]:
                     return
                 _last_mood[0] = mood
                 logger.info("ORB_MOOD -> %s", mood)
@@ -351,10 +369,11 @@ async def moss():
                     QUEUE.put_nowait, SetEvent(field="orb_mood", data=mood),
                 )
 
-            _runtime_window.on_change(_on_audio_runtime)
-            logger.info("audio/runtime window ready — orb_mood(speaking) wiring active")
+            _runtime_window.on_change(_on_mood_change)
+            _hearing_window.on_change(_on_mood_change)
+            logger.info("audio/runtime + hearing windows ready — orb_mood(speaking+listening) wiring active")
         except Exception:
-            logger.exception("Failed to subscribe audio/runtime topic")
+            logger.exception("Failed to subscribe orb_mood topics")
 
         await matrix.provide_channel(chan)
 

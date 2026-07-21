@@ -64,7 +64,7 @@ class HearingPipeline:
         self._stale_seconds = config.stale_seconds
         self._silence_timeout = config.silence_timeout
         self._attribution_timeout = config.attribution_timeout
-        self._logger = (logger or logging.getLogger("moss.hearing.recognize")).getChild(source)
+        self._logger = logger or logging.getLogger(f"moss.hearing.recognize.{source}")
 
         self._stream = transport.sub_pcm_stream(maxsize=128)
 
