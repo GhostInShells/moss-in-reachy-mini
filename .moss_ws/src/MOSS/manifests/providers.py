@@ -20,6 +20,7 @@ from ghoshell_moss.core.resources.memory_registry import InMemoryResourceRegistr
 from ghoshell_moss.host.fractal.zenoh_fractal import ZenohFractalHubProvider, ZenohFractalCellContractProvider
 
 from framework.apps.memory.storage_memory import SimpleMemoryProvider
+from framework.apps.memory.lynn_memento_channel import LynnMemoryProvider
 from framework.audio import PatchedTTSSpeechProvider
 from framework.apps.volc_websearch import VolcWebsearchProvider
 from framework.macro.repository import MacroRepositoryProvider
@@ -53,6 +54,8 @@ fractal_node_provider = ZenohFractalCellContractProvider()
 
 # ===== project
 memory_provider = SimpleMemoryProvider()
+# Lynn 的 Memento 轨迹记忆 (LYNN_MEMORY_BACKEND=memento 时为对话主读写)
+lynn_memory_provider = LynnMemoryProvider()
 websearch_provider = VolcWebsearchProvider()
 macro_repository_provider = MacroRepositoryProvider()
 identity_service_provider = IdentityServiceProvider()

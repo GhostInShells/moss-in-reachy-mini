@@ -5,7 +5,6 @@ import re
 from typing import AsyncIterator
 
 from anthropic.types.beta import (
-    BetaThinkingConfigAdaptiveParam,
     BetaThinkingConfigDisabledParam,
 )
 from ghoshell_container import IoCContainer
@@ -36,6 +35,22 @@ from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from framework.apps.conversation import LocalConversationStore
+from framework.apps.memory.lynn_thinking import (
+    DEFAULT_THINKING_ENV,
+    FLASH_MODEL_ENV,
+    INTERLEAVED_ENV,
+    THINKING_OFF as _THINKING_OFF,
+    default_model_settings,
+    default_thinking as _default_thinking,
+    effort_model_settings,
+    env_enabled as _env_enabled,
+)
+from framework.apps.memory.lynn_memory import LynnMemory
+from framework.apps.memory.lynn_memento_channel import (
+    LynnReflector,
+    memory_backend,
+    memory_reflection_enabled,
+)
 
 __all__ = ["LynnMeta", "LynnGhost", "ghost"]
 
@@ -49,39 +64,11 @@ __all__ = ["LynnMeta", "LynnGhost", "ghost"]
 # LYNN_FLASH_MODEL: flash 档的供给侧路由——快模型名（与主模型共用
 #   ANTHROPIC_BASE_URL/API_KEY）。未配置时 flash 退化为主模型关 thinking。
 
-DEFAULT_THINKING_ENV = "LYNN_DEFAULT_THINKING"
-INTERLEAVED_ENV = "LYNN_ENABLE_INTERLEAVED_THINKING"
-FLASH_MODEL_ENV = "LYNN_FLASH_MODEL"
-
-_TRUTHY = {"1", "true", "yes", "on"}
-_THINKING_OFF = "off"
-
 # 档位直传 anthropic_effort（wire 上是 output_config.effort）。不用 budget_tokens:
 # 2026-07-11 实测（FEATURE"模型/端点验证"节）DeepSeek 端点忽略 budget，
 # pydantic-ai 对 claude-fable-5/opus-4-7+ 客户端禁用 enabled+budget；effort 是
 # 两条链路都真实生效的深度旋钮。DeepSeek 服务端折叠 low/medium→high —
 # 序关系单调不减，可接受。
-_THINKING_EFFORTS = ("low", "medium", "high", "max")
-# max_tokens 是 thinking+正文的总上限: max 档实测思考吃到 27k, 给不足会
-# "想满 max_tokens 后正文零字".
-_THINKING_MAX_TOKENS = 32000
-
-
-def _env_enabled(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in _TRUTHY
-
-
-def _default_thinking() -> str:
-    value = os.environ.get(DEFAULT_THINKING_ENV, "").strip().lower()
-    if not value or value == _THINKING_OFF:
-        return _THINKING_OFF
-    if value in _THINKING_EFFORTS:
-        return value
-    get_moss_logger().warning(
-        "[lynn] %s=%r is not one of off/low/medium/high/max — treated as off",
-        DEFAULT_THINKING_ENV, value,
-    )
-    return _THINKING_OFF
 
 
 class _ToolExpressionLog:
@@ -123,6 +110,20 @@ class LynnGhost(Atom):
         self._conversation = None
         # 打断执行记账 stash: moment_id → Interpretation
         self._interp_stash: dict[str, Interpretation] = {}
+        # ── Memento 记忆（LYNN_MEMORY_BACKEND=memento 时为主读写）──
+        # legacy 回滚开关下 Memento 完全旁路，走旧 ConversationStore。
+        self._memory_backend = memory_backend()
+        self._reflector = LynnReflector() if (
+            self._memory_backend == "memento" and memory_reflection_enabled()
+        ) else None
+        self._last_persisted_moment_id: str | None = None
+        self._reflection_tasks: set[asyncio.Task] = set()
+        self._reflection_inflight: set[str] = set()
+        self._reflection_errors: list[str] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_memory(self) -> LynnMemory:
+        return self._container.force_fetch(LynnMemory)
 
     def _get_conversation(self):
         if self._conversation is not None:
@@ -212,12 +213,39 @@ class LynnGhost(Atom):
         )
 
     def model_history(self) -> list[ModelMessage]:
-        """用框架 memento 通道重建历史 (Moment.to_history_turns).
+        """重建历史。memento 后端：近 detail_n 帧全量 + 早期 commit 折叠为带
+        note_seq 打戳的 <memento> 摘要（附着首条真实用户回合，不伪造模型轮次）；
+        legacy 后端：旧 ConversationStore 的 max_turns 截断路径，原样保留。
 
-        回合以 logos 为分割线: 无 logos 的 moment (纯感知/被打断且无输出) 被
-        buffer 进下一回合, 不会产生孤立 user 消息; previous_reaction_messages
-        与 executed_logos 缝合由框架完成, 历史渲染与 live 轮同源。
+        两条路径都以 logos 为回合分割线: 无 logos 的 moment 被 buffer 进下一
+        回合; previous_reaction_messages 与 executed_logos 缝合由框架完成。
         """
+        if self._memory_backend == "memento":
+            return self._memento_history()
+        return self._legacy_history()
+
+    def _memento_history(self) -> list[ModelMessage]:
+        memory = self._get_memory()
+        preamble, turns = memory.history_turns()
+        history: list[ModelMessage] = []
+        pending_preamble = preamble
+        for messages, logos in turns:
+            parts = messages_to_parts(messages)
+            if pending_preamble:
+                parts.insert(0, TextContent(content=pending_preamble))
+                pending_preamble = ""
+            if parts:
+                history.append(ModelRequest(parts=parts))
+            if logos:
+                history.append(ModelResponse(parts=[TextPart(content=logos)]))
+        if pending_preamble:
+            # 只有折叠摘要、没有明细回合——作为孤立首条 request 合法。
+            history.append(
+                ModelRequest(parts=[TextContent(content=pending_preamble)])
+            )
+        return history
+
+    def _legacy_history(self) -> list[ModelMessage]:
         convo = self._get_conversation()
         moments = convo.moments()
         max_turns = convo.config.max_turns
@@ -251,27 +279,46 @@ class LynnGhost(Atom):
         )
         self._persist_turn(moment, text)
 
-    def _persist_turn(self, moment: Moment, text: str) -> None:
+    def _persist_turn(self, moment: Moment, text: str, *, failed: bool = False) -> None:
         """落盘一轮: tool 伴随表达(思考期先于正文)拼在 logos 前。
 
-        正常轮与打断轮共用 — 打断轮 text 是已流出的部分文本, 哪些命令
-        未执行由持久层 Reaction.messages 与精确层 <shell_report> 注记。
+        正常轮与打断轮共用 — memento 后端给打断/异常轮打 `failed` thread tag
+        (如实 witness 但可与完成回合区分); 哪些命令未执行由持久层
+        Reaction.messages 与精确层 <shell_report> 注记。
         """
-        convo = self._get_conversation()
         pieces = self._lynn_meta.tool_expression_log.drain()
         if text:
             pieces.append(text)
-        convo.append_with_logos(moment, "\n".join(pieces))
-        convo.save()
+        logos = "\n".join(pieces)
+        if self._memory_backend == "memento":
+            memory = self._get_memory()
+            stored = moment if moment.logos == logos else moment.model_copy(
+                update={"logos": logos}
+            )
+            commit = memory.remember(stored, threads=("failed",) if failed else ())
+            if commit is not None:
+                self._schedule_reflection([commit])
+        else:
+            convo = self._get_conversation()
+            convo.append_with_logos(moment, logos)
+            convo.save()
+        self._last_persisted_moment_id = moment.id
         self._stash_interpretation(moment.id)
 
     def on_articulate_exit(self, articulator, logos, error) -> None:
-        # Atom 版统计内存 _history — Lynn 的历史在 ConversationStore,
+        # Atom 版统计内存 _history — Lynn 的历史在 Memento/ConversationStore,
         # _history 永远为空, 继承会让 inspect 恒报 history_turns=0.
-        self._last_context = {
-            "system": self.system_prompt(),
-            "history_turns": len(self._get_conversation().turns),
-        }
+        state: dict = {"system": self.system_prompt()}
+        if self._memory_backend == "memento":
+            state["memory"] = self._get_memory().inspect()
+            state["reflection"] = {
+                "enabled": self._reflector is not None,
+                "running": len(self._reflection_tasks),
+                "errors": list(self._reflection_errors[-3:]),
+            }
+        else:
+            state["history_turns"] = len(self._get_conversation().turns)
+        self._last_context = state
 
     # ── thinking effort → per-call settings ─────────
 
@@ -279,24 +326,7 @@ class LynnGhost(Atom):
     def _thinking_settings(effort: ThinkingEffort) -> AnthropicModelSettings | None:
         """thinking_effort → per-call model settings. anthropic_ 前缀字段
         对非 anthropic model 自动忽略, 映射是 model-agnostic 安全的."""
-        if effort == "":
-            return None
-        # flash 的模型路由在 articulate 里做 (配置 LYNN_FLASH_MODEL 则整轮换
-        # 快模型), settings 一律关 thinking — 未配置时即退化为主模型关 thinking;
-        # per-call 与烘焙默认是键级合并, anthropic_effort=None 显式中和默认
-        # 档位残留的 effort 键.
-        if effort in ("none", "flash"):
-            return AnthropicModelSettings(
-                anthropic_thinking=BetaThinkingConfigDisabledParam(type="disabled"),
-                anthropic_effort=None,
-            )
-        # low 起进入思考阶梯, 保证 low~max 的序关系有行为区分 (服务端可能折叠,
-        # 但不逆转).
-        return AnthropicModelSettings(
-            max_tokens=_THINKING_MAX_TOKENS,
-            anthropic_thinking=BetaThinkingConfigAdaptiveParam(type="adaptive"),
-            anthropic_effort=effort,
-        )
+        return effort_model_settings(effort)
 
     # ── 覆写：打断安全的流式 articulate ──────────────
     #
@@ -319,14 +349,12 @@ class LynnGhost(Atom):
         # 活轮注入: 上轮打断的精确报告(与 model_history 共用 _gen_report,
         # pop 一次性消费, model_history 已消耗时不会重复注入)。持久层注记
         # 由 to_model_request(moment) 的 previous_reaction_messages 渲染。
-        convo = self._get_conversation()
-        if convo.turns:
-            last = convo.turns[-1]
-            if last.moment_json:
-                last_moment = Moment.model_validate_json(last.moment_json)
-                report = self._gen_report(last_moment.id)
-                if report:
-                    request.parts.insert(0, TextPart(content=report))
+        # last moment id 由 _persist_turn 进程内追踪, 与后端解耦——stash 本就
+        # 只在本进程存活, 不需要回读存储。
+        if self._last_persisted_moment_id is not None:
+            report = self._gen_report(self._last_persisted_moment_id)
+            if report:
+                request.parts.insert(0, TextPart(content=report))
 
         # 不设总闸: '' 走烘焙默认 (LYNN_DEFAULT_THINKING 档位),
         # 显式 effort 无论默认档位是什么都按声明生效.
@@ -389,8 +417,9 @@ class LynnGhost(Atom):
                 await producer
             if not saved:
                 # 打断/异常轮也落盘: 该轮的 percepts(用户输入)与已流出的部分
-                # 输出必须入史, 否则下一轮模型看不到刚发生的对话。
-                self._persist_turn(moment, "".join(spoken))
+                # 输出必须入史, 否则下一轮模型看不到刚发生的对话。memento 后端
+                # 打 failed tag, 与完成回合可区分(轨迹如实, 不伪装完成)。
+                self._persist_turn(moment, "".join(spoken), failed=True)
 
     # ── thinking 外显 ────────────────────────────────
 
@@ -440,17 +469,104 @@ class LynnGhost(Atom):
                     tool_calls.append(part.tool_name)
                 elif isinstance(part, ThinkingPart):
                     thinking_parts += 1
+        if self._memory_backend == "memento":
+            snap = self._get_memory().inspect()
+            turns_note = (
+                f"staging={snap['staging_count']} commits={snap['commit_count']}"
+            )
+        else:
+            turns_note = f"turns={len(self._get_conversation().turns)}"
         self._logger.info(
             "[lynn:%s] articulate done: moment=%s new_messages=%d "
-            "tool_calls=%s thinking_parts=%d usage=%s turns=%d",
+            "tool_calls=%s thinking_parts=%d usage=%s %s",
             self._meta.name(), moment_id, len(new_messages),
             tool_calls or "[]", thinking_parts, usage,
-            len(self._get_conversation().turns),
+            turns_note,
         )
+
+    # ── 反思旁路调度 ─────────────────────────────────
+    #
+    # commit 后异步追加释义 note, 不阻塞 articulate 热路径; 失败只记观测,
+    # 下次启动在 startup_limit 内追赶。CTML 命令跑在 to_thread 工作线程,
+    # 无运行中事件循环 — 统一经 _spawn 编组回 ghost loop (上游实测教训:
+    # 直接 create_task 会抛 RuntimeError)。
+
+    def _spawn(self, coro) -> None:
+        loop = self._loop
+        if loop is None:
+            coro.close()
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            self._track(loop.create_task(coro))
+        else:
+            loop.call_soon_threadsafe(lambda: self._track(loop.create_task(coro)))
+
+    def _track(self, task: asyncio.Task) -> None:
+        self._reflection_tasks.add(task)
+        task.add_done_callback(self._reflection_tasks.discard)
+
+    def _schedule_reflection(self, commits=None) -> None:
+        if self._reflector is None:
+            return
+        memory = self._get_memory()
+        selected = list(commits) if commits is not None else memory.reflection_candidates()
+        selected = [v for v in selected if v.id not in self._reflection_inflight]
+        if not selected:
+            return
+        self._reflection_inflight.update(v.id for v in selected)
+        self._spawn(self._reflect_all(selected))
+
+    async def _reflect_all(self, commits) -> None:
+        memory = self._get_memory()
+        for view in commits:
+            try:
+                if view.id not in {c.id for c in memory.reflection_candidates()}:
+                    continue
+                reflected = await self._reflector.reflect(memory, view)
+                if reflected is not None:
+                    self._logger.info(
+                        "[lynn:%s] memory reflection note appended: %s",
+                        self._meta.name(), view.id,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # 反思是非致命旁路
+                message = f"{type(error).__name__}: {error}"
+                self._reflection_errors.append(message)
+                del self._reflection_errors[:-8]
+                self._logger.warning(
+                    "[lynn:%s] memory reflection failed for %s: %s",
+                    self._meta.name(), view.id, message,
+                )
+            finally:
+                self._reflection_inflight.discard(view.id)
 
     # ── 生命周期 ────────────────────────────────────
 
+    async def __aenter__(self):
+        self._loop = asyncio.get_running_loop()
+        result = await super().__aenter__()
+        if self._reflector is not None:
+            try:
+                pending = self._get_memory().reflection_candidates()
+                self._schedule_reflection(pending[: self._reflector.startup_limit])
+            except Exception as error:  # 追赶失败不阻塞启动
+                self._logger.warning(
+                    "[lynn:%s] reflection startup catch-up skipped: %s",
+                    self._meta.name(), error,
+                )
+        return result
+
     async def __aexit__(self, exc_type, exc_val, exc_tb):
+        tasks = list(self._reflection_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if self._conversation is not None:
             self._conversation.flush()
         await super().__aexit__(exc_type, exc_val, exc_tb)
@@ -466,6 +582,23 @@ class LynnMeta(AtomMeta):
     @property
     def default_thinking(self) -> str:
         return _default_thinking()
+
+    def build_instruction_from_ioc(self, container: IoCContainer) -> str:
+        """soul/prompter 之上追加记忆纪律 (仅 memento 后端)。
+
+        纪律替代任何输出后校验: 判断权在模型, 系统只保证证据可检索。
+        """
+        base = super().build_instruction_from_ioc(container)
+        if memory_backend() != "memento":
+            return base
+        discipline = (
+            "记忆纪律：你的全部经历都保存在 memento 轨迹里。回答涉及具体事实"
+            "（名字、代号、日期、约定等）时，若当前上下文没有明确可见的依据，"
+            "先用 <memento:search keyword=\"...\" /> 检索、必要时用 "
+            "<memento:show commit=\"...\" /> 展开原文核对再回答。"
+            "查不到就如实说记不起来了，不要编造。日常闲聊不需要检索。"
+        )
+        return f"{base}\n{discipline}" if base else discipline
 
     @property
     def interleaved_enabled(self) -> bool:
@@ -521,19 +654,9 @@ class LynnMeta(AtomMeta):
             if default != _THINKING_OFF:
                 # 烘焙默认 = 默认档位的 effort, 承接 effort='' 的回合;
                 # 显式 effort 由 LynnGhost.articulate() 做 per-call 覆盖.
-                settings = AnthropicModelSettings(
-                    max_tokens=_THINKING_MAX_TOKENS,
-                    anthropic_thinking=BetaThinkingConfigAdaptiveParam(type="adaptive"),
-                    anthropic_effort=default,
-                )
-                if interleaved:
-                    # 官方端点在 tool 循环间保留思考; anthropic 兼容端点
-                    # (如 DeepSeek) 会忽略陌生 beta header, 无害.
-                    settings["anthropic_betas"] = ["interleaved-thinking-2025-05-14"]
+                settings = default_model_settings(default, interleaved=interleaved)
             else:
-                settings = AnthropicModelSettings(
-                    anthropic_thinking=BetaThinkingConfigDisabledParam(type="disabled"),
-                )
+                settings = default_model_settings(default)
             model = AnthropicModel(
                 model_name=model_name,
                 provider=self._provider or AnthropicProvider(),
