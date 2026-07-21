@@ -8,9 +8,8 @@ description: ghost 进程(host cell)装配机体麦克风采集:ReachyMini WebRT
   生命周期。 当前 robot_audio_capture.py 是孤儿代码(零生产引用),待删除。
 milestone: null
 priority: P1
-status: completed
-status_note: '代码侧全部完成: BodyMicCapture 采集+接线+测试+孤儿代码删除。listener 侧委托 deliberate-speech-model
-  step2。剩余机体 AEC 硬件验证。'
+status: in-progress
+status_note: 忙循环饿死事件循环 bug 已修复。body_mic 启动已取消注释。待真机验证。
 title: Robot Onboard Mic Capture
 updated: '2026-07-21'
 ---
@@ -122,6 +121,18 @@ listener 进程 (待接)
 - `RoleAudioTransport`:直接调 `matrix.session.pub_stream_delta()`,不经过 AudioRole 枚举。
 - `AudioSource` ABC:`BodyMicCapture` 不是 audio_capture app 的 source,不需要 ABC 抽象。
 - threading:采集循环是 async task,`get_audio_sample()` 非阻塞,`asyncio.sleep(0.002)` 替代 `time.sleep(0.002)`。
+
+### 2026-07-21: 忙循环饿死事件循环修复
+
+**现象**：`moss.py` 中 `body_mic.start()` 两行取消注释后，ghost 启动直接卡死。
+
+**根因**：`BodyMicCapture._capture_loop()` 是 asyncio 忙循环。`get_audio_sample()` 底层为 `try_pull_sample(timeout=20ms)`，音频流持续有数据时几乎立刻返回，循环体（numpy/json/struct 处理 + 同步 `pub_stream_delta`）从不执行 `await`，饿死事件循环，所有协程得不到调度。
+
+**修复**：
+- `body_mic_capture.py:81` — 每次处理音频 chunk 后加 `await asyncio.sleep(0)` 让出事件循环。
+- `moss.py:114-115` — 取消 `body_mic.start()` 的注释。
+
+**教训**：async 协程中任何含同步 I/O/CPU 密集操作的 while True 循环必须在每个迭代末尾显式 `await asyncio.sleep(0)`，即使底层 poll 有 timeout。只有 `await` 才是调度点，同步调用不构成调度边界。
 
 ### 待做
 

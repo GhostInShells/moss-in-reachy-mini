@@ -1,13 +1,13 @@
 import logging
 
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_container import Provider, IoCContainer
 from ghoshell_moss import PyChannel, Message, Text
 from ghoshell_moss.core.concepts.channel import ChannelCtx
 from ghoshell_moss.core.blueprint.states_channel import StatefulChannelRuntime
 
 from reachy_mini import ReachyMini
 
+from moss_in_reachy_mini.audio.body_mic_capture import BodyMicCapture
 from moss_in_reachy_mini.components.head import Head
 from moss_in_reachy_mini.components.music import Music
 from moss_in_reachy_mini.components.sound import Sound
@@ -32,7 +32,7 @@ class MossInReachyMini:
         vision: Vision | None = None,
         music: Music | None = None,
         video_recorder: VideoRecorder | None = None,
-        body_mic=None,
+        body_mic: BodyMicCapture=None,
         rgb=None,
         logger: LoggerItf = None,
         face_perceiver=None,
@@ -122,12 +122,3 @@ class MossInReachyMini:
             except Exception:
                 pass
         self._mini.__exit__(None, None, None)
-
-
-class ReachyMiniProvider(Provider[ReachyMini]):
-
-    def singleton(self) -> bool:
-        return True
-
-    def factory(self, con: IoCContainer) -> ReachyMini:
-        return ReachyMini(log_level="WARNING")

@@ -78,6 +78,7 @@ class BodyMicCapture:
                     _STREAM_KEY, header + meta + samples.tobytes()
                 )
                 seq += 1
+                await asyncio.sleep(0)
         except asyncio.CancelledError:
             pass
         finally:
