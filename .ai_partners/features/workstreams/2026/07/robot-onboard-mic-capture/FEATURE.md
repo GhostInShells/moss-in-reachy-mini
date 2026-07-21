@@ -1,18 +1,18 @@
 ---
-title: Robot Onboard Mic Capture
-status: in-progress
-priority: P1
 created: 2026-07-21
-updated: 2026-07-21
 depends:
-  - hearing-architecture
-  - hearing-app-migration
-milestone:
-description: >-
-  ghost 进程(host cell)装配机体麦克风采集:ReachyMini WebRTC mic →
-  pack_chunk_v2 → audio/pcm/reachy_mini 流,供 listener 消费。
-  BodyMicCapture 组件挂在 MossInReachyMini.bootstrap/aclose 生命周期。
-  当前 robot_audio_capture.py 是孤儿代码(零生产引用),待删除。
+- hearing-architecture
+- hearing-app-migration
+description: ghost 进程(host cell)装配机体麦克风采集:ReachyMini WebRTC mic → pack_chunk_v2 →
+  audio/pcm/reachy_mini 流,供 listener 消费。 BodyMicCapture 组件挂在 MossInReachyMini.bootstrap/aclose
+  生命周期。 当前 robot_audio_capture.py 是孤儿代码(零生产引用),待删除。
+milestone: null
+priority: P1
+status: completed
+status_note: '代码侧全部完成: BodyMicCapture 采集+接线+测试+孤儿代码删除。listener 侧委托 deliberate-speech-model
+  step2。剩余机体 AEC 硬件验证。'
+title: Robot Onboard Mic Capture
+updated: '2026-07-21'
 ---
 
 # Robot Onboard Mic Capture
@@ -125,6 +125,9 @@ listener 进程 (待接)
 
 ### 待做
 
-- **listener 侧**:`ListenerConfig.roles()` 仍返回 `["primary", "ambient"]`,需要改为订阅 `audio/pcm/reachy_mini` 流。此改动与 `deliberate-speech-model` 的 `sources` 改造重叠,建议合并处理。
-- **`robot_audio_capture.py` 删除**:被 `BodyMicCapture` 完全替代,本 feature 收尾时删。
+- **listener 侧订阅**:由 `deliberate-speech-model` step2 统一处理——`ListenerConfig.roles()` → `sources: list[str]`,PCM key `audio/pcm/reachy_mini` → `audio/pcm/body`。本 feature 不再单独改 listener。
 - **机体 AEC 真机验证**:FEATURE.md §风险。
+
+### 2026-07-21: 孤儿代码删除
+
+- `src/moss_in_reachy_mini/audio/robot_audio_capture.py` 已删除。`ReachyMiniAudioCaptureSource` 零代码引用,整文件被 `BodyMicCapture` 替代。
