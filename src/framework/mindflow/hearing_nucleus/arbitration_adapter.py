@@ -77,7 +77,7 @@ class ArbitrationAdapter(ArbitrationPort):
     发言权状态机完整从 FillerAudioNucleus 的三隐式变量平移,行为一字不变。
     """
 
-    def __init__(self, *, stale_seconds: float = 3.0) -> None:
+    def __init__(self, *, stale_seconds: float = 3.0, enable_reachy_mini: bool = True) -> None:
         # -- 发言权状态(FillerAudioNucleus 三隐式变量) --
         self._held_incomplete_id: str | None = None
         self._bc_used_id: str | None = None
@@ -89,12 +89,27 @@ class ArbitrationAdapter(ArbitrationPort):
 
         # -- 配置 --
         self._stale_seconds = stale_seconds
+        self._enable_reachy_mini = enable_reachy_mini
 
         # -- 回调(HearingNucleus.with_bus 注入) --
         self._notify_cb: Callable[[Impulse], None] | None = None
 
         # -- 冷静期(从 FastCommandNucleus 平移) --
         self._suppress_until: float = 0.0
+
+    # =====================================================================
+    # Head 姿态 CTML 辅助
+    # =====================================================================
+
+    def _head_enter(self) -> str:
+        if not self._enable_reachy_mini:
+            return ""
+        return '<reachy_mini:set_idle mode="listening"/>'
+
+    def _head_exit(self) -> str:
+        if not self._enable_reachy_mini:
+            return ""
+        return '<reachy_mini:set_idle mode="breathing"/>'
 
     # =====================================================================
     # 总线注入
@@ -219,7 +234,7 @@ class ArbitrationAdapter(ArbitrationPort):
             complete=False,
             interrupt=True,
             strength=_BARGE_IN_STRENGTH,
-            logos=_HEAD_ENTER_LISTENING,
+            logos=self._head_enter(),
             stale_timeout=self._stale_seconds,
             description="User started speaking",
         )
@@ -261,7 +276,7 @@ class ArbitrationAdapter(ArbitrationPort):
             source=_ADAPTER_SOURCE,
             priority=Priority.WARNING,
             complete=True,
-            logos=_HEAD_EXIT_LISTENING + opening_logos,
+            logos=self._head_exit() + opening_logos,
             messages=messages,
             stale_timeout=self._stale_seconds,
             description=f"Speech: {utterance.text[:80]}" if utterance.text else "Speech final",
@@ -288,7 +303,7 @@ class ArbitrationAdapter(ArbitrationPort):
             stale_timeout=self._stale_seconds,
             description=f"User turn abandoned: {reason}",
         )
-        ImpulsePrimitive.command_only(impulse, _HEAD_EXIT_LISTENING)
+        ImpulsePrimitive.command_only(impulse, self._head_exit())
         if self._notify_cb:
             self._notify_cb(impulse)
 

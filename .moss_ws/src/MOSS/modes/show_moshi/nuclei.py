@@ -8,8 +8,8 @@ from framework.mindflow.greeting_nucleus import GreetingNucleusMeta
 from ghoshell_moss.core.mindflow.command_nucleus import CommandNucleusMeta
 
 # 听觉感知核(Phase 5)——消费 listener 发布的 HearingSignal,翻译为 wheel Impulse。
-# show_moshi 无机体：emotion_chan="" 关掉 <reachy_mini:emotion/> 标签。
-audio_nucleus_factory = HearingNucleusMeta(emotion_chan="")
+# show_moshi 无机体：enable_reachy_mini=False 同时关掉 Head CTML + emotion 标签。
+audio_nucleus_factory = HearingNucleusMeta(enable_reachy_mini=False)
 
 # 启动问候 — 启动后延迟说一句短问候(默认随机池, STARTUP_GREETING 固定句覆盖), 顺带把火山 TTS
 # 冷启动(会话第一句 ~9s)烧在没人等的启动阶段。不消费信号、不进仲裁、
