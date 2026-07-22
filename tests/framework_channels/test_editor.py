@@ -2,7 +2,7 @@
 
 真组件走真磁盘：WorkspaceFileResolver 根锚 tmp_path，pin/pin_dir/read_file/
 write_file/edit_file/create_file 全走真文件系统，无内部 mock。helper 层
-（parse/match/section_titles）纯函数直测；channel 层走 test_channel 的真 CTML 管线。
+（parse/match_sections）纯函数直测；channel 层走 test_channel 的真 CTML 管线。
 
 pin 模型：只有 pin / pin_dir 声明进可编辑集的文件才能读写改；context 只注入
 可编辑清单（文件名，不含正文），正文靠 read_file 按需拉取。
@@ -25,7 +25,6 @@ from framework.channels.text_edit import (
     FileEditError,
     match_sections,
     parse_search_replace_block,
-    section_titles,
 )
 
 
@@ -124,17 +123,6 @@ def test_match_before_first_heading_is_文首():
 
 def test_match_empty_needle():
     assert match_sections("## A\nfoo", "") == []
-
-
-# ── helper: section_titles ──────────────────────────────────────────────────
-
-def test_section_titles_normal():
-    text = "---\ndescription: x\n---\n## 大纲\nfoo\n## 素材\nbar"
-    assert section_titles(text) == ["大纲", "素材"]
-
-
-def test_section_titles_empty_is_valid():
-    assert section_titles("正文没有标题") == []
 
 
 # ── resolver: WorkspaceFileResolver 解析 + 穿越防护 ─────────────────────────
