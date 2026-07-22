@@ -1,0 +1,6 @@
+# dump from `__main__:EmailAccountsConfig` 
+accounts:
+- address: 1474680276@qq.com
+  auth_code: ygjssbzxwoezgeha
+  imap_host: ''
+  smtp_host: ''

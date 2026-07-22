@@ -99,7 +99,6 @@ class AppEndpoints(BaseModel):
     """
 
     agenda: str = ""
-    email: str = ""
     genimg: str = ""
 
     @classmethod
@@ -123,7 +122,6 @@ DEFAULT_PANES = [
     PaneSpec(id="web", label="网页", kind="web", ring=1, tier="stage"),
     PaneSpec(id="folder", label="文件夹", kind="folder", ring=1, tier="tile"),
     PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url=_APP_ENDPOINTS.agenda, tier="tile"),
-    PaneSpec(id="email", label="邮件", kind="panel", ring=1, url=_APP_ENDPOINTS.email, tier="tile"),
     PaneSpec(id="genimg", label="生图", kind="panel", ring=1, url=_APP_ENDPOINTS.genimg, tier="float"),
     PaneSpec(id="timer", label="计时器", kind="timer", ring=1, tier="float"),
 ]

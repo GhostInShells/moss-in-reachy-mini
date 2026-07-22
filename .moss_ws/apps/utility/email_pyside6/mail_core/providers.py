@@ -1,8 +1,4 @@
-"""域名 → IMAP/SMTP 主机预设。
-
-用户目标邮箱(QQ/163/126/Gmail/飞书)全部支持 IMAP+授权码,均 993/465 SSL。
-未知域名不猜主机,要求显式填写。
-"""
+"""域名 → IMAP/SMTP 主机预设。"""
 
 PROVIDERS: dict[str, tuple[str, str]] = {
     "qq.com": ("imap.qq.com", "smtp.qq.com"),
@@ -17,10 +13,7 @@ SMTP_PORT = 465
 
 
 def resolve_hosts(address: str, imap_host: str = "", smtp_host: str = "") -> tuple[str, str]:
-    """按邮箱地址域名解析 IMAP/SMTP 主机;显式传入的覆盖预设。
-
-    :raises ValueError: 未知域名且未显式提供主机。
-    """
+    """按邮箱地址域名解析 IMAP/SMTP 主机;显式传入的覆盖预设。"""
     domain = address.rpartition("@")[2].lower()
     preset = PROVIDERS.get(domain, ("", ""))
     imap = imap_host or preset[0]
