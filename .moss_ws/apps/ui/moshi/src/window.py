@@ -343,8 +343,10 @@ class MoshiWindow(QMainWindow):
         self._target_url = url
         self._checking = False
         self._server_ready = False
+        self._page_loaded = False
         self._network = QNetworkAccessManager()
         self._network.finished.connect(self._on_check_response)
+        self.webview.loadFinished.connect(self._on_page_loaded)
 
         self._check_timer = QTimer()
         self._check_timer.setInterval(check_interval_ms)
@@ -387,27 +389,34 @@ class MoshiWindow(QMainWindow):
 
     # ---- 健康检查 ----
 
+    _CHECK_TIMEOUT_MS = 5000
+
     def _check_server(self) -> None:
         if self._checking:
             return
         self._checking = True
         req = QNetworkRequest(QUrl(self._target_url))
         self._network.head(req)
+        QTimer.singleShot(self._CHECK_TIMEOUT_MS, self._reset_check)
+
+    def _reset_check(self) -> None:
+        if self._checking:
+            self._checking = False
 
     def _on_check_response(self, reply: QNetworkReply) -> None:
         self._checking = False
         if reply.error() == QNetworkReply.NetworkError.NoError:
             self._check_timer.stop()
             self._server_ready = True
-            # 后台预热 webview；切换交给 round_completed 节拍
             self.webview.setUrl(QUrl(self._target_url))
         reply.deleteLater()
 
+    def _on_page_loaded(self, ok: bool) -> None:
+        self._page_loaded = ok
+
     def _maybe_enter_stage(self) -> None:
-        if self._server_ready and self.stage.stack.currentIndex() == 0:
+        if self._server_ready and self._page_loaded and self.stage.stack.currentIndex() == 0:
             self.stage.stack.setCurrentIndex(1)
-            # 后台预热期间页面 document.hidden=true，QtWebEngine 会挂起 rAF 且
-            # 切前台后可能不补发排队的回调——显式踢一脚动画循环兜底。
             kick = "window.__mossHomeOrbKick && window.__mossHomeOrbKick()"
             self.eval_js(kick)
             QTimer.singleShot(600, lambda: self.eval_js(kick))
@@ -418,6 +427,7 @@ class MoshiWindow(QMainWindow):
         self._target_url = url
         self._checking = False
         self._server_ready = False
+        self._page_loaded = False
         self.stage.stack.setCurrentIndex(0)
         self.stage.loading.set_message(f"正在连接 {url}")
         self._check_timer.start()
