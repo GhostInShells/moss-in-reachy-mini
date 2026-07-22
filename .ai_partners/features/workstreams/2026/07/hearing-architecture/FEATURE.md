@@ -95,6 +95,9 @@ updated: '2026-07-21'
   清单实测规模、PR#40 与 mic_hub 删除链的关系)。
 - `design/lifecycle-nucleus.md` — 议题9 定稿:GreetingNucleus 裁决(含背景:
   它的预热 hack 出身、直发 shell 的旁路问题)→ 从零设计为生命周期核。
+- `design/lifecycle-context.md` — 议题9 子文档(2026-07-21 定稿):情境大框架——
+  事件情境(进核 fact)与常驻情境(走 channel)两路分类、记忆三层模型、
+  子任务 P0-T5 切分。
 
 ## Key Decisions
 

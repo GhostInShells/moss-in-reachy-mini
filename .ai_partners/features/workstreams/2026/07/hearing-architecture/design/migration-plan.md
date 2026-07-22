@@ -17,7 +17,7 @@ recognize → policy → adapter)只定了顺序,没定**每阶段的验收标�
 | `src/moss_in_reachy_mini/audio/mic_hub.py` | 566 行 | 删 | recorder_worker 在用 → **PR#40 解除** |
 | `.moss_ws/apps/sensors/listener/`(千行 main) | 现役 | 替换后删 | 新 recognize 等价性验证通过 + 真机冒烟 |
 | mindflow 听觉核 filler/fast_command | 现役 | 替换后删 | HearingNucleus + arbitration_adapter 落地(阶段5) |
-| mindflow greeting_nucleus | 现役 | 替换后删 | 议题9 已裁决:重设计为 LifecycleNucleus(见 §5) |
+| mindflow greeting_nucleus | 173 行 | 已删(2026-07-21) | LifecycleNucleus 已落地,见 §5 |
 | `src/framework/speaker/` | 现役 | 迁(非删) | 迁入 recognize/attribution(阶段3) |
 | sync 版监听协议 | — | 删 | 无(async 版是唯一在用的) |
 
@@ -68,7 +68,7 @@ recognize → policy → adapter)只定了顺序,没定**每阶段的验收标�
   然后 **`src/framework/audio/voice_setup.py` 与 `.moss_ws/configs/voice_setup.yml`
   一并删除**。阶段3 验收 grep `VoiceSetupConfig|voice_setup` 零引用。
 - **greeting_nucleus**:议题9 已裁决(见 design/lifecycle-nucleus.md)——
-  重设计为 LifecycleNucleus 走正常 impulse,原文件退役。独立小改动,
+  重设计为 LifecycleNucleus 走正常 impulse,原文件已退役(✅ 已落地 2026-07-21)。独立小改动,
   不阻塞五阶段。
 - wheel 两个 PR(HearingSpeechTopic 字段、pack/unpack_v2 收编)**终态才提**,
   不阻塞任何阶段(防腐层/兼容层保证两边解耦,议题1/2)。

@@ -78,3 +78,33 @@ HearingSpeechTopic 字段、pack/unpack_v2 并列),不阻塞。过渡期苏醒�
 
 独立小改动,不阻塞五阶段任何一步;GreetingNucleus 原文件退役,
 LifecycleNucleus 从零写(mindflow 域,普通核,无任何 wheel 内部依赖写法)。
+
+### 5.1 落地备注(2026-07-21, updated 2026-07-22)
+
+**`asyncio.sleep(2)` 已移除。** `__aenter__` 内直接 `add_signal` 自触发 woke,
+走正常 signal→impulse 通路。`with_bus` 在 `__aenter__` 之前已绑定,无竞态;
+其他核的 `add_signal` 有 `is_running()` 门控,早到也不会误处理。
+
+`ghoshell_moss` 包的 `GhostRuntimeLifecycleHook.on_started`（当前仅 `# todo`
+注释）落地后可由 host cell 在管线完全就绪后发 woke 信号,替代核内自触发——
+这是锦上添花,当前直接自触发已满足需求。
+
+**`last_alive.txt` 路径改为 Storage 抽象(2026-07-22)。** 原先
+`Path(__file__).parent.parent.parent.parent / ".moss_ws" / ...` 硬算路径,
+现改为 `LifecycleNucleusMeta.factory` 首次调用时从 container 取 `Workspace`,
+走 `ws.runtime().sub_storage("lifecycle").abspath() / "last_alive.txt"`，
+与 identity service 同模式。物理路径不变。
+
+**hint 清理性格指令(2026-07-22)。** 移除"别客套""放松,不用端着"等语气/性格
+指令——那是 ghost persona 的职责,不是 LifecycleNucleus 的事。hint 只管事件方向。
+
+**sleep kind 暂不实现(2026-07-22)。** `sleep` 的触发点不应绑在 `__aexit__`——退出时
+信号管线、LLM 可能已停止,且异常退出也走 `__aexit__`,语义不对。正确时机是运行时
+检测到空闲/主动触发(空闲超时、用户"我去睡了"、深夜定时),与 shutdown 解耦。
+当前 v1 仅 `woke`,关机时 `_write_last_alive()` 落盘即够。
+
+### 5.2 情境扩展
+
+苏醒问候目前只有"时段"一条情境。跨会话记忆持久化(L1/L2)的现状调研、两路分类框架
+(事件情境进核 fact / 常驻情境走 channel)和子任务切分见 `design/lifecycle-context.md`
+(2026-07-21 定稿)。
