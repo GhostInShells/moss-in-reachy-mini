@@ -56,16 +56,21 @@ LynnGhost)。实况:
 | 上次异常关机 | 同上心跳 | 崩溃重启后说"刚才好像断片了" |
 | 节假日 | yml 静态表 | 春节/中秋等,零依赖 |
 
-核内扩展模式(待第一个新增情境时落地):
+核内扩展模式:
 
 ```python
 # 事件情境函数签名: () -> str | None
 # None = 本次无产出,调用侧跳过
 _EVENT_FACTS: list[tuple[str, Callable[[], str | None]]] = [
-    ("time_of_day",   _fact_time_of_day),
-    ("date_semantic", _fact_date_semantic),
+    ("sleep_gap",      _fact_sleep_gap),
+    ("boot_anomaly",   _fact_boot_anomaly),
 ]
 ```
+
+> **2026-07-23 更新**：稳态环境事实(time_of_day/date_semantic/uptime)已拆入
+> `EnvironmentChannel`（`src/framework/channels/environment.py`），
+> 经 `context_messages` 每帧注入。`_EVENT_FACTS` 只留一次性事件
+> （睡眠/异常）。详见 [environment-channel FEATURE.md](../../environment-channel/FEATURE.md)。
 
 ### 常驻情境 → channel / 记忆 / 历史恢复 → 大脑常驻上下文
 
@@ -136,12 +141,16 @@ hint 不需要、也不应该逐项列举上述通道——channel instruction �
 - ✅ **P0-b**:memory channel instruction 确认出现在 mindflow 思考上下文。
   L2 六个分区读侧通,但从未有 md 落盘——写侧空缺(T3)。
 
-### T1(小):事件情境补全 ✅ 已落地(2026-07-21)
+### T1(小):事件情境补全 ✅ 已落地(2026-07-21, 重构 2026-07-23)
 
 - ✅ 重构 `_build_impulse()` 的 fact 拼装:从单行硬编码 → `_EVENT_FACTS` 函数列表遍历
 - ✅ `_now_phrase()` → `_fact_time_of_day()`,逻辑不变
 - ✅ 加 `_fact_date_semantic()`:星期几 + 工作日/周末。真机验证:wake moment 正确注入
  「你刚刚苏醒过来。现在是晚上10点多。今天是周二,工作日。」
+- ⚠️ **2026-07-23 重构**:`_fact_time_of_day` / `_fact_date_semantic` 从核内移除,
+  连同 uptime 一并拆入 `EnvironmentChannel`(`env/` tag per-fact Message)。
+  `_EVENT_FACTS` 只留 `_fact_sleep_gap` / `_fact_boot_anomaly`。
+  函数在 channel 侧重命名为 `_fetch_time_of_day` / `_fetch_date_semantic` / `_fetch_uptime`。
 
 ### T2(小):woke hint 升级 ✅ 已落地(2026-07-21, 修订 2026-07-22)
 

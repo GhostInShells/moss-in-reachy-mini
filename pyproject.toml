@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-deep==0.2.2",
     "pynput==1.8.1",
     "aiohttp",
+    "chinese-calendar",
     "scipy==1.17.1",  # sensors/listener 重采样用；与 reachy_mini extra 同版本
     "pyobjc-framework-avfoundation>=12.0; sys_platform == 'darwin'",  # sensors/audio_capture VPIO
 ]

@@ -256,41 +256,41 @@ def test_signal_from_signal_match():
 
 def test_fact_time_of_day_morning():
     from datetime import datetime
-    from framework.channels.environment import _fact_time_of_day
-    phrase = _fact_time_of_day(datetime(2026, 7, 21, 8, 30))
+    from framework.channels.environment import _fetch_time_of_day
+    phrase = _fetch_time_of_day(datetime(2026, 7, 21, 8, 30))
     assert "8点多" in phrase
     assert "清晨" in phrase or "上午" in phrase
 
 
 def test_fact_time_of_day_evening():
     from datetime import datetime
-    from framework.channels.environment import _fact_time_of_day
-    phrase = _fact_time_of_day(datetime(2026, 7, 21, 21, 15))
+    from framework.channels.environment import _fetch_time_of_day
+    phrase = _fetch_time_of_day(datetime(2026, 7, 21, 21, 15))
     assert "9点多" in phrase
     assert "晚上" in phrase
 
 
 def test_fact_time_of_day_midnight():
     from datetime import datetime
-    from framework.channels.environment import _fact_time_of_day
-    phrase = _fact_time_of_day(datetime(2026, 7, 21, 2, 0))
+    from framework.channels.environment import _fetch_time_of_day
+    phrase = _fetch_time_of_day(datetime(2026, 7, 21, 2, 0))
     assert "凌晨" in phrase
 
 
 def test_fact_date_semantic_weekday():
     from datetime import datetime
-    from framework.channels.environment import _fact_date_semantic
+    from framework.channels.environment import _fetch_date_semantic
     # 2026-07-21 是周二(weekday=1),工作日
-    phrase = _fact_date_semantic(datetime(2026, 7, 21, 12, 0))
+    phrase = _fetch_date_semantic(datetime(2026, 7, 21, 12, 0))
     assert "周二" in phrase
     assert "工作日" in phrase
 
 
 def test_fact_date_semantic_weekend():
     from datetime import datetime
-    from framework.channels.environment import _fact_date_semantic
+    from framework.channels.environment import _fetch_date_semantic
     # 2026-07-25 是周六(weekday=5),周末
-    phrase = _fact_date_semantic(datetime(2026, 7, 25, 12, 0))
+    phrase = _fetch_date_semantic(datetime(2026, 7, 25, 12, 0))
     assert "周六" in phrase
     assert "周末" in phrase
 
