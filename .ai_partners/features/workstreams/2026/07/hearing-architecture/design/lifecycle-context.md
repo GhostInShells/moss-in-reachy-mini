@@ -124,9 +124,9 @@ hint 不需要、也不应该逐项列举上述通道——channel instruction �
 ## 5. 终态端到端图景
 
 ```
-开机 → on_started hook 发 woke → 核产 impulse(fact: 苏醒 + 时段 + 日期语义
-  + 睡了多久) → 仲裁 → LLM 思考时手里有:人格 + L2 记忆分区(channel instruction)
-  + L1 恢复的 20 轮历史 + 事件 fact
+开机 → on_started hook 发 woke → 核产 impulse(fact: 事件事实(睡了多久/开机异常))
+  → 仲裁 → LLM 思考时手里有:人格 + L2 记忆分区(channel instruction)
+  + L1 恢复的 20 轮历史 + 事件 fact + 稳态环境事实(EnvironmentChannel 每帧注入)
   → "早上好。昨天睡前那个部署,后来搞定了吗?"
 ……白天正常对话,L1 逐轮落盘……
 入睡/关机 → sleeping kind → 道别 + memory.refresh 写 L2 摘要 → 次日苏醒闭环
@@ -147,6 +147,7 @@ hint 不需要、也不应该逐项列举上述通道——channel instruction �
 - ✅ `_now_phrase()` → `_fact_time_of_day()`,逻辑不变
 - ✅ 加 `_fact_date_semantic()`:星期几 + 工作日/周末。真机验证:wake moment 正确注入
  「你刚刚苏醒过来。现在是晚上10点多。今天是周二,工作日。」
+  > *(2026-07-23 注:此输出为 T1 落地时的历史快照;静态 fact「你刚刚苏醒过来」已移除,时段/日期已拆入 EnvironmentChannel,当前 woke impulse 只含事件事实)*
 - ⚠️ **2026-07-23 重构**:`_fact_time_of_day` / `_fact_date_semantic` 从核内移除,
   连同 uptime 一并拆入 `EnvironmentChannel`(`env/` tag per-fact Message)。
   `_EVENT_FACTS` 只留 `_fact_sleep_gap` / `_fact_boot_anomaly`。

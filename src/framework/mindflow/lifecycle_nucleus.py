@@ -1,6 +1,6 @@
 """LifecycleNucleus — 自身生命状态变化 → 正常仲裁 → LLM 自由回应。
 
-设计定稿: hearing-architecture/design/lifecycle-nucleus.md 议题9。
+设计定稿: .ai_partners/features/workstreams/2026/07/hearing-architecture/design/lifecycle-nucleus.md 议题9。
 
 与 GreetingNucleus 的关键区别:
 - 过大脑(LLM 自己想说什么),不用固定词池
@@ -12,7 +12,7 @@
 v1: 仅 woke kind。__aenter__ 内直接 add_signal 自触发,走正常 signal→impulse 通路。其余 kind(bored/sleeping/shutting_down)是
 枚举扩展,加一行 LifecycleConfig 表项即可。
 
-hint / effort / fact 走 ConfigStore(configs/lifecycle.yml)按 kind 索引,热改生效。
+hint / effort 走 ConfigStore(configs/lifecycle.yml)按 kind 索引,热改生效。fact 可选(ConfigStore),事件事实由 _assemble_event_facts 动态注入。
 """
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ class LifecycleConfig(ConfigType):
                     "你刚苏醒,自然地打个招呼,一两句就好。"
                     "如果记得之前聊过什么,可以自然接上。"
                 ),
-                fact="你刚刚苏醒过来。",
+                fact="",
             ),
         }
     )
@@ -253,12 +253,16 @@ class LifecycleNucleus(Nucleus):
         # 事实 percept 驱动思考 + hint 塑形语气 + effort 建议强度。
         # 事件事实(睡眠/异常)由核动态注入,稳态环境事实由 Environment perspective 每帧提供。
         hint = _pick_random(entry.hint)
-        parts = []
-        base = _pick_random(entry.fact or meta.kind).rstrip("。")
-        if base:
-            parts.append(base)
+        parts: list[str] = []
+        if entry.fact:
+            base = _pick_random(entry.fact).rstrip("。")
+            if base:
+                parts.append(base)
         parts.extend(_assemble_event_facts())
-        fact = "。".join(parts) + "。"
+        fact_msg = None
+        if parts:
+            fact = "。".join(parts) + "。"
+            fact_msg = Message.new(tag="lifecycle").with_content(fact)
 
         impulse = Impulse(
             source=self._name,
@@ -266,7 +270,7 @@ class LifecycleNucleus(Nucleus):
             complete=True,
             hint=hint,
             thinking_effort=entry.effort,
-            messages=[Message.new(tag="lifecycle").with_content(fact)],
+            messages=[fact_msg] if fact_msg else [],
             description="Ghost woke up",
             stale_timeout=10.0,
         )

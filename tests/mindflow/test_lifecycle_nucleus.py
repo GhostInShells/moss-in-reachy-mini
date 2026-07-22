@@ -56,7 +56,7 @@ async def _enter(n: LifecycleNucleus, bus: _FakeBus | None = None):
 
 @pytest.mark.asyncio
 async def test_woke_produces_thinking_impulse():
-    """woke 信号 → complete 思考 impulse,带 hint + fact + messages,不走 logos。"""
+    """woke 信号 → complete 思考 impulse,带 hint,不走 logos。messages 可为空(动态事实全空时 hint 已说明苏醒)。"""
     n, notified = _nucleus()
     n._is_running = True
     n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
@@ -65,7 +65,6 @@ async def test_woke_produces_thinking_impulse():
     assert imp.complete
     assert imp.hint
     assert "苏醒" in imp.hint if isinstance(imp.hint, str) else any("苏醒" in h for h in imp.hint)
-    assert imp.messages, "需要一条 fact percept 驱动思考"
     assert imp.logos == "", "生命周期核不发固定词池 logos"
     assert imp.mode in ("", ChallengeMode.default.value)
     assert imp.source == LifecycleNucleus.NAME
@@ -73,13 +72,20 @@ async def test_woke_produces_thinking_impulse():
 
 
 @pytest.mark.asyncio
-async def test_fact_includes_event_context():
-    """impulse 的 fact 包含事件事实(苏醒),但不含稳态环境事实(时间/日期已拆入 environment_channel)。"""
+async def test_fact_includes_event_context(tmp_path, monkeypatch):
+    """impulse 的 fact 包含事件事实(sleep_gap),不含稳态环境事实(时间/日期已拆入 environment_channel)。"""
+    from datetime import datetime, timedelta
+    f = tmp_path / "last_alive.txt"
+    monkeypatch.setattr("framework.mindflow.lifecycle_nucleus._last_alive_file", f)
+    last = datetime.now() - timedelta(hours=7)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(last.isoformat())
+
     n, notified = _nucleus()
     async with n:
         n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
         fact_text = notified[0].messages[0].contents[0]["text"]
-        assert "苏醒" in fact_text
+        assert "睡了" in fact_text
         # 稳态环境事实不应在 woke impulse 里
         assert "现在是" not in fact_text
         assert "今天是周" not in fact_text
