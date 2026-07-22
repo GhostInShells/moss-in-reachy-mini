@@ -48,6 +48,7 @@ class ContextualVolcengineASRConfig(VolcengineASRConfig):
     ``recent_dialogue`` 是动态字段，由 listener 每轮识别前刷新。
     """
 
+    max_speech_ms: int = 3000
     correct_words: dict[str, str] = {}
     boosting_table_id: str = ""
     recent_dialogue: list[str] = []
@@ -121,7 +122,7 @@ def create_init_request(uid: str, config: ContextualVolcengineASRConfig, hotword
         "model_name": config.model_name,
         "enable_punc": config.enable_punc,
         "end_window_size": config.end_window_size,
-        "force_to_speech_time": 1000,
+        "force_to_speech_time": config.max_speech_ms,
         "show_utterances": True,
     }
     corpus = _build_corpus(config, hotwords)

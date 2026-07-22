@@ -13,7 +13,8 @@ model_name: bigmodel
 sample_rate: 16000
 bits: 16
 channel: 1
-end_window_size: 700
+end_window_size: 1000
+max_speech_ms: 3000
 enable_punc: true
 enable_ddc: true
 # 纠错词映射（静态，启动时配一次）。

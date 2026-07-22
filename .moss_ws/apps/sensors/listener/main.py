@@ -53,7 +53,7 @@ from framework.identity.attribution import (
 from policy.asr_hotwords import AsrHotwordsConfig
 
 from recognize.pipeline import HearingPipeline
-from recognize.turn_policy import SilenceThresholdPolicy
+from recognize.turn_policy import AdaptiveThresholdPolicy
 
 
 class _SourcePrefixLogger(logging.LoggerAdapter):
@@ -173,7 +173,7 @@ async def main(matrix: Matrix) -> None:
         )
         pipeline = HearingPipeline(
             asr=asr,
-            turn_policy=SilenceThresholdPolicy(),
+            turn_policy=AdaptiveThresholdPolicy(),
             config=listener_cfg,
             source=source,
             attributor=VoiceprintSpeakerAttributor(
