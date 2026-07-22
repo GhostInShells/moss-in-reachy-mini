@@ -13,10 +13,15 @@ status_note: |-
   M2: 五个状态 md 统一封印 stop_current_state
   P1-P4: 提示词层全部修复（出口表、说≠做、分步等待、create_course 仅 authoring）
   Editor channel 从 show_moshi mode 移除（代码保留，其他 mode 可复用）
-  [待定] load_course 可见性扩展(A2)、editor provider 重构(A3，M3 已另解需重评估)、discussing 去留(A1)
-  [远期] M1 switch_state Observe / 框架 disabled_commands 配置
+  _course_file 路径改用 storage._root（与 CourseResourceStorage 内部同模式）
+  [2026-07-22 已实施]
+  M1: switch_state Observe — materialize monkey-patch _always_observe=True，6 行零 import
+  M4: 全局铁律注入 — 系统标签禁令 + 错误响应 + 状态真实性，_discipline 统一 prepend
+  authoring.md 核心铁律 +1（加载确认）
+  M5: AI 幻觉 <result> 标签实录分析（不加载幻想+讲课切换错误.md）
+  [远期] 框架 disabled_commands 配置
 title: moshi 状态切换与提示词优化
-updated: '2026-07-21'
+updated: '2026-07-22'
 ---
 
 # moshi 状态切换与提示词优化
@@ -27,11 +32,11 @@ updated: '2026-07-21'
 
 `moshi-flow-optimization` 和 `outline-five-state-course` 两轮落地后，实机使用暴露出机制层和提示词层的一组问题。按性质分三层：**机制层**（代码保证的不变量被绕过）、**提示词层**（AI 不知道什么时候该做什么）、**架构层**（状态/命令的设计边界需要重新审视）。
 
-## 问题总览（机制 3 + 提示词 4 + 架构 3）
+## 问题总览（机制 3 + 提示词 4 + 架构 3 + 实录 2）
 
 ### 机制层
 
-#### M1. switch_state 不触发 Observe —— AI 切态后可能停住
+#### M1. switch_state 不触发 Observe —— AI 切态后可能停住 ✅
 
 **症状**："一起备课，李白的静夜思" → AI 只调了 `<switch_state name="authoring"/>` 就停了，需要用户再推。
 
@@ -52,7 +57,13 @@ switch_state("authoring") → return "started current state `authoring`"  (py_ch
 
 **何时出问题**：switch_state 是当轮唯一/最后一个命令，且用户已给全信息（课名等），AI 应该继续但停了。
 
-**方案**：待定。候选——A）提示词强制同轮捆绑；B）app 层包装 switch_state 返回 Observe；C）CTML 原语追加 Observe。
+**方案（已实施，2026-07-22）**：Materialize monkey-patch——框架 `PyCommand` 不支持 app 层覆盖
+（`_own_commands` 和 `get_own_command` 双重硬编码），故在 `channel.materialize` 创建 runtime 后
+将 `_switch_state_command._always_observe` 置为 `True`。多 Observe 同轮由框架 `on_done_task`
+自动累积合并（`self.observe` 或运算 + `self.messages.extend`），不产生多余轮次。改动量 6 行，零 import。
+
+**返回内容**：切态后 AI 看到 `"started current state 'authoring'"` / `"authoring is stopped. started
+current state 'narrating'"` / `"authoring is already running"`——是状态的系统确认，非 AI 幻觉。
 
 #### M2. stop_current_state 绕过 _default_startup
 
@@ -225,6 +236,33 @@ moshi 侧：`_authoring_startup` / `load_course` 里把 `emit_signal(<editor:pin
 
 **状态**：待讨论（方向已明确，待出详细设计 + 确认 EditorCapability 在 moshi app venv 的 import 路径可行性）。
 
+### 实录驱动（2026-07-22 新增）
+
+#### M4. AI 幻觉 `<result>` 系统标签 —— shell 炸、命令被取消
+
+**实录**：`不加载幻想+讲课切换错误.md` Turn 2。
+
+**症状**：AI 输出 `<switch_state name="authoring"/>` 后紧跟自己编造 `<result command="...">switched to authoring</result>`，随后又输出 `load_course` + 又一条编造的 `<result>`。CTML 解释器解析 `<result>` 标签 → `INTERPRET_ERROR: command 'result' from channel '' not found` → shell 炸，`compiled: 1`（只有 switch_state 被编译），`cancelled: 2`——load_course 未执行。
+
+**根因**：AI 在之前的 turn 里见过系统生成 `<result>` 标签做命令结果展示，学会了模仿。任何状态 md 中都没有禁止输出系统标签的条款。
+
+**三层防线（已实施，2026-07-22）**：
+
+1. **全局铁律注入**：新增 `_SHARED_DISCIPLINE` 常量，在 `_discipline()` 中统一 prepend 到所有状态 md 前：
+   - 铁律 1：禁止输出 `<result>`、`<observe>`、`<command-result>` 等系统标签
+   - 铁律 2：看到 Error / INTERPRET_ERROR / FAILED 必须停下来报告，不能装作没事
+   - 铁律 3：状态看系统确认（Observe 消息），不看自己的输出 declared
+2. **authoring.md 核心铁律 +1**：第 6 条"加载确认"——【当前剧本】显示"（未加载课程）"时禁止编造内容
+3. **M1 always_observe**：switch_state 成功后 AI 看到系统确认消息，形成"等确认"的正循环
+
+#### M5. 无视 shell 错误 → 幻影状态连续运行
+
+**实录**：同上。Turn 2 shell 报 INTERPRET_ERROR 后，Turn 3-5 AI 无视错误继续"备课"，实际始终在 default 态。Turn 5 `switch_state("narrating")` 返回 `"default is stopped"` 暴露真相——框架态从未离开 default。
+
+**用户分析（2026-07-22）**：`<result>` 标签导致解释器报错时，switch_state 还没执行就被取消（`compiled: 1`，那 1 个是原轮次的残留命令）。模型按"不解释错误"的本能忽略报错，后续 3 轮都在 phantom state 运行。
+
+**防御**：M4 的铁律 2（错误响应）+ 铁律 3（状态确认）已覆盖此问题。若 AI 遵守铁律，Turn 3 看到 INTERPRET_ERROR 就会说"刚才的命令没成功"并重试。
+
 ---
 
 ## Observe 机制深度分析（2026-07-20）
@@ -264,6 +302,7 @@ switch_state 返回 `str`，包装后 `observe=False`。框架 switch_state 的 
 - 前序 feature：`moshi-watchdog-debt`（看门狗回退）
 - 实录：`moshi-flow-optimization/切换课程没加载.md`（M2、P2）
 - 实录：岳阳楼记备课 07-19 11:03（P3、M3）
+- 实录：`不加载幻想+讲课切换错误.md`（M4、M5——AI 幻觉系统标签 + 无视 shell 错误）
 - 框架代码：`py_channel.py:528-535,554-573,595-624,766-784,810-825`
 - 框架代码：`interpreter.py:218-267`
 - 框架代码：`base_attention.py:133-137,700-719`
@@ -272,6 +311,12 @@ switch_state 返回 `str`，包装后 `observe=False`。框架 switch_state 的 
 - 样板参考（A3）：`src/framework/apps/memory/`——`memento/abc.py`+`fs_memento.py`（纯能力契约层）、`lynn_memory.py`（业务层）、`lynn_memento_channel.py`（Provider + CTML channel + `CommandUtil.get_contract` 共享 singleton）
 
 ## Key Decisions
+
+### 已实施（2026-07-22）
+
+1. **M1: switch_state always_observe**：materialize monkey-patch，`_always_observe = True`。切态后 AI 看到系统确认消息。
+2. **M4: 全局铁律注入**：`_SHARED_DISCIPLINE` 常量 prepend 到所有状态 md——系统标签禁令 + 错误响应 + 状态真实性。
+3. **authoring.md 核心铁律 +1**：第 6 条"加载确认"（未加载课程不编造内容）。
 
 ### 已实施（2026-07-21）
 
@@ -282,15 +327,26 @@ switch_state 返回 `str`，包装后 `observe=False`。框架 switch_state 的 
 
 ### 未改（暂缓/远期）
 
-5. **M1: switch_state 不加 Observe（暂定）**：94 次调用无故障，提示词修复先行。
-6. **discussing 去留（A1）**：暂缓。
+5. **discussing 去留（A1）**：暂缓。
 
 ### 待讨论
 
-7. **load_course 可见性（A2）**：倾向扩展到所有课内态（技术零风险），未拍板。
-8. **editor provider 重构（A3）**：M3 已另解。重构动机从"根治 M3"弱化为"消除双实例 + 解锁 write-hook"，需重新评估优先级。
+6. **load_course 可见性（A2）**：倾向扩展到所有课内态（技术零风险），未拍板。
+7. **editor provider 重构（A3）**：M3 已另解。重构动机从"根治 M3"弱化为"消除双实例 + 解锁 write-hook"，需重新评估优先级。
 
 ## Implementation Notes
+
+### 已实施（2026-07-22）
+
+- **代码层**：`main.py`
+  - M1：materialize monkey-patch——`_patched_materialize` 包装函数在 runtime 创建后置 `_always_observe = True`（6 行，零 import）
+  - M4：新增 `_SHARED_DISCIPLINE` 常量（三条全局铁律：系统标签禁令 + 错误响应 + 状态真实性）
+  - `_discipline()` 改为 `_SHARED_DISCIPLINE + "\n" + _read_state(name)` 拼接模式
+- **提示词层**：`states/authoring.md`
+  - 核心铁律五条→六条，+1 "加载确认"（未加载课程不编造内容）
+- **实录**：`不加载幻想+讲课切换错误.md`
+  - Turn 2：AI 幻觉 `<result>` 标签 → INTERPRET_ERROR → load_course 未执行
+  - Turn 5：`"default is stopped"` 暴露全程在 default 态（AI phantom state）
 
 ### 已实施（2026-07-21）
 
@@ -314,6 +370,5 @@ switch_state 返回 `str`，包装后 `observe=False`。框架 switch_state 的 
 
 ### 未改
 
-- M1 switch_state Observe：94 次调用无故障，暂不碰框架
 - 框架 stop_current_state/switch_state 行为：不变
 - `framework.channels/editor.py` + `text_edit.py`：代码零改动，测试全过

@@ -307,8 +307,8 @@ class LocalWebmStorage(LocalVideoStorage):
 
         path = Path(item.info.path or source_path.stem).stem + ".webm"
 
-        stem = source_path.stem
-        webm_filename = f"{stem}.webm"
+        # 优先用调用者指定的文件名，否则用源文件 stem
+        webm_filename = item.info.file_name or f"{source_path.stem}.webm"
         dest = self._files_dir / webm_filename
 
         await self._encode_to_webm(source_path, dest)

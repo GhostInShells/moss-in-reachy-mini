@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<!-- 视频生成任务进度页 — genkits/video app 自带，经 HomeLayout genvideo pane(kind=panel, tier=float)
+     iframe 内嵌为悬浮进度卡。零交互；SSE 全量快照即 resync，pending/running 耗时按 created_at 本地走字。
+     prompt/error 是外部输入，一律 esc() 后写入，防注入。
+     视觉手工对齐 home.css:实色深底(iframe 内 backdrop-filter 无物可糊)，浮卡小尺寸设计。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>视频生成</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: radial-gradient(120% 120% at 50% 30%, #0b0d20 0%, #04050e 70%);
+    color: #e8eaff;
+    font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+    overflow: hidden;
+    user-select: none;
+    cursor: default;
+  }
+  .wrap {
+    height: 100%;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+  }
+
+  .t-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+  }
+  .t-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    flex: none;
+  }
+  .t-dot.pending {
+    background: #5f8bff;
+    opacity: 0.65;
+  }
+  .t-dot.running {
+    background: #5f8bff;
+    animation: breathe 1.6s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(95, 139, 255, 0.5); opacity: 1; }
+    50%      { box-shadow: 0 0 10px 3px rgba(95, 139, 255, 0.25); opacity: 0.55; }
+  }
+  .t-dot.completed { background: #4ade9c; }
+  .t-dot.failed { background: #ff5a68; }
+
+  .t-main { flex: 1; overflow: hidden; }
+  .t-prompt {
+    font-size: 13px;
+    color: rgba(220, 226, 255, 0.88);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    line-height: 1.45;
+  }
+  .t-sub {
+    font-size: 11px;
+    margin-top: 2px;
+    color: rgba(170, 178, 225, 0.5);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .t-item.failed .t-sub { color: rgba(255, 150, 160, 0.7); }
+  .t-meta {
+    font-size: 11px;
+    color: rgba(170, 178, 225, 0.4);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .t-time {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: rgba(170, 178, 225, 0.75);
+    flex: none;
+    white-space: nowrap;
+  }
+  .t-item.pending .t-time,
+  .t-item.running .t-time { color: rgba(150, 175, 255, 0.9); }
+
+  /* 完成入场脉冲 */
+  .t-item.fresh {
+    background: rgba(18, 20, 40, 0.86);
+    animation: freshpulse 1.2s ease-in-out 3;
+  }
+  @keyframes freshpulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(74, 222, 156, 0.25); }
+    50%      { box-shadow: 0 0 18px 2px rgba(74, 222, 156, 0.14); }
+  }
+
+  .empty {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    letter-spacing: 0.3em;
+    color: rgba(170, 178, 225, 0.4);
+  }
+
+  .offline {
+    position: fixed;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 11px;
+    letter-spacing: 0.2em;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(60, 26, 40, 0.9);
+    color: rgba(255, 150, 160, 0.85);
+    border: 1px solid rgba(255, 84, 104, 0.25);
+  }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap" class="wrap" hidden></div>
+<div id="empty" class="empty">暂无生成任务</div>
+<div id="offline" class="offline" hidden>连接中断，重连中…</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var elWrap = document.getElementById('wrap');
+  var elEmpty = document.getElementById('empty');
+  var elOffline = document.getElementById('offline');
+
+  var clockOffset = 0;   // server_time(epoch 秒) − Date.now()/1000，每条快照重算
+  var lastSnap = null;
+  var seenDone = null;   // 已见完成态任务 id；null = 首帧（首帧不脉冲）
+
+  function nowSec() { return Date.now() / 1000 + clockOffset; }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function fmtDur(sec) {
+    if (sec == null || isNaN(sec)) return '';
+    var s = Math.max(0, Math.round(sec));
+    if (s < 60) return s + 's';
+    var m = (s / 60) | 0, ss = s % 60;
+    return m + ':' + ('0' + ss).slice(-2);
+  }
+
+  function formatParams(t) {
+    var parts = [];
+    if (t.resolution) parts.push(esc(t.resolution));
+    if (t.ratio) parts.push(esc(t.ratio));
+    if (t.duration != null) parts.push(esc(t.duration) + 's');
+    if (t.generate_audio) parts.push('音频');
+    return parts.join(' ');
+  }
+
+  function render() {
+    if (!lastSnap) return;
+    var tasks = lastSnap.tasks || [];
+    elEmpty.hidden = tasks.length > 0;
+    elWrap.hidden = tasks.length === 0;
+
+    var isFirstFrame = seenDone === null;
+    var nextSeen = {};
+    var html = '';
+    tasks.forEach(function (t) {
+      var done = t.status === 'completed' || t.status === 'failed';
+      if (done) nextSeen[t.id] = true;
+      var fresh = done && !isFirstFrame && seenDone && !seenDone[t.id];
+      var sub = '', meta = '', time = '', dotClass = t.status;
+
+      if (t.status === 'pending') {
+        time = fmtDur(nowSec() - t.created_at);
+        sub = '排队中';
+        meta = formatParams(t);
+      } else if (t.status === 'running') {
+        time = fmtDur(nowSec() - t.created_at);
+        sub = '生成中';
+        meta = formatParams(t);
+      } else if (t.status === 'completed') {
+        time = fmtDur(t.finished_at - t.created_at);
+        sub = '已完成';
+        meta = formatParams(t);
+      } else {
+        time = fmtDur(t.finished_at - t.created_at);
+        sub = t.error || '失败';
+      }
+      html += '<div class="t-item ' + esc(t.status) + (fresh ? ' fresh' : '') + '">' +
+              '<span class="t-dot ' + esc(dotClass) + '"></span>' +
+              '<span class="t-main">' +
+              '<div class="t-prompt">' + esc(t.prompt) + '</div>' +
+              '<div class="t-sub">' + esc(sub) + '</div>' +
+              (meta ? '<div class="t-meta">' + meta + '</div>' : '') +
+              '</span>' +
+              '<span class="t-time">' + time + '</span></div>';
+    });
+    elWrap.innerHTML = html;
+    seenDone = nextSeen;
+  }
+
+  var es = new EventSource('/events');
+  es.addEventListener('state', function (e) {
+    try {
+      var snap = JSON.parse(e.data);
+      clockOffset = snap.server_time - Date.now() / 1000;
+      lastSnap = snap;
+      render();
+    } catch (err) { /* 坏帧丢弃，等下一条 */ }
+  });
+  es.onerror = function () { elOffline.hidden = false; };
+  es.onopen = function () { elOffline.hidden = true; };
+
+  // 有 pending/running 时整卡重渲染走字，静止态零 DOM 写
+  setInterval(function () {
+    if (!lastSnap) return;
+    var hasActive = (lastSnap.tasks || []).some(function (t) {
+      return t.status === 'pending' || t.status === 'running';
+    });
+    if (hasActive) render();
+  }, 1000);
+})();
+</script>
+</body>
+</html>

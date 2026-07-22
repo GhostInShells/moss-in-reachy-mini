@@ -19,10 +19,6 @@ import asyncio
 import logging
 import sys
 from pathlib import Path
-<<<<<<< HEAD
-from typing import Callable
-=======
->>>>>>> 82cc5c2 (fix:moshi editor&state prompt)
 
 import aiohttp
 import qasync
@@ -203,6 +199,22 @@ def build_moshi_channel(
 
     _log = logging.getLogger("moshi")
 
+    _SHARED_DISCIPLINE = """\
+## 全局铁律（所有状态生效）
+
+**1. 禁止输出系统标签。** `<result>`、`<observe>`、`<command-result>` 是系统内部\
+响应格式，不是你（AI）能生成的 CTML 命令。你只能输出 `<channel:command args.../>`\
+格式的命令，或自然语言。不确定某标签能不能输出 → 就不要输出。
+
+**2. 错误不是装饰。** 如果上一条系统消息中出现 Error / INTERPRET_ERROR / FAILED /\
+Stop at Exception，说明上一条命令没有全部成功。此时：简短说"刚才的命令没成功"，\
+然后重新执行失败的操作。不要装作没事继续往下说。
+
+**3. 状态看系统，不看自己。** 你说了"切到备课" ≠ 你在备课态。只有系统返回\
+"started current state 'xxx'" 才算切过去。没看到 "已加载「X」" 就是课程没加载——\
+不要编造课程内容，先 load_course。
+"""
+
     def _read_state(name: str) -> str:
         try:
             if not states.exists(f"{name}.md"):
@@ -332,7 +344,9 @@ def build_moshi_channel(
 
     # ── 剧情投影助手（状态 context 复用）──
     def _discipline(name: str) -> Message:
-        return Message.new("moshi_state", name=name).with_content(_read_state(name))
+        return Message.new("moshi_state", name=name).with_content(
+            _SHARED_DISCIPLINE + "\n" + _read_state(name)
+        )
 
     async def _overview() -> Message:
         # 概况（渲染视图）：name 即展示名，knowledge 从 _load_course 加载。
@@ -580,6 +594,16 @@ def build_moshi_channel(
 
     # browse 子 channel：网页窗遥控器（frame 树的根在 window 手里）
     channel.import_channels(build_browse_channel(window))
+
+    # M1: switch_state 切态后自动 Observe，防止 AI 切完就停
+    _orig_materialize = channel.materialize
+
+    def _patched_materialize(container):
+        runtime = _orig_materialize(container)
+        runtime._switch_state_command._always_observe = True
+        return runtime
+
+    channel.materialize = _patched_materialize
 
     return channel
 
