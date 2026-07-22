@@ -9,14 +9,10 @@ description: M1 语音链路总纲（一个月）：T2 单人绑定（常开近�
   A1 A2 A3 F1 F2，并为 T4 跟随渲染供给语义段 ASR 契约。
 milestone: M1
 priority: P0
-status: in-progress
-status_note: F1 开口让位 2026-07-16 落地：SPEECH_STARTED incomplete impulse 提强度(AUDIO_BARGE_IN_STRENGTH=200)修复防守
-  attention 3s 保护窗内插话被压制，真机 TTS 播放中插话 +18~22ms 停声；句中 backchannel 07-15 收窄恢复已记录。语音全栈
-  07-16 移植到 show_moshi 无机体 mode（per-mode emotion_chan 关机体标签 + 挂 identity 通道 + 单轨 env），契约② 增右 Option
-  PTT，真机验证进行中。打断队头阻塞（wheel TTS clear 不传导）07-16 修复真机过（停下确认 13s→1.4s）；垫话 5 大桶收敛
-  默认开；应和/问候丰富化落地。F2 委托/驱动模式未做，宿主形态评审点保留
+status: completed
+status_note: M1 演示冲刺目标全部交付(T2/T3/基3/F1+show_moshi移植),底层实现已被 hearing-architecture 架构重构完整替代;剩余F2/驱动模式另起独立feature
 title: M1 Voice Track
-updated: '2026-07-16'
+updated: '2026-07-21'
 ---
 
 # M1 Voice Track

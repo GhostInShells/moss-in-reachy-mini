@@ -5,11 +5,11 @@ description: 契约② 逻辑静音闸门从 listener 前移到 audio_capture �
   listener 侧闸门, 竞态按类别消灭。
 milestone: m1-voice-track
 priority: P1
-status: in-progress
-status_note: '闸门前移实现落地: mic_gate.py 三态机 + gated transport + listener 事件驱动 flush +
-  mic_key 删除, 待双进程集成实测'
+status: completed
+status_note: '双进程集成实测通过: 三态切换正常(常开/PTT/静音), mute flush 正确 EOF, interaction state 正确翻转,
+  旧 mic_key 删除确认, 无报错。验收日期 2026-07-19。'
 title: 麦克风闸门前移 — mic_key 并入 audio_capture, 静音即断流
-updated: '2026-07-17'
+updated: '2026-07-19'
 ---
 
 # 麦克风闸门前移 — mic_key 并入 audio_capture, 静音即断流

@@ -3,12 +3,13 @@ title: Dual Ghost Debate
 status: in-progress
 priority: P2
 created: 2026-06-23
-updated: 2026-06-26
+updated: 2026-07-19
 depends:
 - dual-ghost-live-show
 description: 铁头 x 清寒辩论台。复用 Dual Ghost Live Show 的 chatroom P2P 基础设施，
   铁头挂载 jetarm 机械臂（正方），清寒挂载 xgo 机械狗（反方）。
   消息聚合在接收端 Nucleus 完成——head/body/flush 协议，chatroom 保持无状态。
+  v1 已完成（head/body/flush + aff/neg mode）；下一阶段：xgo/jetarm 配合语义动作联调。
 ---
 
 # Dual Ghost Debate
@@ -151,3 +152,11 @@ uv run moss-run-ghost qinghan --mode neg
 - **修改 admirer/beloved 支持辩论** — 绑死两个主题，不能同时运行恋爱秀和辩论
 - **创建 ghost 映射目录** — mode 在命令行指定，映射目录多余
 - **禁止 pee 动作** — 辩论中撒尿表达蔑视是合理的肢体语言，不应禁止
+
+## Next Phase: xgo/jetarm 语义动作配合
+
+v1 已验收通过。后续优化方向：
+
+- **xgo（清寒/反方）**：8 个动作映射已定义，需验证 LLM 在辩论上下文中选择动作的准确性，调优情境-动作对应关系
+- **jetarm（铁头/正方）**：机械臂动作语义映射待定义，与 xgo 动作形成辩论肢体语言对位
+- **双方配合**：jetarm 和 xgo 动作在辩论节奏中的协调——动作不应互相打断，需在 send→TTS→动作的时序中自然穿插
