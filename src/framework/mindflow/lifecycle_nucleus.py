@@ -5,7 +5,9 @@
 与 GreetingNucleus 的关键区别:
 - 过大脑(LLM 自己想说什么),不用固定词池
 - 走正常仲裁(竞争失败就闭嘴),不直发 shell
-- 事件情境注入 fact:核在产 impulse 时动态拼时段/日期语义/睡了多久/开机异常等运行时事实
+- 事件情境注入 fact:核在产 impulse 时拼睡了多久/开机异常等一次性事件事实。
+  稳态环境事实(时间/日期/运行时长)已拆入 EnvironmentChannel(context_messages),
+  经 Shell → moss_dynamic 每帧注入,不混在 woke impulse 里。
 
 v1: 仅 woke kind。__aenter__ 内直接 add_signal 自触发,走正常 signal→impulse 通路。其余 kind(bored/sleeping/shutting_down)是
 枚举扩展,加一行 LifecycleConfig 表项即可。
@@ -53,37 +55,6 @@ KIND_WOKE = "woke"
 # ---------------------------------------------------------------------------
 
 
-def _fact_time_of_day(now: datetime | None = None) -> str:
-    """时段陈述:口语 12 小时制,如「现在是晚上9点多」"""
-    now = now or datetime.now()
-    h = now.hour
-    if h < 5:
-        period = "凌晨"
-    elif h < 9:
-        period = "清晨"
-    elif h < 12:
-        period = "上午"
-    elif h < 14:
-        period = "中午"
-    elif h < 18:
-        period = "下午"
-    elif h < 23:
-        period = "晚上"
-    else:
-        period = "深夜"
-    clock = h % 12 or 12
-    return f"现在是{period}{clock}点多"
-
-
-def _fact_date_semantic(now: datetime | None = None) -> str:
-    """日期语义:星期几 + 工作日/周末,如「今天是周一,工作日」"""
-    now = now or datetime.now()
-    names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-    weekday = names[now.weekday()]
-    category = "工作日" if now.weekday() < 5 else "周末"
-    return f"今天是{weekday},{category}"
-
-
 _last_alive_file: Path | None = None
 
 
@@ -114,8 +85,8 @@ def _fact_boot_anomaly(now: datetime | None = None) -> str | None:
     return None
 
 
-# 按注册顺序依次拼入 fact,加新情境 = 写一个函数 + 在这列表里加一行
-_EVENT_FACTS = [_fact_time_of_day, _fact_date_semantic, _fact_sleep_gap, _fact_boot_anomaly]
+# woke 一次性事件事实。稳态环境事实(时间/日期/运行时长)已拆入 EnvironmentChannel。
+_EVENT_FACTS = [_fact_sleep_gap, _fact_boot_anomaly]
 
 
 def _assemble_event_facts(now: datetime | None = None) -> list[str]:
@@ -164,7 +135,7 @@ class _LifecycleEntry(BaseModel):
     )
     fact: str | list[str] = Field(
         default="",
-        description="作为 percept 灌给大脑的事实陈述。列表则随机抽。时段由核动态追加。",
+        description="作为 percept 灌给大脑的事实陈述。列表则随机抽。事件事实(睡眠/异常)由核动态追加。",
     )
 
 
@@ -280,7 +251,7 @@ class LifecycleNucleus(Nucleus):
             return None
 
         # 事实 percept 驱动思考 + hint 塑形语气 + effort 建议强度。
-        # 事件情境(时段/日期语义等)是运行时事实,由核动态注入,不烧进静态 yml。
+        # 事件事实(睡眠/异常)由核动态注入,稳态环境事实由 Environment perspective 每帧提供。
         hint = _pick_random(entry.hint)
         parts = []
         base = _pick_random(entry.fact or meta.kind).rstrip("。")

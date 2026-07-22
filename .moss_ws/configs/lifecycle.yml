@@ -1,6 +1,6 @@
 # LifecycleNucleus 反应表 — kind → {hint, effort, fact}
 # hint / fact 支持单字符串或列表(列表则随机抽)。effort 留空即默认。
-# 事件情境(时段/日期/睡了多久等)由核自动注入 fact,不用写进这里。
+# 事件情境(睡了多久/开机异常)由核自动注入 fact,不用写进这里。
 entries:
   woke:
     hint:
