@@ -7,6 +7,7 @@ opening_logos CTML。分类失败/超时/关闭 → 回退中性模板。桶数�
 from __future__ import annotations
 
 import random
+from xml.sax.saxutils import escape, quoteattr
 
 from ghoshell_moss.contracts.cache import Cache
 from ghoshell_moss.contracts.configs import ConfigStore
@@ -73,7 +74,8 @@ class BucketReactionPolicy(ReactionPolicy):
         emoji = self._pick_no_repeat(f"{code}:emoji", bucket.get("emojis", []))
         if not emoji:
             return phrase
-        return f'<{_EMOTION_CHAN}:emotion emoji="{emoji}"/>{phrase}'
+        return f'<{self._emotion_chan}:emotion emoji={quoteattr(emoji)}/>{escape(phrase)}'
+
 
     def _fallback(self) -> str:
         fillers = self._conf().fallback_fillers

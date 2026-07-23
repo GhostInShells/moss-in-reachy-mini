@@ -1,7 +1,7 @@
-# policy 层:第一反应分类与打磨机制(议题 7 定稿, 2026-07-19)
+# policy 层:第一反应分类与打磨机制(议题 7 定稿, 2026-07-19; §3 定稿 2026-07-22,修订 2026-07-23)
 
 > 本文记录结论**和看懂结论所需的背景**。读完不应该需要再问"为什么"。
-> 注意:桶维度部分是**倾向方案,未定稿**(见 §3),接口设计保证换方案只换实现。
+> 桶维度已定稿(§3):维持 1D-7 桶,二维方案数据不支持、暂缓。
 
 ## 0. 这个议题在说什么
 
@@ -41,26 +41,52 @@ policy 层是打磨区:垫话、表情、应和词、热词——要反复调的
 ——清理池子的事,不是换架构的事。方案B 不封死:作为可替换实现,
 拿同一套 eval 跑分对比,用数据裁决。
 
-## 3. 倾向②(未定稿):二维桶——类型 × 情绪
+## 3. 结论②(2026-07-22 定稿,2026-07-23 修订):维持一维 7 桶,二维暂缓
 
 一维的病,具体例子:"怎么办啊,我电脑坏了"——按类型是**求助提问**
 (垫话该"我看看啊"),按情绪是**着急**(表情该关切)。一维必须二选一,
 扔哪个桶都丢一半。病根:一个标签装不下两个正交事实。
 
-二维恰好对的论证:分类器的产出物本来就是**两样**,各依赖不同输入特征——
+二维方案的论证:分类器产出两样东西——
+- **垫话说什么** ← 话语**类型**(INQUIRY/DIRECTIVE/SHARING/SOCIAL,4 档)
+- **表情什么样** ← **情绪**(POS/NEG/NEUTRAL/SURPRISED,4 档)
+- 4×4=16 组合,一次模型调用吐双标签,池子只维护 4+4=8 份。
 
-- **垫话说什么** ← 话语**类型**(提问/夸奖/闲聊/惊叹,4-5 档)
-- **表情什么样** ← **情绪**(积极/消极/平静/激动,3-4 档)
+**2026-07-22 评测裁决:二维暂缓,维持一维 5 桶。**
 
-每个输出配一个分类维度,恰好二维;不三维——没有第三个产出物需要它。
+评测设计:115 条标注语料,3 模式(1D-5/1D-23/2D)× 2 模型(qwen2.5:1.5b/3b)。
 
-- 组合覆盖:4×4=16 种反应,池子只维护 4+4=8 份(组合爆炸站在维护方)。
-- 分类成本不变:一次小模型调用吐双标签;超时兜底=中性类型+平静情绪模板。
-- yml 留**组合覆写表**:怪组合(如"夸奖+消极"=阴阳怪气)可人工指定专门
-  反应,不覆写走默认拼装。
+| | 1D-5桶 | 1D-23桶 | 2D-Type | 2D-Emotion | 2D-Joint |
+|---|---|---|---|---|---|
+| **1.5b** | 59.1% p50=278ms | 65.2% p50=348ms | 47.8% | 62.6% | 36.5% |
+| **3b** | 80.9% p50=401ms | 80.9% p50=520ms | 67.0% | 75.7% | 55.7% |
 
-**未定稿的含义**:实际打磨中若发现二维仍不够/过度,换回一维或换生成式,
-只改 policy/reaction/ 内实现与 yml,核与管道零改动。
+发现:
+
+1. **3b 全面碾压 1.5b**(1D-5 从 59%→81%),延迟仍可接受(p50 401ms)。
+   1D-5 + 3b 是当前最优解。
+2. **2D 联合准确率远低于 1D**(3b: 55.7% vs 80.9%)。拆开看情绪维尚可(75.7%),
+   类型维拖后腿(67.0%)。
+3. **类型维的两个硬伤**:SOCIAL 几乎全军覆没(1.5b 0/20, 3b 6/20),模型倾向把
+   寒暄/附和误判为 SHARING。SURPRISED 情绪也很难(1.5b 1/10, 3b 3/10)。
+4. **23 细桶在 3b 上没比 5 桶好**(都是 80.9%),强模型下粗桶粒度已够。
+
+裁决:维持一维 5 桶(WORK/POS/NEG/WOW/SOCIAL)。二维方案的代码资产
+
+**2026-07-23 修订:扩至 7 桶,WORK 拆 DO+ASK,新增 EVAL 认知表态桶。**
+
+优化 desc/egs 后,qwen2.5:3b 在 1D-7 达 93.0%(107/115,p50~260ms),与 1D-6 持平。
+7 桶方案采纳理由:准确率不降,SOCIAL 桶边界更干净(不再混入 AGREE 类表态),
+EVAL 桶为认知判断提供专用垫话("嗯…有道理"/"我明白你的意思"),比归入 SOCIAL
+的通用语气词("诶"/"在呢")更贴切。剩余 8 条错例多为标注歧义("没有你我可怎么办
+呀"标注 POS 但字面读 NEG)或"帮我查""是不是"类关键词歧义,3b 层面难以根除。
+
+生产配置:`reaction_buckets.yml`(7 桶 DO/ASK/POS/NEG/EVAL/WOW/SOCIAL)、
+`reaction_classifier.yml`(model: qwen2.5:3b, timeout: 0.8s)、
+`dataset.py`(C7_MAP, AGREE→EVAL)。评测脚本 `--mode 1d-7`。
+(classifier_2d.py / qwen_2d.py / reaction_buckets_2d.yml)保留在仓库中,
+若将来解决 SOCIAL/SHARING 混淆问题可快速复活。换方案只改 policy/reaction/
+内实现与 yml,核与管道零改动。
 
 ## 4. 结论③:热改 = 文件修改时间检查
 
@@ -72,8 +98,9 @@ asr_hotwords.yml),代码不含词。
 
 ## 5. 结论④:评测收编
 
-- filler_bucket_eval 收编进 policy/reaction/eval/;标注集按二维打标,
-  一条命令出**两维各自准确率 × p50/p90 延迟**报表——换分类器/改桶定义
+- filler_bucket_eval 留在 `.moss_ws/scripts/filler_bucket_eval/`(运维资产,不进 framework 包);
+  标注集按 23 细桶打标,支持三种模式(`--mode 1d-7` / `--mode 1d-23` / `--mode 2d`),
+  一条命令出**准确率 × p50/p90 延迟**报表——换分类器/改桶定义
   后跑一下即知好坏。
 - 垫话人工盲评清单 + "打脸率"抽样(垫话与正式回复矛盾)。
 - 应和词/垫话禁含停止热词子串的守卫测试随词池迁入(防 TTS 回声漏回
@@ -103,39 +130,41 @@ asr_hotwords.yml),代码不含词。
 
 ### 6.1 第一反应分类(reaction)
 
-**现状代码(你的迁移源,全在一个文件里)**:
-`src/framework/mindflow/filler_audio_nucleus.py`
+**当前代码**(已从旧 `filler_audio_nucleus.py` 迁出,旧文件已删):
 
-- `FILLER_BUCKETS`(约 99 行起):现行 5 桶 WORK/POS/NEG/WOW/SOCIAL,
-  每桶四个字段——`desc`(给小模型看的判别说明)、`egs`(few-shot 例句)、
-  `emojis`(表情池)、`phrases`(垫话池)。**这个 dict 就是未来的
-  buckets.yml,字段结构可直接平移**(改二维桶时拆成类型维+情绪维,§3)。
-- `_build_classify_system()`:桶定义拼 system prompt 的方法,平移进新分类器。
-- Ollama 调用参数(约 64-73 行,全部 env 可覆盖):
-  - 模型 `qwen2.5:1.5b` —— **选型有历史**:23 细桶实测准确率仅 38%,收敛到
-    5 桶达 59%;3b 更准(9 桶 64%)但 p50 ~500ms 超预算,不取。速度数据:
-    预热后 p50 ~270ms / p90 ~325ms。改桶数前先跑评测,别凭感觉加桶。
-  - 硬超时 **0.6s**:超时即回退随机模板(中性垫话),绝不拖慢链路。
-    这条军规不许放松——垫话是来掩盖延迟的,自己变成延迟就本末倒置。
-  - `keep_alive=30m` 保活:冷启动正好砸在要掩盖的场景上,必须常驻内存。
-  - `FILLER_QWEN=0` 可整体关闭,纯走随机模板(A/B 或离线用)。
-- 分类调用时序:**锁外异步**(`run_in_executor`),绝不能在感知事件循环上
-  同步等 HTTP——这是框架并发约束,新实现照抄此模式。
-
-**目标位置**:`src/framework/hearing/policy/reaction/`
-(classifier.py = `ReactionClassifier(ABC): text → (type, emotion)`;
-qwen_ollama.py = 现实现平移;buckets.yml = 桶定义/例句/池全进数据)。
+- **库代码**:`src/framework/mindflow/hearing_nucleus/policy/reaction/`
+  - `classifier.py` — `ReactionClassifier(ABC)`: text → 桶 CODE,永不生成文本
+  - `qwen_ollama.py` — `QwenReactionClassifier`: Ollama 实现 + `build_classify_system()`
+    从桶 desc/egs 动态拼 system prompt
+  - `policy.py` — `BucketReactionPolicy`: 分类→查桶→渲染 opening_logos CTML
+  - `classifier_2d.py` / `qwen_2d.py` — 二维分类器(暂缓,保留以备复活,§3)
+- **数据**:`.moss_ws/configs/hearing/`
+  - `reaction_buckets.yml` — 7 桶(DO/ASK/POS/NEG/EVAL/WOW/SOCIAL),
+    每桶 desc/egs/emojis/phrases + fallback_fillers
+  - `reaction_classifier.yml` — 分类器连接参数(enabled/url/model/timeout/keep_alive)
+  - `reaction_buckets_23.yml` / `reaction_buckets_2d.yml` — 23 细桶/二维桶(eval 用)
+- **模型**:qwen2.5:3b(生产),1.5b(低配降级)。
+  **选型有历史**:1.5b 在 23 细桶仅 38%,收敛到 5 桶 59%;
+  2026-07-22 重测 3b 在 1D-5 桶达 80.9%(+22pp),p50 401ms。
+  2026-07-23 优化 desc/egs 后 1D-7 达 93.0%(p50~260ms)。改桶/换模型前先跑 eval。
+- **硬超时 0.8s**(3b p50~260ms 留足余量):超时回退中性模板,绝不拖慢链路。
+- **keep_alive=30m** 保活:冷启动 ~9s 正好砸在要掩盖的场景上,必须常驻。
+- **分类器开关**:`ReactionClassifierConfig.enabled = false` 可整体关闭,纯走随机模板。
+  原四个 `FILLER_*` env 已退役,配置收编进 ConfigStore。
+- **并发约束**:分类调用在 `run_in_executor` 线程里跑,绝不在感知事件循环上同步等 HTTP。
 
 **你对外的唯一接口**(核只认这个,别的都是你的内政):
 
 ```python
-filler_policy.render(text: str) -> opening_logos: str
+filler_policy.render(text: str, *, speaker: str = "") -> opening_logos: str
 # 返回形如 '<reachy_mini:emotion emoji="🧐"/>我看看哈，'
 # —— emotion CTML 在前(触发表情动作),垫话文本在后(被 TTS 发声)
+# speaker 非空时前置 <identity:pin name="X"/> 把说话人钉进关注池
 ```
 
-桶几维、用不用桶、换生成式,核零感知。二维桶是**倾向方案未定稿**(§3),
-你实测后可以改——只要 render 签名不变。
+桶几维、用不用桶、换生成式,核零感知。桶维度已定稿为 1D-7(§3),
+二维方案暂缓但代码资产保留(classifier_2d.py / qwen_2d.py / reaction_buckets_2d.yml),
+将来解决 SOCIAL/SHARING 混淆后可快速复活——只要 render 签名不变。
 
 **硬约束(每条都有事故背书)**:
 
@@ -150,9 +179,9 @@ filler_policy.render(text: str) -> opening_logos: str
 4. 分类器**只选桶代号,永不生成文本**——判错顶多语气略偏,不会穿帮。
    这是方案 A 对方案 B(生成式)的根本安全优势,换实现时不得破坏。
 
-**评测**:`.moss_ws/scripts/filler_bucket_eval` 是现成工具(标注集+跑分),
-收编进 policy/reaction/eval/ 后按二维打标。改桶/换模型的裁决标准 =
-两维准确率 × p50/p90 延迟报表,不靠感觉。
+**评测**:`.moss_ws/scripts/filler_bucket_eval` 是现成工具(标注集+跑分,
+支持 `--mode 1d-7` / `--mode 1d-23` / `--mode 2d` 三种模式)。
+改桶/换模型的裁决标准 = 准确率 × p50/p90 延迟报表,不靠感觉。
 
 ### 6.2 停止词与 ASR 热词
 
@@ -165,10 +194,10 @@ filler_policy.render(text: str) -> opening_logos: str
 | ①停止词(硬停口令) | `.moss_ws/apps/sensors/listener/config.py` `_FAST_COMMAND_STOP_WORDS` | 九词:立刻停下/立即停下/马上停下/快停下/停下/别说了/不要说了/先停/闭嘴 | `policy/stop_words.yml` |
 | ②ASR 热词(识别提示) | 同文件 `_PROJECT_HOTWORDS` + env + 已注册人名 | 莫斯/MOSS/Ghost/CTML/Reachy… 喂给 funasr/volcengine 降低专名误识别 | `policy/asr_hotwords.yml` |
 
-**①的现状流程**(要理解才能迁):listener 进程在 partial 上做归一化子串
-匹配(去标点空白后 `in` 判断),命中即发 fast_command 信号;ghost 侧
-`src/framework/mindflow/fast_command_nucleus.py` 的 `FAST_COMMANDS` 表把
-"stop" 映射为 FATAL 打断 + 随机确认语(好。/好的。/OK。/收到。/嗯,停了。)。
+**①的现状流程**(已从旧 `fast_command_nucleus.py` 迁出,旧文件已删):
+listener 进程在 partial 上做归一化子串匹配(去标点空白后 `in` 判断),
+命中即发 fast_command 信号;ghost 侧 HearingNucleus 将 "stop" 映射为
+FATAL 打断 + 随机确认语(好。/好的。/OK。/收到。/嗯,停了。)。
 
 **新架构的变化**:匹配从 listener 进程**移进耳核**(HearingNucleus 看
 partial 流,词表问 policy 层拿)→ 命中调 `port.meta_command`。于是改停止词
@@ -211,20 +240,23 @@ yml 会出现两份真相)。**停止词也并入 ASR 热词提示**(运行时�
 
 ### 6.3 应和词池(interject words)
 
-**现状代码**:词池与渲染在 `src/framework/mindflow/filler_audio_nucleus.py`:
+**当前代码**(已从旧 `filler_audio_nucleus.py` 迁出,旧文件已删):
 
-- `BACKCHANNEL_WORDS`(约 52 行):嗯。/嗯嗯。/对。/是的。/嗯哼。/哦。/
-  这样啊。/然后呢?/嗯,你说。/我在听。/有意思。/真的呀?/哈哈。/原来如此。
-- `BACKCHANNEL_EMOTIONS`:neutral/comfort/tender——只取"专注倾听者"软档
-  语气,避开 excited/angry 过火情绪(经火山 voice schema 逐句生效)。
+- **库代码**:`src/framework/mindflow/hearing_nucleus/policy/interject/policy.py` —
+  `WordPoolInterjectPolicy`(decide + reset,话轮结束清节奏窗)。
+- **数据**:`configs/hearing/interject_words.yml` — 词池 + 情感档 + 节奏窗参数。
+- 词池示例:嗯。/嗯嗯。/对。/是的。/嗯哼。/哦。/这样啊。/然后呢?/
+  嗯,你说。/我在听。/有意思。/真的呀?/哈哈。/原来如此。
+- 情感档:neutral/comfort/tender——只取"专注倾听者"软档语气,
+  避开 excited/angry 过火情绪(经火山 voice schema 逐句生效)。
 - 防连抽:`_pick_no_repeat` 独立 key,同一个词不连续抽中。
 
-**节奏逻辑现状**在 listener 进程 `_BackchannelPacer`(本句有声 3~5s 均匀
-随机首触发,之后 6~10s 随机重触发;非聆听态不触发)。**新架构里节奏判断
-移进 policy 层**:耳核从 partial 流推导"用户已连续说 N 秒"(partial 停发
-=沉默,不会在安静里应和),把时长+ghost 状态交给
-`policy/interject/policy.py` 决策——是否应和、用哪个词。词池进
-`policy/interject/words.yml`。
+**节奏逻辑**(已从 listener 进程 `_BackchannelPacer` 迁入 policy 层):
+耳核从 partial 流推导"用户已连续说 N 秒"(partial 停发=沉默,不会在
+安静里应和),把时长+ghost 状态交给 `WordPoolInterjectPolicy` 决策——
+是否应和、用哪个词。节奏参数(本句有声 3~5s 均匀随机首触发,
+之后 6~10s 随机重触发;非聆听态不触发)在 `interject_words.yml`
+可调。词池进 `configs/hearing/interject_words.yml`。
 
 **你对外的接口**:耳核问你"现在要不要应和",你答(是/否, 词)。决策输入
 = 说话时长 + ghost 自身状态(在 ghost 进程内直接读,不跨进程)。出声路径
@@ -248,3 +280,33 @@ yml 会出现两份真相)。**停止词也并入 ASR 热词提示**(运行时�
 - 守卫测试(热词子串)与评测(桶准确率×延迟)是改动的裁决者,不靠人肉判断;
 - 你的改动永远不需要碰 capture/recognize/nuclei 三层与 wheel——
   如果发现需要碰,说明分层被破坏了,先停下来和架构负责人对齐。
+
+---
+
+## 7. 已知问题（2026-07-23，均属 wheel 侧）
+
+### 7.1 say_partial 不接受 emotion 参数
+
+`ghoshell_moss.core.speech.speech_module.py` 的 `say_partial` 签名只有
+`voice` / `as_default` / `tone`，没有 `emotion`。当前变通：
+
+- 项目侧 `WordPoolInterjectPolicy._render()`（`policy/interject/policy.py:60`）
+  把 emotion 塞进 `voice` dict 传递：`<say voice:dict="{'emotion': 'happy'}">word</say>`
+- 功能上能工作，voice dict 会被透传到 TTS 层
+- 终态应在 wheel 侧给 `say` / `say_partial` 加 `emotion` 参数，
+  再清理项目侧的 voice dict stash
+
+### 7.2 CTML emoji 解析偶发报错
+
+`BucketReactionPolicy._render_bucket()` 产出的
+`<reachy_mini:emotion emoji="🤔"/>` 经 Impulse.logos 进入 wheel CTML
+解释器时，底层 `xml.sax` (expat) 解析器偶发抛 `SAXParseException`，
+触发 `InterpretError("CTML parse fatal error: …")`。
+
+- 发生在 wheel 侧 `ghoshell_moss.core.ctml.token_parser.CTMLSaxHandler`
+- **不影响分类**：分类正确、桶命中正确，仅在 CTML 解析阶段报错，
+  垫话文本和表情动作可能因此被丢弃
+- 根因未定位，怀疑与 expat 处理特定 emoji 码点或 SAX 的 `_parse_attr`
+  fallback 路径（`literal_eval` 对 emoji 抛 SyntaxError 后返回原字符串）
+  有关
+- 归属 wheel，项目侧无需处理

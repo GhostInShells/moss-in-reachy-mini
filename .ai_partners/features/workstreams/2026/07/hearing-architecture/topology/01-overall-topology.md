@@ -115,8 +115,8 @@ mic-key-retirement、deliberate-speech-model 四轮重构后的实际物理拓�
 │                                                                              │
 │  policy/（★打磨区★, 数据驱动, 499 行）:                                        │
 │    contracts.py — ReactionPolicy / InterjectPolicy / StopWordMatcher ABC      │
-│    reaction/ — BucketReactionPolicy（5 桶: WORK/POS/NEG/WOW/SOCIAL）           │
-│                + QwenReactionClassifier（Ollama Qwen 2.5 1.5b, 0.6s 超时）    │
+│    reaction/ — BucketReactionPolicy（7 桶: DO/ASK/POS/NEG/EVAL/WOW/SOCIAL）           │
+│                + QwenReactionClassifier（Ollama Qwen 2.5 3b, 0.8s 超时）    │
 │    interject/ — WordPoolInterjectPolicy（说 N 秒后随机应和, 防连抽）           │
 │    stop_words.py — SubstringStopWordMatcher（归一化去标点子串匹配）            │
 │    config.py — 4 ConfigType, yml 留 .moss_ws/configs/hearing/                │

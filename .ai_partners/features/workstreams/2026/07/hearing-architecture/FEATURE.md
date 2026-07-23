@@ -14,9 +14,15 @@ status_note: '阶段5 收尾: listener app 零 env(LISTENER_ROLES/ASR_BACKEND/AS
   根治方案是声纹预筛,见 §Unresolved);FunASRConfig.hotwords 死字段删,hotwords 走
   构造器注入,协议边界 join。listener 30 绿 + hearing/mindflow 147 绿。死代码删除链
   执行完成(2026-07-21):PR#40 合入后 mic_hub.py(566 行)+ framework/listener/
-  整包(12 文件 308K)删除,零死单测。待: 阶段5 真机复测 + 阶段4 eval Ollama 实跑。'
+  整包(12 文件 308K)删除,零死单测。
+  阶段4 eval 完成(2026-07-23):1D-6+3b 基线 86.1%→优化 desc/egs→93.0%;
+  1D-7(DO/ASK/POS/NEG/EVAL/WOW/SOCIAL)同样 93.0%(design/reaction-policy.md
+  §3 定稿),采纳 7 桶;生产模型 qwen2.5:3b,部署于 192.168.1.14:11434(p50~260ms)。
+  阶段5 真机复测完成(2026-07-22):lynn show_moshi 全桶+边缘 case 分类正确,
+  POS 玩闹/WOW 居然/NEG 无奈/SOCIAL 词穷/EVAL 表态均准确命中。已知两个非 reaction 问题:
+  say_partial() 不接受 emotion 参数、CTML emoji 解析报错(内容解析层,不影响分类)。'
 title: Hearing Architecture
-updated: '2026-07-21'
+updated: '2026-07-22'
 ---
 
 # Hearing Architecture
@@ -87,7 +93,7 @@ updated: '2026-07-21'
 - `design/recognize-pipeline.md` — 议题6 定稿:HearingPipeline(含背景:topic
   与流的区别、回声防御为何整体删除、taps 机制为何取消、等价性验证方案)。
 - `design/reaction-policy.md` — 议题7 定稿:policy 层落法(含背景:"意图识别"
-  正名第一反应分类、桶+池 vs 生成式对比、二维桶论证——**桶维度未定稿**)。
+  正名第一反应分类、桶+池 vs 生成式对比、二维桶论证——**1D-7 已定稿**)。
   §6 是**交接指南**:第一反应分类/热词/应和词池三块将交给专人打磨,该节
   自成一体(现状代码位置、目标位置、对外接口、硬约束与事故背书、评测),
   接手人从 §6 读起即可上手。
@@ -142,7 +148,7 @@ updated: '2026-07-21'
 - **【议题7 定稿】policy 层落法**:"意图识别"正名**第一反应分类(reaction)**——
   它不路由功能,只决定 LLM 回答前那一声反应的语气;架构维持桶分类+人工词池
   (用户原始设计:延迟有界、口吻可控、可测;生成式作为可替换实现走 eval 数据
-  裁决,"打脸"病根在池里混进有内容的句子,非桶太少);桶维度**倾向二维但未定稿**
+  裁决,"打脸"病根在池里混进有内容的句子,非桶太少);桶维度**1D-7 已定稿**
   (类型维管垫话、情绪维管表情——两个产出各配一维,恰好二维;4+4 份池覆盖 16 组合,
   一次调用吐双标签延迟不变);对核接口 render(text)→opening_logos 稳定,换桶方案
   =换 policy 内实现,核零感知。数据经 ConfigStore 读取并缓存(类型化 ConfigType
@@ -272,9 +278,9 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
 
 标记时间:2026-07-20,阶段5 收尾。
 
-### 阶段4 policy 抽离完成(2026-07-19,代码全绿,eval 待 Ollama 实跑)
+### 阶段4 policy 抽离完成(2026-07-19 代码全绿, 2026-07-23 eval 完成: 1D-7 93.0%)
 
-**落地物**(库代码 `src/framework/hearing/policy/`,数据 `.moss_ws/configs/hearing/`,eval `.moss_ws/scripts/filler_bucket_eval/`):
+**落地物**(库代码 `src/framework/mindflow/hearing_nucleus/policy/`,数据 `.moss_ws/configs/hearing/`,eval `.moss_ws/scripts/filler_bucket_eval/`):
 
 - `contracts/policy.py` — 五契约 ABC:StopWordMatcher.match /
   InterjectPolicy.decide + reset(2026-07-19 加,话轮结束清节奏状态) /
@@ -298,18 +304,18 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
   分类器用 stub 不依赖 Ollama;tests/hearing 共 78 绿。
 - eval 收编:`.moss_ws/scripts/filler_bucket_eval/` 从死的 filler_audio_nucleus
   转向评**活 policy 层**——ConfigStore(经 Environment.find_workspace_path 发现)读
-  实盘 reaction_buckets.yml + 生产同款 QwenReactionClassifier,23 细桶标注按 C5_MAP
+  实盘 reaction_buckets.yml + 生产同款 QwenReactionClassifier,23 细桶标注按 C7_MAP
   归一,20s eval
   超时(量分类器质量本身、延迟单独成轴),输出准确率/分桶/混淆对/p50p90max/错例,
-  带 C5_MAP↔实盘桶漂移守卫。离线核对:5 桶零漂移、115 条数据集正常加载;
-  端到端 classify 待本地 Ollama 实跑。
+  带 C7_MAP↔实盘桶漂移守卫。离线核对:7 桶零漂移、115 条数据集正常加载;
+  端到端 classify 已完成(2026-07-23): 1D-7 qwen2.5:3b 93.0%, p50~260ms。
 
 **实施期裁决**:
 
 1. **eval 是运维资产,留 `.moss_ws/scripts/`,不进 framework 包**(用户纠正:
    曾误建 src/framework/hearing/policy/reaction/eval/,已删)——运行时不 import。
-2. **生产桶收敛到 5 桶(WORK/POS/NEG/WOW/SOCIAL)**;标注集保留 23 细桶语气
-   分辨力,跑分时归一,生产桶改粒度只同步 dataset.py 的 C5_MAP。
+2. **生产桶收敛到 7 桶(DO/ASK/POS/NEG/EVAL/WOW/SOCIAL)**;标注集保留 23 细桶语气
+   分辨力,跑分时归一,生产桶改粒度只同步 dataset.py 的 C7_MAP。
 3. 议题7 定稿里的「mtime 热改」落地时放弃,四层 docstring + 本文档同步更正。
 4. **分类器连接参数收编进 ConfigStore**(2026-07-19 决议):新建
    `ReactionClassifierConfig` + `configs/hearing/reaction_classifier.yml`,
@@ -507,7 +513,7 @@ SpeechTopic 窗口只有单侧。listener 和 ghost 是独立 Circus 进程,通�
 3. ⬜ recognize/ 重写(唯一真正的重写)——用录音 fixture 直喂 pipeline 做迁移等价性验证,
    遵循真链路测试原则,不 mock 框架内部
 4. ✅ policy/ 抽离——桶/垫话/词池进 yml,eval 收编 filler_bucket_eval,nuclei 变薄
-   (阶段4 完成,四契约 ABC + 三实现 + ConfigStore 配置;eval 待 Ollama 实跑,nuclei 变薄随阶段3)
+   (阶段4 完成, 2026-07-23 eval 已跑: 1D-7 93.0%; 四契约 ABC + 三实现 + ConfigStore 配置)
 5. ⬜ arbitration_adapter 收拢——四处 wheel 内部依赖写法搬进一个文件,行为不变纯位置收敛
 
 保留不动的正确决断:源头闸门 mic_gate(静音=物理断流)、role 后缀流隔离、

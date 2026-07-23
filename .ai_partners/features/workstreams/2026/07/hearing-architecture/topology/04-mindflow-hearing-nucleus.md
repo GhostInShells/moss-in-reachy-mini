@@ -352,17 +352,17 @@ text + speaker → QwenReactionClassifier.classify（text, speaker） → bucket
   → buckets[bucket_CODE] → CTML 模板渲染 → opening_logos
 ```
 
-5 个生产桶：WORK / POS / NEG / WOW / SOCIAL。每桶一份 CTML 模板（含表情 + 简短垫话）。
+7 个生产桶：DO / ASK / POS / NEG / EVAL / WOW / SOCIAL。每桶一份 CTML 模板（含表情 + 简短垫话）。
 分类器返回 None 时 fallback 到中性桶。
 
 **对核接口**：`render（text, speaker） → str`。换桶方案 = 换 policy 内实现，核零感知。
 
 ### QwenReactionClassifier（reaction/classifier.py）
 
-- 模型：Ollama Qwen 2.5 1.5b
-- 超时：0.6s 硬超时 → 降级返回 None → BucketReactionPolicy fallback 中性桶
+- 模型：Ollama Qwen 2.5 3b
+- 超时：0.8s 硬超时 → 降级返回 None → BucketReactionPolicy fallback 中性桶
 - 输入：用户说的话 + 说话人身份（speaker_name）
-- 输出：5 桶 CODE 之一
+- 输出：7 桶 CODE 之一
 - 配置：`ReactionClassifierConfig`（ConfigType），yml 在 `configs/hearing/reaction_classifier.yml`
 
 ### WordPoolInterjectPolicy（interject/policy.py）
