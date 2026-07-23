@@ -9,9 +9,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtSvgWidgets import QSvgWidget
 from compose_view import ComposeView
 from inbox_view import InboxListView
-from input_bar import InputBar
 from mail_view import MailBodyView
-from PySide6.QtGui import QShortcut, QKeySequence
 from theme import (
     BG, TEXT_HI, TEXT_LO, RADIUS, TITLE_BAR_HEIGHT, STATUS_BAR_HEIGHT,
     MIN_WIDTH, MIN_HEIGHT, FONT_SM, FONT_MD, ACCENT, stylesheet,
@@ -148,7 +146,6 @@ class EmailWindow(QMainWindow):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
         self.resize(960, 640)
-        self.setWindowState(Qt.WindowState.WindowFullScreen)
         self.setStyleSheet(stylesheet())
 
         central = QWidget()
@@ -209,16 +206,8 @@ class EmailWindow(QMainWindow):
         self.status_bar = StatusBar(self)
         inner_layout.addWidget(self.status_bar)
 
-        # Input bar (Cmd+K to toggle) — overlay at bottom of inner
-        self.input_bar = InputBar(inner)
-        self.input_bar.setParent(inner)
-
         root.addWidget(inner)
         self.inbox_view.mail_selected.connect(self.mail_view.show_mail)
-
-        # Cmd+K opens input bar
-        QShortcut(QKeySequence("Ctrl+K"), self, self.input_bar.toggle)
-        QShortcut(QKeySequence("Meta+K"), self, self.input_bar.toggle)
 
     def set_qr(self, svg_data_uri: str) -> None:
         """Show QR code (inline SVG data URI — URL-encoded, not base64)."""
@@ -254,18 +243,6 @@ class EmailWindow(QMainWindow):
 
     def show_mail_panel(self) -> None:
         self._right_stack.setCurrentIndex(0)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        # Position input bar at bottom center
-        if hasattr(self, 'input_bar'):
-            bw = min(600, self.width() - 40)
-            self.input_bar.setGeometry(
-                (self.width() - bw) // 2,
-                self.height() - 60,
-                bw,
-                44,
-            )
 
     def set_last_poll(self, ts: str = None) -> None:
         if ts is None:

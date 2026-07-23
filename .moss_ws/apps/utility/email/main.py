@@ -145,7 +145,7 @@ async def _start_setup_server(st: AccountsState):
         except Exception as e:
             return web.Response(text=_setup_page(f"验证失败:{e}"), content_type="text/html")
         st.add_account(acct)
-        print(f"[email_native] account added via QR: {acct.address}", file=sys.stderr)
+        print(f"[email] account added via QR: {acct.address}", file=sys.stderr)
         return web.Response(
             text=_setup_page(f"已接入 {acct.address}", ok=True), content_type="text/html",
         )
@@ -159,9 +159,9 @@ async def _start_setup_server(st: AccountsState):
     try:
         site = web.TCPSite(runner, "0.0.0.0", _SETUP_PORT)
         await site.start()
-        print(f"[email_native] setup http://0.0.0.0:{_SETUP_PORT}/setup?token={_SETUP_TOKEN}", file=sys.stderr)
+        print(f"[email] setup http://0.0.0.0:{_SETUP_PORT}/setup?token={_SETUP_TOKEN}", file=sys.stderr)
     except OSError as e:
-        print(f"[email_native] setup bind failed: {e}", file=sys.stderr)
+        print(f"[email] setup bind failed: {e}", file=sys.stderr)
 
     # Keep runner alive
     while True:
@@ -169,21 +169,13 @@ async def _start_setup_server(st: AccountsState):
 
 
 async def main(matrix: Matrix, window: EmailWindow, worker: ImapWorker, st: AccountsState):
-    register_window("utility/email_pyside6", window_title="收件箱 — MOSS", matrix=matrix)
+    register_window("utility/email", window_title="收件箱 — MOSS", matrix=matrix)
 
-    state_path = matrix.cell_workspace.runtime().abspath() / "email_native_state.json"
+    state_path = matrix.cell_workspace.runtime().abspath() / "email_state.json"
     st.config_store = YamlConfigStore(matrix.cell_workspace.configs())
     st.conf = st.config_store.get_or_create(EmailAccountsConfig())
     st.worker = worker
     st.window = window
-
-    # Wire Cmd+K input bar → Ghost via Matrix
-    from ghoshell_moss.core.blueprint.mindflow import Priority
-    window.input_bar.submitted.connect(
-        lambda text: matrix.session.add_input_signal(
-            text, description="email_native:text_input", priority=Priority.WARNING
-        )
-    )
 
     # Sync: save preloaded accounts to Matrix config if not already there
     matrix_accounts = {a.address for a in st.conf.accounts}
@@ -214,7 +206,7 @@ async def _run():
 
     # Wire worker → UI
     worker.poll_result.connect(window.inbox_view.append_new)
-    worker.poll_error.connect(lambda e: print(f"[email_native] poll: {e}", file=sys.stderr))
+    worker.poll_error.connect(lambda e: print(f"[email] poll: {e}", file=sys.stderr))
     worker.full_inbox.connect(window.inbox_view.set_inbox)
     worker.full_inbox.connect(lambda _: window.set_last_poll())
     worker.poll_result.connect(lambda _: window.set_last_poll())
@@ -231,9 +223,9 @@ async def _run():
             try:
                 await sm(acct, orig_mail.get("sender_addr", ""),
                          "Re: " + orig_mail.get("subject", ""), reply_body)
-                print(f"[email_native] reply sent", flush=True)
+                print(f"[email] reply sent", flush=True)
             except Exception as e:
-                print(f"[email_native] reply failed: {e}", flush=True)
+                print(f"[email] reply failed: {e}", flush=True)
         asyncio.ensure_future(_do())
 
     window.mail_view.send_reply.connect(on_send_reply)
@@ -247,7 +239,7 @@ async def _run():
     from pathlib import Path
     runtime_dir = Path(__file__).parent / "runtime"
     runtime_dir.mkdir(parents=True, exist_ok=True)
-    state_path = runtime_dir / "email_native_state.json"
+    state_path = runtime_dir / "email_state.json"
     worker.set_state_path(state_path)
     configs_dir = Path(__file__).parent / "configs"
     configs_dir.mkdir(parents=True, exist_ok=True)
@@ -271,7 +263,7 @@ async def _run():
         app.aboutToQuit.connect(lambda: matrix.close())
         await matrix.arun(lambda m: main(m, window, worker, st))
     except Exception as e:
-        print(f"[email_native] Matrix: {e}, running standalone", flush=True)
+        print(f"[email] Matrix: {e}, running standalone", flush=True)
         # Show QR if no accounts (standalone fallback)
         window.update_accounts([], _qr_data_uri())
         try:

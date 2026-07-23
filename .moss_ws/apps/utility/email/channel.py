@@ -1,4 +1,4 @@
-"""email_native channel."""
+"""email channel."""
 
 import asyncio
 from datetime import datetime
@@ -22,7 +22,7 @@ def _fmt_summary(m: dict) -> str:
 
 def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, mail_view=None, window=None):
     channel = new_channel(
-        name="email_native",
+        name="email",
         description="IMAP/SMTP mailbox (native) — list/read/open/send/refresh/add_account.",
     )
 
@@ -257,7 +257,7 @@ def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, ma
             + "The FIRST account (" + accounts_conf.accounts[0].address + ") is the user's OWN email. "
             + "When user says '发给自己', use that address.",
             "【写邮件流程——最高优先级】"
-            + "用户说'写邮件'→ 先输出 <apps.utility_email_pyside6:compose to='' subject=''/> ,然后必须在同一轮回复里立即逐项提问：'收件人是谁？''主题？''正文内容？' 三个问题全部问一遍。"
+            + "用户说'写邮件'→ 先输出 <apps.utility_email:compose to='' subject=''/> ,然后必须在同一轮回复里立即逐项提问：'收件人是谁？''主题？''正文内容？' 三个问题全部问一遍。"
             + "用户每答一项就更新 compose。全部确认后 send。",
             "【回复】用 reply n=N 或 reply subject='...',它会自动取原邮件 sender_addr。"
             + "不要手动 compose to=xxx——会填错收件人。reply 后用户说正文→用 compose 更新 body。确认后 send。",
