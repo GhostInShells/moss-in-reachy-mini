@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import urllib.request
 
 from ghoshell_moss.contracts.configs import ConfigStore
@@ -21,6 +22,8 @@ from framework.mindflow.hearing_nucleus.policy.config import ReactionClassifierC
 from framework.mindflow.hearing_nucleus.policy.reaction.classifier import ReactionClassifier
 
 __all__ = ["QwenReactionClassifier", "build_classify_system"]
+
+_log = logging.getLogger(__name__)
 
 
 def build_classify_system(buckets: dict) -> str:
@@ -89,6 +92,7 @@ class QwenReactionClassifier(ReactionClassifier):
                 timeout=self._timeout,
             )
         except Exception:
+            _log.debug("Qwen classify failed", exc_info=True)
             return None
         return self._parse_bucket(raw, buckets)
 

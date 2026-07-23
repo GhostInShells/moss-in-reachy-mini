@@ -16,8 +16,6 @@ from ghoshell_moss.contracts.configs import ConfigType
 
 __all__ = [
     "ReactionBucketsConfig",
-    "ReactionBuckets2DConfig",
-    "ReactionBuckets23Config",
     "InterjectWordsConfig",
     "StopWordsConfig",
     "ReactionClassifierConfig",
@@ -94,7 +92,7 @@ class ReactionClassifierConfig(ConfigType):
         description="Ollama API 端点。",
     )
     model: str = Field(
-        default="qwen2.5:1.5b",
+        default="qwen2.5:3b",
         description="分类用模型名。改模型前先跑 eval,别凭感觉。",
     )
     timeout: float = Field(
@@ -109,46 +107,4 @@ class ReactionClassifierConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
         return f"{_HEARING}/reaction_classifier"
-
-
-class ReactionBuckets2DConfig(ConfigType):
-    """二维第一反应分类桶(type_dim × emotion_dim, §3 倾向方案)。"""
-
-    type_dim: dict = Field(
-        default_factory=dict,
-        description="类型维桶 TYPE_CODE → {desc, egs};驱动垫话文本。",
-    )
-    emotion_dim: dict = Field(
-        default_factory=dict,
-        description="情绪维桶 EMOTION_CODE → {desc, egs};驱动表情 emoji。",
-    )
-    combos: dict = Field(
-        default_factory=dict,
-        description='"TYPE EMOTION" → {phrase, emoji} 组合查表。',
-    )
-    fallback_fillers: list[str] = Field(
-        default_factory=list,
-        description="分类失败/超时/关闭时的中性兜底模板。",
-    )
-
-    @classmethod
-    def conf_name(cls) -> str:
-        return f"{_HEARING}/reaction_buckets_2d"
-
-
-class ReactionBuckets23Config(ConfigType):
-    """23 细桶第一反应分类(仅 eval 对比用,非生产)。"""
-
-    buckets: dict = Field(
-        default_factory=dict,
-        description="23 细桶 CODE → {desc, egs, emojis, phrases}。",
-    )
-    fallback_fillers: list[str] = Field(
-        default_factory=list,
-        description="分类失败/超时/关闭时的中性兜底模板。",
-    )
-
-    @classmethod
-    def conf_name(cls) -> str:
-        return f"{_HEARING}/reaction_buckets_23"
 

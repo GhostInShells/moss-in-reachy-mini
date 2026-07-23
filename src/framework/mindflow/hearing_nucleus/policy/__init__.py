@@ -12,8 +12,6 @@ configs/hearing/),经 MOSS ConfigStore 读取;缓存语义随 store。
 """
 from framework.mindflow.hearing_nucleus.policy.config import (
     InterjectWordsConfig,
-    ReactionBuckets2DConfig,
-    ReactionBuckets23Config,
     ReactionBucketsConfig,
     ReactionClassifierConfig,
     StopWordsConfig,
@@ -31,8 +29,6 @@ from framework.mindflow.hearing_nucleus.policy.stop_words import SubstringStopWo
 
 __all__ = [
     "ReactionBucketsConfig",
-    "ReactionBuckets2DConfig",
-    "ReactionBuckets23Config",
     "InterjectWordsConfig",
     "StopWordsConfig",
     "ReactionClassifierConfig",

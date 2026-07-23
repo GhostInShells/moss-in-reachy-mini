@@ -53,6 +53,9 @@ class BucketReactionPolicy(ReactionPolicy):
     def _conf(self) -> ReactionBucketsConfig:
         return self._configs.get(ReactionBucketsConfig)
 
+    async def warmup(self) -> None:
+        await self._classifier.warmup()
+
     async def render(self, text: str, *, speaker: str = "") -> str:
         prefix = self._pin_prefix(speaker)
         buckets = self._conf().buckets
