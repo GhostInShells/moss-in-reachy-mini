@@ -598,6 +598,15 @@ wheels = [
 ]
 
 [[package]]
+name = "chinese-calendar"
+version = "1.11.0"
+source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/a0/af/d5dd356a7d03d17325a2f3100e35d26300a405bc7d57d3325dd634f04cc2/chinese_calendar-1.11.0.tar.gz", hash = "sha256:931d9187cbf7bb1dc09685dedb5013e74678bbe03a173d71d46b76afc37f2597" }
+wheels = [
+    { url = "https://mirrors.aliyun.com/pypi/packages/c1/34/5ba74e1c2509c522dc9bbc7ff07f2a9823c51183ef32ec2dbade1c593205/chinese_calendar-1.11.0-py2.py3-none-any.whl", hash = "sha256:6800bf53bd011a8b3e9fbb91805d16210f59648c2d86130dc43c2aa7708207ec" },
+]
+
+[[package]]
 name = "circus"
 version = "0.19.0"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple/" }
@@ -2731,6 +2740,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
+    { name = "chinese-calendar" },
     { name = "ghoshell-moss", extra = ["ghost", "host", "zmq"] },
     { name = "pydantic-ai-backend" },
     { name = "pydantic-deep" },
@@ -2794,6 +2804,7 @@ requires-dist = [
     { name = "av", marker = "extra == 'reachy-mini'", specifier = ">=14.0.0" },
     { name = "betterproto", marker = "extra == 'douyin-live'", specifier = "==2.0.0b6" },
     { name = "blivedm", marker = "extra == 'bilibili-live'", git = "https://github.com/xfgryujk/blivedm?branch=master" },
+    { name = "chinese-calendar" },
     { name = "ghoshell-moss", path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" },
     { name = "ghoshell-moss", extras = ["zmq", "host", "ghost"], path = "dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" },
     { name = "insightface", marker = "extra == 'vision-dev'", specifier = "==0.7.3" },
