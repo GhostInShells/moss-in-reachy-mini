@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import tempfile
 import time
 from abc import ABC, abstractmethod
@@ -28,6 +29,11 @@ from pydantic import BaseModel
 
 from ghoshell_container import Provider, IoCContainer
 from ghoshell_moss.message import unique_id
+
+def _log_v(msg: str) -> None:
+    """genkits/video 内部日志，写 stderr + flush。"""
+    print(f"[genvideo {os.getpid()}] {msg}", file=sys.stderr, flush=True)
+
 
 # ── 值对象 ──────────────────────────────────────────────────────────
 
@@ -184,7 +190,14 @@ class BaseVideoGenerator(VideoGenerator, ABC):
                 connector=connector, timeout=timeout,
             ) as session:
                 api_task_id = await self._submit_task(session, body, headers)
+            _log_v(
+                f"gen: submit OK task={task_id[:12]} api_task={api_task_id}"
+            )
         except Exception as e:
+            _log_v(
+                f"gen: submit FAILED task={task_id[:12]} "
+                f"exc={type(e).__name__}: {e}"
+            )
             self._finish(task_id, VideoGenerationStatus.FAILED,
                          error=f"submit failed: {type(e).__name__}: {e}")
             return task_id
@@ -193,6 +206,7 @@ class BaseVideoGenerator(VideoGenerator, ABC):
         self._poll_tasks[task_id] = asyncio.create_task(
             self._poll_loop(task_id, api_task_id)
         )
+        _log_v(f"gen: poll task created for {task_id[:12]}")
         return task_id
 
     def get_state(self) -> dict[str, VideoGenerationResult]:
@@ -213,6 +227,7 @@ class BaseVideoGenerator(VideoGenerator, ABC):
             created_at=time.time(),
             **kwargs,
         )
+        _log_v(f"gen: begin task={task_id[:12]} tag={tag!r} prompt={prompt[:60]!r}")
 
     def _finish(self, task_id: str, status: VideoGenerationStatus,
                 **updates) -> VideoGenerationResult:
@@ -220,6 +235,12 @@ class BaseVideoGenerator(VideoGenerator, ABC):
             update={"finished_at": time.time(), "status": status, **updates}
         )
         self._state[task_id] = result
+        locator = updates.get("locator", "")
+        error = updates.get("error", "")
+        _log_v(
+            f"gen: finish task={task_id[:12]} status={status.value} "
+            f"locator={locator!r} error={error!r}"
+        )
         return result
 
     def _mark_running(self, task_id: str) -> None:
@@ -257,10 +278,18 @@ class BaseVideoGenerator(VideoGenerator, ABC):
 
             if status in ("queued", "running"):
                 self._mark_running(task_id)
+                _log_v(
+                    f"poll: {task_id[:12]} status={status} "
+                    f"waited={waited}s"
+                )
             elif status == "succeeded":
                 mp4_path = None
                 try:
                     video_url = self._extract_video_url(result)
+                    _log_v(
+                        f"poll: {task_id[:12]} succeeded, "
+                        f"video_url={'...' if video_url else 'EMPTY'}"
+                    )
                     if not video_url:
                         raise RuntimeError("no video URL in response")
                     mp4_path = await self._download_mp4(video_url)
@@ -284,11 +313,16 @@ class BaseVideoGenerator(VideoGenerator, ABC):
                     err_info = f"{err_obj.get('code', '')} - {err_obj.get('message', '')}"
                 else:
                     err_info = str(err_obj) if err_obj else status
+                _log_v(
+                    f"poll: {task_id[:12]} API status={status} "
+                    f"waited={waited}s error={err_info!r}"
+                )
                 self._finish(task_id, VideoGenerationStatus.FAILED, error=err_info)
                 self._poll_tasks.pop(task_id, None)
                 return
 
         # 超时
+        _log_v(f"poll: {task_id[:12]} TIMEOUT after {self.MAX_WAIT}s")
         self._finish(task_id, VideoGenerationStatus.FAILED,
                      error=f"timeout: {self.MAX_WAIT}s")
         self._poll_tasks.pop(task_id, None)
@@ -328,7 +362,9 @@ class BaseVideoGenerator(VideoGenerator, ABC):
             file_name=webm_name,
         )
         item = LocalWebmItem(info, str(mp4_path))
+        _log_v(f"store: transcoding {task_id[:12]} mp4→webm...")
         locator = await self._storage.put(item)
+        _log_v(f"store: done {task_id[:12]} locator={locator}")
         # 清理 mp4 临时文件（转码后的 webm 已由 Storage 保管）
         mp4_path.unlink(missing_ok=True)
         return locator
@@ -481,7 +517,9 @@ class DoubaoVideoGeneratorProvider(Provider[VideoGenerator]):
         workspace = con.force_fetch(Workspace)
         data_dir = workspace.assets().abspath() / "videos"
         storage = LocalWebmStorage(data_dir, host="workspace-assets")
+        api_key = os.getenv("VOLCENGINE_API_KEY", "")
+        _log_v(f"provider: creating DoubaoVideoGenerator (api_key={'set' if api_key else 'MISSING'})")
         return DoubaoVideoGenerator(
-            api_key=os.getenv("VOLCENGINE_API_KEY", ""),
+            api_key=api_key,
             storage=storage,
         )

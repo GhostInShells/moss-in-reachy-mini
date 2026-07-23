@@ -6,9 +6,9 @@ description: 视频生成——基于豆包 Seedance 2.0 API 异步提交+轮询
 milestone: null
 priority: P2
 status: completed
-status_note: 核心实现完成：video_generator.py+main.py+panel.html；端到端管线验证通过（提交→轮询→下载→转码→存储→locator）；后续home layout集成另开feature。
+status_note: 核心实现完成；07-23 诊断启动失败（锁冲突）+视频生成无响应（进程静默死亡），添加 20 个诊断日志点，待下次启动定位根因
 title: Genkits Video Generation
-updated: '2026-07-22'
+updated: '2026-07-23'
 ---
 
 # Genkits Video Generation
@@ -314,3 +314,82 @@ async def generate(
 
 **修复**：`generate()` 在 submit 失败时返回 `task_id`（非 `None`），
 `_watch_completion()` 检测到 FAILED 状态后正常发送 Signal。
+
+## 诊断记录 (2026-07-23)
+
+会话 transcript：`0723.md`（视频生成无响应、面板空白、Dynamic 无 pending 任务的完整 moment 日志）。
+
+### 问题一：bringup 启动失败（锁冲突）
+
+**症状**：`moss apps start genkits/video` 失败，stderr：
+```
+RuntimeError: Matrix failed to lock moss-cell-app-genkits_video
+```
+
+**根因**：之前 `moss apps test genkits/video`（17:03）残留进程（PID 68835）持有 `FileLocker`（fcntl.flock），新进程 `acquire(timeout=3.0)` 失败。
+
+锁机制：`ghoshell_moss/host/matrix.py:618-620` — `Matrix.__aenter__` 必须获取进程互斥锁，保证同一 App 单实例。`FileLocker` 使用 `fcntl.flock` + 文件写 PID，位于 `.moss_ws/runtime/locks/moss-cell-app-genkits_video.lock`。
+
+**修复**：`kill` 残留进程 → 内核释放 flock。注意 `kill -9` 不会触发 `finally: release()`，但内核随 fd 关闭自动释放 flock。
+
+### 问题二：视频生成无响应（进程静默死亡）
+
+**症状（来自 0723.md）**：
+```
+16:44:18  genkits/video 启动（PID 22156），panel 就绪
+16:44:29  用户请求风景图 → genkits_image 正常完成
+16:45:58  Ghost 发出 <apps.genkits_video:generate prompt="胖变瘦" duration=8>
+          → 无 COMMAND-RESULT
+          → Ghost 乐观回复"正在生成..."（nonblocking，不知道失败）
+16:46:25  用户问"能看到视频进度吗"
+          → channel_context 返回"当前无正在生成的任务"
+          → Ghost: "没有视频在生成"
+16:46:40  打开视频面板 → 空白（state 为空）
+```
+
+**诊断过程**：
+1. 检查 stderr：只有三次启动记录（14:48 [11621]、16:24 [20721]、16:44 [22141]），之后**无任何 crash 堆栈**
+2. 检查 stdout：**0 字节**（完全空，缓冲丢失或输出被重定向）
+3. 检查进程：`kill -0 22156` → **no such process**（已死亡）
+4. 检查系统日志：无 OOM、无 crash 记录
+5. 锁文件 stale：内容为 22156（死 PID）
+6. `respawn: false` → 不是 Circus 重启，三次启动是手动拉起的
+
+**根因假设**（需下次日志确认）：
+- 进程在 `await _matrix.provide_channel(chan)` 处阻塞
+- Zenoh/Matrix 连接断开 → `provide_channel()` 返回 → `finally: panel.cleanup()` → 进程干净退出
+- 因为没有异常抛出，stderr 无 crash 堆栈，看起来像"静默消失"
+- 间隔缩短（96min → 20min → ?）暗示连接不稳定性增加
+
+**根本问题**：`genkits/video` 不在 Mode 的 `bringup_apps` 中 → 不是自动管理 → 进程死了没人知道 → Ghost 调用时 Channel 不可用 → `blocking=False` 命令静默失败 → Ghost 不知道失败。
+
+另外，`genkits/*` 不在 Mode 的 `apps` 白名单中（只有 `browsers/*`, `games/*`, `tools/*`, `ui/*`, `sensors/*`），但实际 genkits_image 能正常工作，说明白名单未严格拦截 Channel 调用。
+
+### 已实施：日志增强（20 个监控点）
+
+为捕获下次启动的完整执行路径，在 `main.py` 和 `video_generator.py` 中添加了 stderr 直写日志：
+
+**main.py** — 进程生命周期：
+- `sys.excepthook`：捕获所有未处理异常 `UNHANDLED: {type}: {msg}`
+- `main()`: starting → provider registered/NO KEY → panel starting/started → providing channel → **provide_channel returned（死亡关键点）** → exited
+- `generate()` handler: called → fetching generator → got generator → calling generate → returned task_id → watcher created
+- `channel_context()`: state has N tasks / KeyError
+
+**video_generator.py** — 生成器状态机：
+- `factory()`: creating generator (api_key=set/MISSING)
+- `_begin()` / `_finish()`: 任务创建/终态
+- `generate()`: submit OK（含 api_task_id）/ submit FAILED（含异常信息）
+- `_poll_loop()`: 每次状态查询（queued/running + waited秒）、succeeded（video_url 是否存在）、API failed/expired（含错误码）、TIMEOUT after 600s
+- `_store_video()`: transcoding start / done（含 locator）
+
+所有日志使用 `print(..., file=sys.stderr, flush=True)` 确保立即落盘不丢失。
+
+### 暂未解决
+
+进程静默死亡的确切原因——等下次启动后从新日志确认。最可能的是 Zenoh/Matrix 连接断开导致 `provide_channel()` 返回。如果是，需要加重连逻辑或在 bringup 中管理生命周期。
+
+### 待办
+
+- [ ] 监控下次启动日志，确认进程死亡原因
+- [ ] 考虑将 `genkits/video` 加入 Mode `bringup_apps` 或在 Mode 的 `apps` 白名单中补 `genkits/*`
+- [ ] `genkits_image` 同样不在白名单但能工作——确认 channel 调用是否绕过白名单检查
