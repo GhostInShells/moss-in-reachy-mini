@@ -9,4 +9,4 @@ from framework.audio.remote_player import RemotePlayerProvider
 # 覆盖全局 player_service_provider (AudioPlayerProvider → MiniAudioStreamPlayer)。
 # PatchedTTSSpeechProvider 从容器取 StreamAudioPlayer，拿到 RemotePlayer，
 # TTS 合成后不再本地播放，而是通过 Zenoh "audio/pcm" 流发送到 reachy_mini app。
-player_service_provider = RemotePlayerProvider()
+# player_service_provider = RemotePlayerProvider()

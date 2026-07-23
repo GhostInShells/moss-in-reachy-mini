@@ -14,12 +14,12 @@ bringup_apps: [
     "ui/reflex",
     "ui/moshi",
     # "im/feishu",
-    # "sensors/audio_capture",
-    # "sensors/listener",
+     "sensors/audio_capture",
+     "sensors/listener",
 #    "games/ai_eye", 
     # "sensors/vision",
     "web/resource_server",
-    "tools/audio_player",
+#    "tools/audio_player",
     "utility/reminder",
     "genkits/image"
 ]
