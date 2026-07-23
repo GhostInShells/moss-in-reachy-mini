@@ -83,6 +83,7 @@ class MailBodyView(QWidget):
             f"发件人: {mail.get('sender', '?')} <{mail.get('sender_addr', '')}>"
         )
         self._subject_label.setText(mail.get("subject", "(无主题)"))
+        self._subject_label.setStyleSheet("font-size: 15px; font-weight: 700;")
         self._date_label.setText(mail.get("date", ""))
         self._body.setPlainText(mail.get("body", "") or mail.get("snippet", ""))
         self._set_reply_visible(True)
@@ -93,10 +94,16 @@ class MailBodyView(QWidget):
     def clear(self) -> None:
         self._current_mail = None
         self._sender_label.setText("")
-        self._subject_label.setText("选择一封邮件查看")
-        self._subject_label.setStyleSheet(f"color: {TEXT_LO};")
+        self._subject_label.setText("收件箱")
+        self._subject_label.setStyleSheet("font-size: 20px; font-weight: 700; color: #e8eaff;")
         self._date_label.setText("")
-        self._body.clear()
+        self._body.setPlainText(
+            "选择左侧邮件查看正文\n\n"
+            "⌘K  唤起输入框，直接跟 Echo 对话\n"
+            "「写邮件」  开始写新邮件\n"
+            "「打开第N封」  查看邮件详情\n"
+            "「回复」  在当前邮件下方快捷回复"
+        )
         self._set_reply_visible(False)
 
     def _on_send_reply(self):

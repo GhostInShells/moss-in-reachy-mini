@@ -86,7 +86,7 @@ def parse_message(raw: bytes, uid: int, account: str, flags: bytes = b"") -> dic
         try:
             date = datetime.fromisoformat(raw_date).astimezone(timezone.utc).isoformat()
         except Exception:
-            date = datetime.now(timezone.utc).isoformat()
+            date = "0000-01-01T00:00:00+00:00"  # unparseable → sort to bottom, show "未知时间"
     return {
         "id": f"{uid}@{account}",
         "account": account,

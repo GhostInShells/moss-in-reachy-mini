@@ -216,7 +216,7 @@ class EmailWindow(QMainWindow):
         root.addWidget(inner)
         self.inbox_view.mail_selected.connect(self.mail_view.show_mail)
 
-        # Cmd+K opens the input bar
+        # Cmd+K opens input bar
         QShortcut(QKeySequence("Ctrl+K"), self, self.input_bar.toggle)
         QShortcut(QKeySequence("Meta+K"), self, self.input_bar.toggle)
 
@@ -234,6 +234,7 @@ class EmailWindow(QMainWindow):
         self._qr_widget.setVisible(False)
         self._qr_container.setVisible(False)
         self.splitter.setVisible(True)
+        self.mail_view.clear()  # show welcome placeholder
 
     def update_accounts(self, addresses: list[str], qr_uri: str = "") -> None:
         n = len(addresses)

@@ -63,7 +63,7 @@ class InboxItemDelegate(QStyledItemDelegate):
         date_str = data.get("date", "")
         try:
             dt = datetime.fromisoformat(date_str)
-            date_str = dt.strftime("%m-%d %H:%M")
+            date_str = dt.astimezone().strftime("%m-%d %H:%M")
         except Exception:
             pass
         painter.setPen(TEXT_LO)
@@ -88,6 +88,18 @@ class InboxListView(QListView):
         self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.selectionModel().currentChanged.connect(self._on_selection)
 
+        # Placeholder shown while list is empty (loading)
+        from PySide6.QtWidgets import QLabel
+        self._placeholder = QLabel("加载中...", self)
+        self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._placeholder.setStyleSheet(f"color: {TEXT_LO}; font-size: 14px;")
+        self._placeholder.setGeometry(0, 0, self.width(), 60)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, '_placeholder'):
+            self._placeholder.setGeometry(0, 0, self.width(), 60)
+
     def set_inbox(self, mails: list[dict]) -> None:
         self._model.clear()
         for m in mails:
@@ -95,6 +107,7 @@ class InboxListView(QListView):
             item.setData(m, Qt.ItemDataRole.UserRole)
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             self._model.appendRow(item)
+        self._placeholder.setVisible(len(mails) == 0)
 
     def append_new(self, mails: list[dict]) -> None:
         for m in reversed(mails):

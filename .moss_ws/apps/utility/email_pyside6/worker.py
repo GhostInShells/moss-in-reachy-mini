@@ -110,7 +110,10 @@ class ImapWorker(QObject):
                 if last > 0 and not self._inbox:
                     _, msgs, _ = fetch_new(acct, 0, _DEFAULT_SINCE_DAYS)
                     if msgs:
-                        self._inbox = msgs[:_INBOX_CAP]
+                        existing = {m["id"]: m for m in self._inbox}
+                        for m in msgs:
+                            existing[m["id"]] = m
+                        self._inbox = sorted(existing.values(), key=lambda m: m.get("date", ""), reverse=True)[:_INBOX_CAP]
                         self.full_inbox.emit(self._inbox)
                 since = _DEFAULT_SINCE_DAYS if last <= 0 else 0
                 new_last, msgs, initial = fetch_new(acct, last, since)

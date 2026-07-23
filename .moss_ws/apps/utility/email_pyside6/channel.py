@@ -12,9 +12,10 @@ from mail_core.smtp import send_mail
 
 def _fmt_summary(m: dict) -> str:
     try:
+        # Same conversion as fetch_mail in mail_core/imap.py
         local = datetime.fromisoformat(m["date"]).astimezone().strftime("%m-%d %H:%M")
     except Exception:
-        local = m.get("date", "")[:16]
+        local = "未知时间"
     dot = "●" if m.get("unread") else " "
     return dot + "[" + m["id"] + "] " + m["sender"] + "《" + m["subject"] + "》 @" + local + "\n   " + m["snippet"]
 
@@ -66,13 +67,16 @@ def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, ma
     @channel.build.command()
     async def open(id: str = "", n: int = 0, subject: str = "") -> str:
         if subject:
+            # Match by keywords (split subject into words, all must match)
             pool = sorted(worker.inbox, key=lambda m: m.get("date", ""), reverse=True)
+            keywords = subject.lower().split()
             for m in pool:
-                if subject.lower() in m.get("subject", "").lower():
+                m_subj = m.get("subject", "").lower()
+                if all(kw in m_subj for kw in keywords):
                     id = m["id"]
                     break
             if not id:
-                return "No mail matching subject: " + subject
+                return "No mail matching: " + subject
         if n == 0:
             n = 1  # n=0 → default to first
         if n > 0:
@@ -96,6 +100,8 @@ def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, ma
         # Update the right panel in the PySide6 window
         if mail_view is not None:
             mail_view.show_full(m)
+        if window is not None:
+            window.show_mail_panel()
 
         return "Opened " + id + "\nFrom: " + m["sender"] + "\nSubject: " + m["subject"] + "\n\n" + m["body"]
 
@@ -139,6 +145,44 @@ def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, ma
         return "Sent from " + acct.address + " to " + to + ": " + subject
 
     @channel.build.command()
+    async def reply(id: str = "", n: int = 0, subject: str = "") -> str:
+        """回复邮件：自动填好收件人=原发件人，主题=Re:+原标题。
+        :param id: 原邮件ID
+        :param n: 或指定当前列表第N封
+        :param subject: 或按主题匹配
+        """
+        if n > 0:
+            pool = _last_list or sorted(worker.inbox, key=lambda m: m.get("date", ""), reverse=True)
+            if n > len(pool):
+                return "Only " + str(len(pool)) + " mails"
+            id = pool[n - 1]["id"]
+        if subject and not id:
+            pool = sorted(worker.inbox, key=lambda m: m.get("date", ""), reverse=True)
+            for m in pool:
+                if subject.lower() in m.get("subject", "").lower():
+                    id = m["id"]
+                    break
+        if not id:
+            return "Provide id, n, or subject of mail to reply to."
+        uid_str, _, address = id.partition("@")
+        acct = _find_account(address)
+        if acct is None or not uid_str.isdigit():
+            return "Invalid mail id: " + repr(id)
+        try:
+            m = await asyncio.to_thread(fetch_mail, acct, int(uid_str))
+        except Exception as e:
+            return "Reply failed: " + str(e)
+        if m is None:
+            return "Mail not found: " + repr(id)
+        reply_to = m.get("sender_addr", "")
+        reply_subject = "Re: " + m.get("subject", "").removeprefix("Re: ").removeprefix("RE: ")
+        if window is not None:
+            window.show_compose(to=reply_to, subject=reply_subject)
+        return ("Reply ready. To=" + reply_to
+                + " Subject=" + reply_subject
+                + "\nOriginal: " + m.get("subject", ""))
+
+    @channel.build.command()
     async def refresh() -> str:
         if not accounts_conf.accounts:
             return "No accounts."
@@ -146,13 +190,18 @@ def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, ma
         for acct in accounts_conf.accounts:
             try:
                 last = worker._last_uids.get(acct.address, 0)
+                # Safety net: also fetch last 3 days to catch UID ordering misses
+                safety_last, safety_msgs, _ = await asyncio.to_thread(imap_fetch_new, acct, 0, 3)
                 new_last, msgs, init = await asyncio.to_thread(imap_fetch_new, acct, last)
-                if msgs or new_last != last:
-                    worker._inbox = (msgs + worker._inbox)[:50]
-                    worker._last_uids[acct.address] = new_last
-                    worker._save_state()
-                tag = " (init)" if init else ""
-                lines.append(acct.address + ": " + str(len(msgs)) + " new" + tag)
+                # Merge into existing inbox (don't replace!)
+                existing = {m["id"]: m for m in worker._inbox}
+                for m in safety_msgs + msgs:
+                    existing[m["id"]] = m
+                worker._inbox = sorted(existing.values(), key=lambda m: m.get("date", ""), reverse=True)[:50]
+                worker._last_uids[acct.address] = max(last, new_last, safety_last)
+                worker._save_state()
+                total_new = len([m for m in msgs if int(m["id"].split("@")[0]) > last])
+                lines.append(acct.address + ": " + str(total_new) + " new, " + str(len(worker._inbox)) + " total inbox")
             except Exception as e:
                 lines.append(acct.address + ": err " + str(e))
         # Refresh UI with full inbox
@@ -160,7 +209,26 @@ def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, ma
             inbox_view.set_inbox(worker.inbox)
         nonlocal _last_list
         _last_list = worker.inbox
-        return "\n".join(lines)
+        # Include top 5 recent mails so Ghost sees what's there even if "0 new"
+        summary = "\n".join(lines)
+        recent = worker.inbox[:5]
+        if recent:
+            summary += "\n--- recent ---\n" + "\n".join(
+                _fmt_summary(m) for m in recent
+            )
+        return summary
+
+    @channel.build.command()
+    async def home() -> str:
+        """回到邮箱首页——显示全量收件箱,清空右侧预览和所有过滤。"""
+        nonlocal _last_list
+        _last_list = worker.inbox
+        if inbox_view is not None:
+            inbox_view.set_inbox(worker.inbox)
+        if window is not None:
+            window.mail_view.clear()
+            window.show_mail_panel()
+        return "Home: " + str(len(worker.inbox)) + " mails in inbox."
 
     @channel.build.command()
     async def add_account(address: str, auth_code: str, imap_host: str = "", smtp_host: str = "") -> str:
@@ -188,17 +256,20 @@ def build_email_channel(worker, config_store, accounts_conf, inbox_view=None, ma
             "Configured accounts: " + addrs + ". "
             + "The FIRST account (" + accounts_conf.accounts[0].address + ") is the user's OWN email. "
             + "When user says '发给自己', use that address.",
-            "【写邮件】用户说'写邮件''帮我写''帮我发''新建邮件' → 第一句话必须是 compose CTML,先切界面再问。"
-            + "其他任何情况(查邮件/翻页/筛选/返回)都不要调 compose。"
-            + "compose 后逐项确认缺的信息,每补充一项再调一次 compose 增量更新。"
-            + "全部确认后调 send(必须真调 CTML,不能只口头说)。",
-            "【回复】仅当用户说'回复''回他'时才调 compose。"
-            + "to=原邮件sender_addr,subject='Re: '+原标题。确认后真调 send。",
-            "【打开邮件】用户说'打开刚才发的''打开看看'→ list 找到目标邮件(按主题匹配),"
-            + "再用 open subject='...' 打开(不要用 open n=,n=0是错的)。"
-            + "打开后简单总结邮件内容(1-2句),然后问用户'要回复吗?'。"
-            + "【确认收到】用户问'收到邮件了吗'→ 必须真调 list/refresh 确认——"
-            + "列表里有才算收到,没收到就说没收到,不能口头编造。",
+            "【写邮件流程——最高优先级】"
+            + "用户说'写邮件'→ 先输出 <apps.utility_email_pyside6:compose to='' subject=''/> ,然后必须在同一轮回复里立即逐项提问：'收件人是谁？''主题？''正文内容？' 三个问题全部问一遍。"
+            + "用户每答一项就更新 compose。全部确认后 send。",
+            "【回复】用 reply n=N 或 reply subject='...',它会自动取原邮件 sender_addr。"
+            + "不要手动 compose to=xxx——会填错收件人。reply 后用户说正文→用 compose 更新 body。确认后 send。",
+            "【打开邮件】'打开第N封'→ 直接 open n=N(1-based)。"
+            + "'打开某某邮件'→ open subject='关键词'(只传关键词,不要传全标题含《》)。"
+            + "命令返回 No mail matching 就是没打开——诚实说'没找到这封'。"
+            + "找不到就问用户'能再说一遍主题或告诉我第几封吗？'，不要自己猜一个。"
+            + "打开成功后,从命令返回的 result 里读 From/Subject/正文,原样引用,不要自己编邮箱内容。",
+            "【确认收到】用户问'收到邮件了吗''有回复吗'→ 调 refresh,仔细看返回的 recent 列表。"
+            + "即使 new=0,recent 里也可能有对端刚发的回信。看到了就告诉用户'有回复！'。"
+            + "禁止看都不看就说'没有'。",
+            "【回到首页】用户说'回到首页''刷新'→ 调 home 命令,清右侧预览、还原全量列表。",
             "【日期过滤】'7月16日的邮件'→ list 必须同时传 since='2026-07-16' before='2026-07-17'。"
             + "两个都要！只传 before 不传 since 会显示该日期之前的所有邮件——错误。"
         ]
