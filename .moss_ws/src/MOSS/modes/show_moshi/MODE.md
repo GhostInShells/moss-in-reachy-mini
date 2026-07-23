@@ -21,7 +21,14 @@ bringup_apps: [
     "web/resource_server",
 #    "tools/audio_player",
     "utility/reminder",
+<<<<<<< HEAD
     "genkits/image"
+=======
+    "utility/email",
+    "genkits/image",
+    "genkits/video",
+    "tools/resource_channel"
+>>>>>>> 906a0a7 (feat:resouce channel app独立，去除relfex资源展示)
 ]
 ctml_version: ''
 description: show模式
