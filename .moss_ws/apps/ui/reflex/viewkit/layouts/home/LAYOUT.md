@@ -45,7 +45,7 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
   `blocked://原URL` 并对用户显示拒嵌提示卡;状态里看到 `blocked://` 前缀
   即表示该页面无法内嵌展示,可换一个站点或改用文本窗呈现内容。
 - 注意力(体量三级制): 每类内容有内在体量等级——video/web 是舞台级(独占舞台大窗),
-  text/image/diagram/chart/folder/agenda/email 是并列级(可 2~4 窗共享舞台自动平铺:
+  text/image/diagram/chart/folder/agenda 是并列级(可 2~4 窗共享舞台自动平铺:
   2 窗左右并排、3 窗上二下一、4 窗 2×2),
   timer 是悬浮级(永不进舞台,活跃即常驻小浮卡)。
   舞台构成由 focus 自动推导:并列级焦点会带上最近的其他并列级内容一起平铺,
@@ -90,8 +90,8 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
 - 日程: 无独立命令,`<apps.ui_reflex:set_focus t="agenda"/>` 打开「接下来的安排」
   面板(提醒时间线,由 reminder app 提供;查询/修改提醒走 apps.reminder 命令,
   不要读屏),`<apps.ui_reflex:clear_focus/>` 收起。
-- 邮件: 无独立命令,`<apps.ui_reflex:set_focus t="email"/>` 打开收件箱面板
-  (由 email app 提供;查邮件/发邮件走 apps.email 命令,不要读屏),
-  `<apps.ui_reflex:clear_focus/>` 收起。
+- 邮件: 独立 PySide6 桌面 app,不再内嵌在 MOSHI 里。
+  打开用 `<apps:start fullname="utility/email"/>`,窗口浮在 MOSHI 上面。
+  查邮件/发邮件走 email channel 命令。
 - panes: 面板类型注册表(list[PaneSpec] JSON),可运行时增删自定义类型;
   ring 字段决定轨道图标在内环(0)还是外环(1)。

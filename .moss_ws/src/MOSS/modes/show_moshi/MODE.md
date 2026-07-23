@@ -21,7 +21,6 @@ bringup_apps: [
     "web/resource_server",
     "tools/audio_player",
     "utility/reminder",
-    "utility/email",
     "genkits/image"
 ]
 ctml_version: ''
