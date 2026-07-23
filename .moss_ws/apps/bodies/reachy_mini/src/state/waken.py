@@ -63,9 +63,9 @@ def _desc_greeting(e) -> str:
 
 
 _VISION_DESC = {
-    "person_appeared": _desc_appeared,
+    # "person_appeared": _desc_appeared,
     # "person_left": _desc_left,
-    "gesture_open_palm": _desc_greeting,
+    # "gesture_open_palm": _desc_greeting,
 }
 
 
