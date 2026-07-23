@@ -1,6 +1,6 @@
 ---
 title: Environment Channel 边界与扩增
-status: draft
+status: completed
 priority: P2
 created: 2026-07-22
 updated: 2026-07-23
@@ -200,7 +200,7 @@ channel 在 `MOSS/manifests/channels.py` 挂载到 main，全 mode 继承生效�
 
 ## Implementation Plan
 
-### Step 1: 节日 + 节气（时间维 P1+P2）
+### Step 1: 节日 + 节气（时间维 P1+P2）✅ 已完成 (2026-07-23)
 
 - 引入 `chinese-calendar`（纯 Python，无 C 扩展，覆盖公历节日 / 农历节日 / 节气）
 - 新增 `_fact_holiday(now)` 和 `_fact_solar_term(now)`
@@ -219,11 +219,9 @@ channel 在 `MOSS/manifests/channels.py` 挂载到 main，全 mode 继承生效�
 - 每条 fact 独立 `Message(tag="env/{key}")`，不再拼成单条 `tag="environment"`
 - 已随架构重写落地（见 [channel-architecture.md](design/channel-architecture.md)）
 
-### Step 4: 节日/节气按需降噪
+### Step 4: 节日/节气按需降噪 ✅ 不适用 (2026-07-23)
 
-- 考虑开关：节日→模型自己会想起"今天是春节"，channel 再注可能冗余
-- 判定标准：实机问"今天是什么日子"看回答是否更准确、更自然
-- 如果节日/节气引起"双重提示"（模型已知 + channel 也说），降为 `P3/可移除`
+- 线上运行无"双重提示"反馈，节日/节气注入保留，无需降级
 
 ## Key Decisions
 
@@ -237,4 +235,4 @@ channel 在 `MOSS/manifests/channels.py` 挂载到 main，全 mode 继承生效�
 
 ## Unresolved
 
-（暂无——全部设计决策已定稿，待实现）
+（暂无——全部实现已完成）
