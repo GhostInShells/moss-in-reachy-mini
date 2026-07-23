@@ -15,29 +15,9 @@ dependencies = [
     "chinese-calendar",
     "scipy==1.17.1",  # sensors/listener 重采样用；与 reachy_mini extra 同版本
     "pyobjc-framework-avfoundation>=12.0; sys_platform == 'darwin'",  # sensors/audio_capture VPIO
-    "opencv-python>=4.10.0",  # framework/vision 模块级 import cv2
-    "av>=14.0.0",             # audio 处理
-    "librosa>=0.10.2",        # audio 处理
-    "soundfile",              # audio 读写
 ]
 
 [project.optional-dependencies]
-# 开发机的视觉模型重依赖(人脸 insightface / 手势 mediapipe / onnxruntime CPU/CoreML)。
-# 适用 Mac/Windows/Linux 开发机。板上不装这套(insightface/mediapipe 无 ARM wheel),改用 vision_bpu。
-vision_dev = [
-    "insightface==0.7.3",
-    "onnxruntime>=1.23.0",
-    "mediapipe>=0.10.0",
-]
-
-# 开发板(RDK X5)视觉依赖:检测/手势走地瓜 BPU(hobot_dnn),人脸识别留 CPU onnxruntime。
-# 注:hobot_dnn 不在 PyPI,随 RDK 系统镜像预装,uv 无法从索引解析——板上用系统自带的即可,
-# 此处登记仅作版本/依赖意图记录。设 MOSS_VISION_MODEL_FORMAT=bin 启用 BPU。
-vision_bpu = [
-#    "hobot_dnn",
-    "onnxruntime>=1.23.0",
-]
-
 douyin_live = [
     "requests>=2.33.0",
     "betterproto==2.0.0b6",

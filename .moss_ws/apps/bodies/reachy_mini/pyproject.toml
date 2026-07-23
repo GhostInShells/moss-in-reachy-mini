@@ -12,6 +12,10 @@ dependencies = [
     "Pillow",
     "scipy==1.17.1",
     "requests",
+    "opencv-python>=4.10.0",
+    "av>=14.0.0",
+    "librosa>=0.10.2",
+    "soundfile",
 ]
 
 [tool.setuptools]
