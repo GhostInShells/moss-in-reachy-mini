@@ -6,6 +6,7 @@ Panel: 生成任务进度页 + SSE at http://127.0.0.1:20884/ (see panel.html),
 """
 
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from ghoshell_moss.core.blueprint.channel_builder import (
     CommandUtil,
 )
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, InputSignal
+from ghoshell_moss.core.blueprint.session import Session
+from ghoshell_moss.core.concepts.topic import Topic
 from ghoshell_moss.message import Message
 
 from video_generator import (
@@ -28,6 +31,19 @@ from video_generator import (
 
 # Load .env from .moss_ws root
 load_dotenv()
+
+
+def _log(msg: str) -> None:
+    """写 stderr + flush，确保进程死亡前日志不丢。"""
+    print(f"[genvideo {os.getpid()}] {msg}", file=sys.stderr, flush=True)
+
+
+def _excepthook(exc_type, exc_value, tb):
+    _log(f"UNHANDLED: {exc_type.__name__}: {exc_value}")
+    sys.__excepthook__(exc_type, exc_value, tb)
+
+
+sys.excepthook = _excepthook
 
 _PANEL_PORT = 20884
 _PANEL_TASK_CAP = 20
@@ -110,7 +126,14 @@ async def generate(
     def _split(urls: str) -> list[str]:
         return [u.strip() for u in urls.split(",") if u.strip()]
 
+    _log(
+        f"generate: called prompt={prompt[:80]!r} tag={tag!r} "
+        f"duration={duration} resolution={resolution}"
+    )
+    _log("generate: fetching VideoGenerator...")
     generator = CommandUtil.force_get_contract(VideoGenerator)
+    _log(f"generate: got generator type={type(generator).__name__}")
+    _log("generate: calling generator.generate()...")
     task_id = await generator.generate(
         prompt=prompt,
         tag=tag,
@@ -122,6 +145,7 @@ async def generate(
         duration=duration,
         generate_audio=generate_audio,
     )
+    _log(f"generate: generator returned task_id={task_id}")
 
     # 注册轮询完成后的回调：发 Signal
     async def _watch_completion() -> None:
@@ -137,10 +161,27 @@ async def generate(
                 VideoGenerationStatus.FAILED,
             ):
                 await emit_generation_signal(result)
+                # Publish AssetGenerated topic → resource_channel 自动入桶
+                if result.status == VideoGenerationStatus.COMPLETED and result.locator:
+                    try:
+                        session = CommandUtil.force_get_contract(Session)
+                        topic = Topic.from_data({
+                            "locator": result.locator,
+                            "scheme": "local-webm",
+                            "prompt": prompt,
+                            "tag": tag,
+                            "source_app": "genkits/video",
+                        })
+                        topic.meta.type = "resource/asset_generated"
+                        topic.meta.name = "resource/asset_generated"
+                        session.topics.pub(topic, name="resource/asset_generated")
+                    except Exception:
+                        pass  # TopicService 可能未就绪
                 return
 
     import asyncio
     asyncio.create_task(_watch_completion())
+    _log(f"generate: watcher created for task_id={task_id}")
 
     return task_id
 
@@ -171,6 +212,7 @@ async def channel_context() -> list[Message]:
     try:
         generator = CommandUtil.force_get_contract(VideoGenerator)
         state = generator.get_state()
+        _log(f"context: generator state has {len(state)} tasks")
 
         if state:
             pending: list[dict] = []
@@ -222,6 +264,7 @@ async def channel_context() -> list[Message]:
         else:
             messages.append(Message.new().with_content("当前无正在生成的任务。"))
     except KeyError:
+        _log("context: KeyError — VideoGenerator not registered")
         messages.append(
             Message.new().with_content("VideoGenerator 未注册 — 请检查 API key 配置。")
         )
@@ -235,8 +278,13 @@ async def main(_matrix: Matrix) -> None:
     Register VideoGenerator IoC Provider based on available API keys.
     Uses VOLCENGINE_API_KEY for Doubao Seedance 2.0.
     """
+    _log("main: starting")
+
     if os.getenv("VOLCENGINE_API_KEY"):
         _matrix.container.register(DoubaoVideoGeneratorProvider())
+        _log("main: DoubaoVideoGeneratorProvider registered")
+    else:
+        _log("main: NO VOLCENGINE_API_KEY — generator NOT registered")
 
     # ── 进度面板(home 经 genvideo pane iframe 内嵌;设施见 framework.apps.panel_server)──
     def _snapshot() -> dict:
@@ -267,12 +315,18 @@ async def main(_matrix: Matrix) -> None:
         html=Path(__file__).parent / "panel.html",
         snapshot=_snapshot,
     )
+    _log(f"main: panel starting on :{_PANEL_PORT}")
     await panel.start()
+    _log(f"main: panel started on :{_PANEL_PORT}")
 
     try:
+        _log("main: providing channel, blocking until shutdown...")
         await _matrix.provide_channel(chan)
+        _log("main: provide_channel returned — Matrix shutting down")
     finally:
+        _log("main: cleaning up panel")
         await panel.cleanup()
+        _log("main: exited")
 
 
 if __name__ == "__main__":

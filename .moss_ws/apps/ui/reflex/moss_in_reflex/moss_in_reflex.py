@@ -10,7 +10,7 @@ from pathlib import Path
 import reflex as rx
 from ghoshell_common.contracts import YamlConfig, WorkspaceConfigs, DefaultFileStorage
 from ghoshell_moss import PyChannel, Message, Text, Matrix, Observe
-from ghoshell_moss.contracts import ResourceRegistry
+
 from ghoshell_moss.core import ChannelCtx, PyCommand
 from ghoshell_moss.core.concepts.channel import ChannelRuntime
 from pydantic import Field
@@ -239,28 +239,8 @@ async def context_messages():
                 )
             )
 
-    registry = ChannelCtx.container().force_fetch(ResourceRegistry)
-    resource_msg = Message.new(tag="resources")
-
-    image_infos = await registry.list_infos(scheme="pil-image")
-    for info in image_infos:
-        resource_msg.with_content(
-            f"locator: {info.locator} description: {info.description}\n"
-        )
-
-    video_infos = await registry.list_infos(scheme="local-video")
-    for info in video_infos:
-        resource_msg.with_content(
-            f"locator: {info.locator} description: {info.description}\n"
-        )
-
-    webm_infos = await registry.list_infos(scheme="local-webm")
-    for info in webm_infos:
-        resource_msg.with_content(
-            f"locator: {info.locator} description: {info.description}\n"
-        )
-
-    messages.append(resource_msg)
+    # 资源由 Resource Channel 统一管理，不再全量注入
+    # AI 需要资源时应使用 resource_channel:search_resources(query) 查询
     return messages
 
 

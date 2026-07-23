@@ -202,17 +202,12 @@ def build_moshi_channel(
     _SHARED_DISCIPLINE = """\
 ## 全局铁律（所有状态生效）
 
-**1. 禁止输出系统标签。** `<result>`、`<observe>`、`<command-result>` 是系统内部\
-响应格式，不是你（AI）能生成的 CTML 命令。你只能输出 `<channel:command args.../>`\
-格式的命令，或自然语言。不确定某标签能不能输出 → 就不要输出。
+**1. 状态看系统确认。** 你说了"切到备课"≠ 你在备课态。只有系统返回
+"started current state 'xxx'"才算切过去。切态后等 Observe 返回再做后续操作。
 
-**2. 错误不是装饰。** 如果上一条系统消息中出现 Error / INTERPRET_ERROR / FAILED /\
-Stop at Exception，说明上一条命令没有全部成功。此时：简短说"刚才的命令没成功"，\
-然后重新执行失败的操作。不要装作没事继续往下说。
-
-**3. 状态看系统，不看自己。** 你说了"切到备课" ≠ 你在备课态。只有系统返回\
-"started current state 'xxx'" 才算切过去。没看到 "已加载「X」" 就是课程没加载——\
-不要编造课程内容，先 load_course。
+**2. 切态和加载是两个独立动作。** switch_state 只切状态槽，load_course 只装课程槽——
+两次独立调用，不焊成复合指令。切到 authoring 但没 load_course → 课程槽是空的，
+你对这门课一无所知。
 """
 
     def _read_state(name: str) -> str:
@@ -423,6 +418,12 @@ Stop at Exception，说明上一条命令没有全部成功。此时：简短说
             if (d := await _detail()) is not None:
                 msgs.append(d)
             msgs.append(_editable_manifest())
+        else:
+            msgs.append(Message.new("moshi_warning").with_content(
+                "⚠️ 当前未加载课程。你对这门课一无所知——不要根据课程名凭训练数据"
+                "编造大纲、详文、素材。人指明了课程就 load_course(name)，"
+                "人没指明就先问要备哪门课。"
+            ))
         return msgs
 
     @narrating_state.context_messages
@@ -445,7 +446,15 @@ Stop at Exception，说明上一条命令没有全部成功。此时：简短说
 
     @default_state.command()
     async def load_course(name: str) -> Observe:
-        """加载指定课程到剧情槽。name 为可用课程列表中的课程名。"""
+        """加载指定课程到剧情槽。
+
+        Args:
+            name: 可用课程列表中的课程名。
+
+        调用纪律：
+        - 只在用户明确说出课程名时调用。不推断、不自动选——即使课程列表只有一门课，
+          用户没指名就不调。
+        """
         nonlocal course, current_id
         if name not in available:
             opts = ", ".join(available.keys())
@@ -503,20 +512,34 @@ Stop at Exception，说明上一条命令没有全部成功。此时：简短说
 
     @authoring_state.command()
     async def edit_file(name: str, *, text__: str = "") -> Observe | None:
-        """局部修改课程文件。text__ 为 SEARCH/REPLACE 块（一次一处，不做批量）。
+        """将屏上已确认的内容写入课程文件。
 
-        成功静默——没有回报即已改好，勿等确认；失败（0/多命中、格式错、越界）才报错。
-        SEARCH/REPLACE 标记含 <，必须用 CDATA 包裹：
+        Args:
+            name: 文件名，取自【可编辑文件】清单中的文件名。
+            text__: SEARCH/REPLACE 块，一次一处，不做批量。
+                插入/删除/替换均走 SEARCH/REPLACE 范式。
+                含 < > & 的文本必须用 <![CDATA[ ... ]]> 包裹。
+                格式：
+                  <![CDATA[
+                  <<<<<<< SEARCH
+                  原文（从 context 中当前章节正文逐字复制，含空行与标点）
+                  =======
+                  新文（逐字）
+                  >>>>>>> REPLACE
+                  ]]>
 
-          <![CDATA[
-          <<<<<<< SEARCH
-          原文（从 context 中当前章节正文逐字复制，含空行与标点）
-          =======
-          新文（逐字）
-          >>>>>>> REPLACE
-          ]]>
+        Returns:
+            None: 写入成功，没有回报即已改好，勿等确认。
+            Observe: 失败时报错（0 处命中、多处命中、格式错、越界）。
 
-        name 为文件名（见【可编辑文件】清单），插入/删除/替换均走 SEARCH/REPLACE 范式。
+        前置条件：
+        - 课程已加载（【当前课程】不是"无"），否则返回"未加载课程，无法定位文件"。
+        - name 在【可编辑文件】清单中，否则返回"文件不存在"。
+
+        调用纪律：
+        - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
+        - text__ 只写屏上确认过的内容——不润色、不扩写、不补全。
+        - locator 只用屏上出现过的，不编造。
         """
         if not text__:
             return Observe.new("未修改：text__ 不能为空。")

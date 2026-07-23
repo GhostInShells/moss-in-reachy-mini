@@ -17,6 +17,8 @@ from ghoshell_moss.core.blueprint.channel_builder import (
     CommandUtil,
 )
 from ghoshell_moss.core.blueprint.mindflow import Signal, Priority, InputSignal
+from ghoshell_moss.core.blueprint.session import Session
+from ghoshell_moss.core.concepts.topic import Topic
 from ghoshell_moss.message import Message
 
 from image_generator import (
@@ -93,6 +95,24 @@ async def generate(
     generator = CommandUtil.force_get_contract(ImageGenerator)
     result = await generator.generate(prompt=prompt, tag=tag)
     await emit_generation_signal(result)
+
+    # Publish AssetGenerated topic → resource_channel 自动入桶
+    if result.status == GenerationStatus.COMPLETED and result.locator:
+        try:
+            session = CommandUtil.force_get_contract(Session)
+            topic = Topic.from_data({
+                "locator": result.locator,
+                "scheme": "pil-image",
+                "prompt": prompt,
+                "tag": tag,
+                "source_app": "genkits/image",
+            })
+            topic.meta.type = "resource/asset_generated"
+            topic.meta.name = "resource/asset_generated"
+            session.topics.pub(topic, name="resource/asset_generated")
+        except Exception:
+            pass  # TopicService 可能未就绪
+
     return result.locator
 
 

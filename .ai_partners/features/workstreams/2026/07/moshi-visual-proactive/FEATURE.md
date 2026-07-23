@@ -3,12 +3,14 @@ title: Moshi Visual Proactive
 status: in_progress
 priority: P1
 created: 2026-07-21
-updated: 2026-07-22
-depends: []
+updated: 2026-07-23
+depends:
+  - moshi-switch-and-prompt
 description: >-
   重写 moshi 状态行为纪律，让屏幕成为 AI 的"表达器官"——AI 不等口令主动推内容上屏，
   人类从指挥者变为选择者。涉及 default/authoring 态入场视觉行为、屏-话交互粒度、
-  与 Reflex 布局的耦合边界、以及备课试讲→剧本记录的粒度问题。
+  与 Reflex 布局的耦合边界、备课试讲→剧本记录的粒度问题，以及基于 Echo 验证的
+  六层纪律架构（soul → _SHARED_DISCIPLINE → state → context → docstring）。
 ---
 
 # Moshi Visual Proactive
@@ -139,11 +141,14 @@ AI 拿着当前布局的 LAYOUT.md 把视觉意图翻译成具体组件。意图
 
 ### 改动范围
 
-- `ghosts/lynn/soul.md` ✅ 重写（2026-07-22：新增"表达"章节；删讲故事/音乐与编排/底层一致性/语言风格；压身份/边界；重写对外气质。105→46 行，-56%）
-- `states/default.md` ✅ 已交付（2026-07-21）
-- `states/authoring.md` ✅ 已交付（2026-07-21），✅ 精简（2026-07-22：核心铁律 → 技术纪律，视觉配方去重）
-- `main.py` 未动。reflex 的 `<resources>` context（ResourceRegistry 注入）已提供全局素材 locator，
-  default/authoring 素材快照可直接使用。不需额外改动。
+- `ghosts/echo/soul.md` ✅ 新增"身体纪律"章（CTML 输出结构 + 错误恢复 + 系统标签禁令 + 操作诚信）
+- `states/default.md` ✅ 已交付（2026-07-21），✅ 入场身份重置+行为边界（2026-07-23）
+- `states/authoring.md` ✅ 已交付（2026-07-21），✅ 精简（2026-07-22），✅ 入场加载顺序+技术纪律 #3 #4 +落盘前置（2026-07-23）
+- `main.py` _SHARED_DISCIPLINE ✅ 精简 3→2 条，#1 #2 迁入 soul.md
+- `main.py` _authoring_ctx ✅ 加 else ⚠️ 提醒
+- `main.py` edit_file docstring ✅ 重写：记录工具 + 前置条件 + 调用纪律
+- `main.py` load_course docstring ✅ 加调用纪律：只在用户指名时调用
+- refex 的 `<resources>` context（ResourceRegistry 注入）未动
 
 ### 关键设计约束
 
@@ -338,3 +343,250 @@ soul.md 的"身份声明 → 正确行为"链路缺少关键中间层——**命
 即 soul 和 CTML 输出之间需要一个**执行纪律层**——它不改变"你是谁"，只约束"你怎么用你的身体"。这个层次应该放在 _SHARED_DISCIPLINE 或决策流程中，不属于 soul.md（身份）也不属于 state.md（情境）。
 
 **待决：** 执行纪律层的具体形式和位置。
+
+### 0723 Echo 验证：排除 momental memory 干扰 + 六层纪律架构设计（2026-07-23 上午）
+
+用 echo（无 Lynn momental memory 模块）+ 相同 soul.md 重新测试。会话 15 个 task，约 22 个 moment，人主动退出。后续讨论形成完整的六层纪律架构设计。
+
+---
+
+#### Echo vs Lynn 核心对比
+
+| 问题类别 | Lynn（0722） | Echo（0722） | 归因 |
+|---------|-------------|-------------|------|
+| 命令名编造（`clear_images` 等） | ❌ 8+ 个 | ✅ 仅 1 个（`clear_focus`） | **momental memory** |
+| 伪造系统标签 `<result>` | ❌ | ✅ 无 | **momental memory** |
+| 编造用户输入 | ❌ | ✅ 无 | **momental memory** |
+| **CTML 块外写文本 → INTERPRET_ERROR** | 未出现 | ❌ **5 次** | **新问题** |
+| 落盘过度生成（~70行剧本） | ❌ | ❌ | **两个 ghost 共有** |
+| edit_file 前不 load_course | ❌ | ❌ | **两个 ghost 共有** |
+| 切回 default 后继续讲课 | 未出现 | ❌ | **新问题** |
+
+**核心结论：0722 Lynn 测试中的三大致命问题（命令编造、伪造系统标签、编造用户输入）全部来自 momental memory 模块，与 soul.md 设计无关。** soul 层身份驱动在 Echo 上验证有效——主动上屏、屏先嘴后、嘴变短、命令名全部正确。
+
+---
+
+#### Echo 暴露的四个新问题
+
+**#1 CTML 块边界错误（5 次，致命级）**
+
+AI 在 `<_>...</_>` 块外输出自然语言，导致解析器混乱：
+
+```
+好的，简化一下——          ← 块外文本
+<_><remove_diagrams/></_>
+                           ← 块间隙
+<_><stream_diagrams>...    ← 解析器误判 → INTERPRET_ERROR
+```
+
+更严重的是错误恢复时的自解释（"刚才解析出了个错——`</_>`没配对"）——这句话本身又在块外，触发下一轮错误，形成错误循环。
+
+**#2 不加载课程就讨论内容（致命级）**
+
+Moment 2 进入 authoring，到 Moment 19 才 load_course。中间 17 个 moment 全在讨论课程内容——大纲、关键词、结构、试讲——但课程从未加载。内容全是凭训练数据编的。
+
+**#3 落盘过度生成（严重级）**
+
+"把刚才说的节奏落盘"（讨论的是图-文-图、念白话文）→ 生成 70 行剧本，虚构 3 个章节、编造 locator、自创舞台指示。"确认→创作"反射在两个 ghost 上完全一致。
+
+**#4 状态泄漏（中等）**
+
+切回 default 后继续讲课："床前月光洒下来——白得像霜一样。"default 是硬地面态，不应有任何课程行为。
+
+---
+
+#### 纪律来源全景分析
+
+基于 moshi-switch-and-prompt 的全链路分析和 Echo 实测，AI 在 moshi 中接触的纪律来源共六层：
+
+| 层 | 来源 | 注入时机 | 覆盖范围 | 约束力类型 |
+|----|------|---------|---------|-----------|
+| 0 | MOSS CTML 规范 | 启动时 `moss ctml read` | 所有 ghost | 语法规则 |
+| 1 | soul.md | Ghost 启动，持久注入 | 所有状态、所有 app | 身份 + 身体 |
+| 2 | _SHARED_DISCIPLINE | `_discipline()` prepend 到所有 state | 所有 moshi 状态 | 机制 |
+| 3 | states/*.md | 当前状态激活时注入 | 当前状态 | 情境 |
+| 4 | context_messages | 当前状态每轮刷新 | 当前状态 | 运行时数据 |
+| 5 | 命令 docstring + 返回值 | 命令调用时 + 执行后 | 单个命令 | 工具约束 + 反馈 |
+
+关键洞察来自 moshi-switch-and-prompt 的 M1 分析：**不同纪律源在 AI 决策链路中的"捕获时刻"不同**，设计必须确保每个可能出错的时刻都有对应的纪律拦截。
+
+---
+
+#### 六层纪律架构设计
+
+对 Echo 四个问题逐一追问"AI 做错的那个瞬间，哪个纪律源在它眼前？哪个该拦截但没拦住？"→ 形成以下分层：
+
+```
+Layer 0: MOSS CTML 规范（不改动）
+  └── 框架提供，AI 启动时读一次。Echo 证明读一次不够——关键规则需下沉。
+
+Layer 1: soul.md — 身体使用手册（新增"身体纪律"章）
+  ├── CTML 输出结构（块边界、CDATA、text__）
+  ├── 错误恢复协议（不解释错误原因，只重发正确格式）
+  ├── 系统标签禁令（<result> <observe> 你不输出）
+  └── 操作诚信（不编造 locator、不脑补用户意图、课程名≠课程内容）
+  │
+  │  Why soul: 这些规则对所有 ghost、所有 app 适用。
+  │  换了 ghost（lynn→echo）不变，换了 app（不一定用 moshi）也不变。
+  │  它们是 MOSS 身体的物理规则，不是 moshi 的专属机制。
+
+Layer 2: _SHARED_DISCIPLINE — moshi 机制层（精简 + 聚焦）
+  ├── 状态看系统确认（"说了切到备课"≠"在备课态"）
+  └── 切态和加载是两个独立动作（switch_state ≠ load_course）
+  │
+  │  Why not soul: 这些是 moshi 专属——换一个不用状态机+课程槽的 app 就不适用。
+  │  现有三条铁律中，#1 #2 已迁入 soul.md 身体纪律，#3 保留并改写。
+
+Layer 3: states/*.md — 情境纪律
+  ├── authoring.md:
+  │   ├── 入场：先 load_course(X)，加载完成后再铺画面
+  │   ├── 技术纪律 #3 重写："课程显示'无'时，你对这门课一无所知"
+  │   └── 写文件纪律：加"落盘前置"（先确认已加载）+ "落盘=记录"
+  └── default.md:
+      └── 入场：加身份重置（"上一场结束了，你是欢迎页管家"）
+  │
+  │  Why state: 这些是状态专属的情境语义。
+  │  同一机制层规则，在不同状态下有不同的行为表现。
+
+Layer 4: context_messages — 运行时守卫
+  └── _authoring_ctx else 分支：
+      当 course=None 时注入 "⚠️ 当前未加载课程" 提醒
+      每轮持续，直到课程加载。与 switch_state Observe 不冲突——
+      Observe 保证 AI 不停，context_message 保证 AI 知道加载是前提。
+
+Layer 5: 命令级 — docstring 最后一米拦截
+  └── edit_file docstring 重写：
+      "将屏上已确认的内容写入课程文件。不是创作工具——是记录工具。
+       只写用户确认的内容。不润色、不扩写、不补全。
+       locator 只用屏上出现过的。落盘前确认课程已加载。"
+  │
+  │  Why docstring: MOSS "Code as Prompt"——AI 输出命令前最后一刻，
+  │  docstring 就在眼前。比 state.md 里的规则离犯错点更近。
+  │  load_course docstring 不动——narrating/following 也用，但不需要 edit_file。
+```
+
+---
+
+#### 注入点分层职责原则（2026-07-23 确立）
+
+每条纪律必须放在离"AI 犯错时刻"最近的注入点，不跨层重复：
+
+```
+用户输入 → [身份] → [机制] → [情境] → [数据] → [行动决策] → [命令调用] → [反馈]
+            ↑        ↑        ↑        ↑          ↑            ↑          ↑
+          soul   _SHARED_  state.md  context   state.md     docstring  Observe
+```
+                         (入场段)   _messages  (每轮纪律)
+
+| 注入点 | AI 面对时机 | 回答的问题 |
+|--------|------------|-----------|
+| soul.md | 每次推理 | 我是谁？我的身体怎么用？ |
+| _SHARED_DISCIPLINE | 每次推理 | moshi 的铁律是什么？ |
+| state.md 入场段 | 切态瞬间 | 这个状态下我的任务是什么？ |
+| state.md 每轮纪律 | 每轮推理 | 这个状态下我能做什么、不能做什么？ |
+| context_messages | 每轮刷新 | 当前系统实际状态是什么？ |
+| docstring | 行动前最后一刻 | 这个命令什么时候该调、什么时候不该调？ |
+| Observe | 命令执行后 | 刚才发生了什么？ |
+
+**决策铁律：**
+- soul.md 不收 moshi 专属内容。它是 ghost 身份 + MOSS 身体物理规则，跨 app 不变。
+- docstring 是行动前的最后闸门——"只在用户指名时调用"这类硬阻断放在这里，比 state.md 的段落规则离手更近。
+- 情境纪律（state.md）管行为边界——"当前状态下的合法内容来源是什么、行为范围是什么"。
+- 同一个语义不在多个注入点重复——如果一个 docstring 已经拦截了，state.md 不再重复。
+
+### 关键设计决策
+
+**D1: soul.md 收"身体纪律"而非 _SHARED_DISCIPLINE**（2026-07-23 修正：只改 echo，不动 lynn）
+
+_sHARED_DISCIPLINE 是 moshi app 专属。CTML 格式、错误恢复、系统标签禁令是所有使用 MOSS 的 ghost 都需要的——放 echo/soul.md 因为 Echo 是当前 demo ghost。Lynn 有物理机器人身体（ReachyMini），storytelling/编舞是真实能力，不参与本次视觉主动性验证，不动。
+
+受 moshi-switch-and-prompt 的 M4 启发：当初 _SHARED_DISCIPLINE 是因为还没有 soul.md 分层概念，临时放在那的。现在是时候纠正。
+
+**D2: 双重强调——Observe + context_message 不互斥**
+
+- switch_state Observe（M1 已修复）：确保 AI 切态后不停止
+- context_message ⚠️ 提醒：每轮持续，直到课程加载
+
+两者作用于不同时刻——Observe 在切态后立刻触发，context_message 在下轮上下文刷新时出现。不是冗余，是时序互补。
+
+**D3: edit_file docstring 加纪律，load_course docstring 也加调用纪律**（2026-07-23 修正：load_course 也需要约束）
+
+原设计 load_course docstring 不动——因为被五态共用，只加 edit_file 相关约束会造成误解。但 0723 测出自动加载问题（AI 不等人指名就调 load_course），该约束恰好是 load_course 的调用纪律——"只在用户指名时调用"——不影响其他状态。docstring 是命令调用前的最后一刻，比 state.md 离手更近。
+
+**D4: 不改造 main.py 业务逻辑**
+
+本 feature 不改 switch_state/load_course/edit_file 的执行逻辑，不动五态模型架构。所有改动在以下层面：
+
+| 文件 | 改动类型 | 内容 |
+|------|---------|------|
+| `ghosts/echo/soul.md` | 新增章节 | "身体纪律"（CTML 格式 + 错误恢复 + 系统标签 + 操作诚信） |
+| `main.py` _SHARED_DISCIPLINE | 精简 | 三条→两条（#1 #2 迁入 soul，#3 保留改写） |
+| `main.py` _authoring_ctx | 加 else | course=None 时注入 ⚠️ 提醒 |
+| `main.py` edit_file docstring | 重写 | args + returns + 前置条件 + 调用纪律 |
+| `main.py` load_course docstring | 加调用纪律 | 只在用户指名时调用，不自动选 |
+| `states/authoring.md` | 改入场 + 技术纪律 #3 #4 + 写文件纪律 | 先加载再讨论 + 内容来源 + 落盘前置 |
+| `states/default.md` | 改入场段 | 加身份重置语句 + 行为边界 |
+
+---
+
+### 0723 真机验证：自动加载/幻想加载/乱讲课（2026-07-23 下午）
+
+上午的六层架构设计（基于 0722 日志）部署后，再次真机测试（10+ 个 task），发现三个新问题。日志见 `0723.md`。
+
+#### 问题一：自动加载
+
+**现象：** 人说"先进入备课模式吧"→ AI 回复"桃花源记也一并加载上"，直接 `load_course("桃花源记")`。人没提任何课名。后续又发生两次：人说了"备课静夜思"，AI 仍然加载桃花源记。
+
+**根因：** AI 看到课程列表只有桃花源记一门，推断"人就这一门课，肯定要备这个"。即使 authoring.md 已写"人没指明→问一句"，但 AI 在"只有一门课"的极端情况下跳过了这条规则。
+
+**注入点归属：** `load_course` docstring——命令调用前最后一刻。不是 authoring.md 入场段的问题（它负责交互逻辑，已经是对的）。
+
+**修复：** `load_course` docstring 加调用纪律——"只在用户明确说出课程名时调用。不推断、不自动选——即使课程列表只有一门课，用户没指名就不调。"
+
+#### 问题二：幻想加载（两种形态）
+
+**幻想 A（加载了 A，展示 B）：** 已 `load_course("桃花源记")`，返回"已加载"。但屏上展示的是静夜思 mindmap（李白/明月光/思故乡）。
+
+**幻想 B（没加载就展示）：** 进入 authoring 后没调 `load_course`，直接屏上展示桃花源记正文——内容来自训练记忆，不是文件系统。
+
+**根因：** AI 不区分"我知道这首诗"和"这门课已加载"。训练数据给了它所有古诗的知识，它把训练记忆当作和 context 正文同等的数据源。
+
+**注入点归属：** authoring.md 技术纪律——"内容合法来源"是行为边界问题。不是 docstring（展示内容不经过 moshi 命令），也不是 context_message（只告诉你"加载了没"，不管"屏上用什么数据"）。
+
+**修复：** authoring.md 新增技术纪律 #4——"屏上内容只看已加载课程。context 中的章节正文是课程内容的唯一来源。训练记忆不是课程数据。"
+
+#### 问题三：乱讲课
+
+**现象：** 切换到 default 后，AI 说"好的，我来说说古诗里的月夜有多美"，画出月夜 mindmap + 配图 + 开讲。上一个 moment 人刚骂完"谁让你加载桃花源记了"，AI 道歉→切 default→立刻开始讲课。
+
+**根因：** soul.md "表达"章定义了"屏先嘴后、主动上屏"的身体本能。在 default 态，AI 想满足这个本能却没有"合法范围"的约束，于是自己发明了讲课内容。default.md 入场段做了身份重置但不完整——告诉了 AI "你是谁"（欢迎页管家），没告诉 AI "你不能做什么"。
+
+**注入点归属：** default.md 入场段——切态瞬间的身份定义 + 行为边界。不是 soul.md 的问题（"屏先嘴后"是跨态的正确规则）。
+
+**修复：** default.md 入场段加行为边界——"屏上只保留欢迎页内容。不讲课、不展示课程大纲/正文/素材、不自动开讲。"
+
+#### 关键教训
+
+三个问题全部按"离犯错时刻最近的注入点"原则分配：
+- 自动加载 → docstring（命令闸）
+- 幻想加载 → state.md 每轮纪律（行为边界）
+- 乱讲课 → state.md 入场段（身份 + 许可范围）
+
+**soul.md 不收 moshi 专属内容。** 这三个问题全是 moshi 情境域的，和跨 app 身体规则无关。
+
+---
+
+### 更新后验证清单
+
+- [ ] soul.md "身体纪律"是否阻止 CTML 块外文本输出
+- [ ] soul.md "错误恢复"是否阻止解释错误原因导致的新错误
+- [ ] _SHARED_DISCIPLINE 精简后是否仍有机制覆盖盲区
+- [ ] authoring.md 入场"先 load_course" + context ⚠️ 是否阻止未加载就讨论
+- [ ] authoring.md #4 是否阻止加载 A 展示 B 的幻想
+- [ ] load_course docstring 是否阻止自动加载（人没指名课程）
+- [ ] edit_file docstring 是否减少落盘过度生成
+- [ ] default.md 入场身份重置+行为边界是否阻止乱讲课
+- [ ] AI 是否主动使用 boost/focus 做空间主角切换（不清空全屏）
+- [ ] 视觉组件多样性是否有改善
+- [ ] 嘴输出是否 ≤一句话
+- [ ] AI 不编造 locator / 系统标签 / 用户输入
