@@ -17,11 +17,6 @@ class ListenerConfig(ConfigType):
     读 apps/sensors/listener/configs/listener.yml(cell_workspace)。无 env 旁路,改 yml 即改行为。
     """
 
-    sources: list[str] = Field(
-        default=["mac"],
-        description="订阅的音频源列表,每个源对应 audio/pcm/{source} 流。"
-        "如 [\"mac\"] 只本地麦, [\"mac\", \"reachy_mini\"] 双源部署。",
-    )
     asr_backend: str = Field(
         default="volcengine",
         description="ASR 后端: funasr(5090 流式 WS) / volcengine(需 VOLCENGINE_BM_ASR*)。",

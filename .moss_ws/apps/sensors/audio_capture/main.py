@@ -46,10 +46,14 @@ async def main(matrix: Matrix) -> None:
     cfg_store = YamlConfigStore(matrix.cell_workspace.configs())
     capture = cfg_store.get_or_create(CaptureConfig())
 
+    _HEARTBEAT_KEY = "apps/sensors/audio_capture/online"
+    cache = matrix.session.cache
+
     transport = SourceAudioTransport(matrix=matrix, source_name="mac")
     source: AudioSource | None = _create_source(capture, logger)
     try:
         await source.start(transport)
+        cache.set(_HEARTBEAT_KEY, "1")
         logger.info("Audio capture started (primary, device: %s)", source.device_explain())
     except Exception:
         logger.exception("Audio capture 启动失败 (source=%s)", capture.source)
@@ -64,6 +68,7 @@ async def main(matrix: Matrix) -> None:
     finally:
         if source is not None:
             await source.stop()
+        cache.remove(_HEARTBEAT_KEY)
         logger.info("Audio capture app stopped")
 
 

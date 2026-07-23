@@ -6,8 +6,8 @@ SpeechTopic on final recognition, emits HearingSignal to mindflow.
 Phase 5: 仲裁/停用词/应和决策移入 ghost 进程(HearingNucleus),
 listener 只负责 ASR + 声纹 + 话题发布 + HearingSignal 信号发布。
 
-deliberate-speech-model: 所有音频源平等对待，按 listener.yml 的 sources 列表
-订阅 audio/pcm/{source} 流；ECAPA 声纹模型全进程共享一份(embed 加锁串行)，
+deliberate-speech-model: 所有音频源平等对待，通过 session cache 探测就位源
+再订阅 audio/pcm/{source} 流；ECAPA 声纹模型全进程共享一份(embed 加锁串行)，
 匿名聚类仍按 source 独立(每 pipeline 一个 VoiceprintSpeakerAttributor)。
 
 The backend is selected at startup by listener.yml asr_backend:
@@ -110,11 +110,7 @@ async def main(matrix: Matrix) -> None:
 
     # -- listener.yml --
     listener_cfg = cfg_store.get_or_create(ListenerConfig())
-    base_logger.info(
-        "listener config: sources=%s asr_backend=%s",
-        listener_cfg.sources,
-        listener_cfg.asr_backend,
-    )
+    base_logger.info("listener config: asr_backend=%s", listener_cfg.asr_backend)
 
     # -- identity --
     identity_storage = matrix.workspace.runtime().sub_storage("identity")
@@ -161,9 +157,22 @@ async def main(matrix: Matrix) -> None:
         listener_cfg.deliberate_mode, gate.state,
     )
 
-    # -- 装配: 每个 source 一条 pipeline(自持 stream/ASR/gate 生命周期) --
+    # -- 装配: 从 cache 探测就位音频源, 每个 source 一条 pipeline --
+    _SOURCE_CACHE_KEYS: dict[str, str] = {
+        "apps/sensors/audio_capture/online": "mac",
+        "apps/bodies/reachy_mini/online": "reachy_mini",
+    }
+    cache = matrix.session.cache
+    sources: list[str] = []
+    for cache_key, source_name in _SOURCE_CACHE_KEYS.items():
+        if cache.get(cache_key) is not None:
+            sources.append(source_name)
+    if not sources:
+        base_logger.warning("No audio sources detected via cache")
+    base_logger.info("Detected audio sources: %s", sources)
+
     pipelines: list[HearingPipeline] = []
-    for source in listener_cfg.sources:
+    for source in sources:
         logger = _SourcePrefixLogger(base_logger, {"source": source})
         asr = _create_asr_backend(
             backend=listener_cfg.asr_backend.strip().lower(),
