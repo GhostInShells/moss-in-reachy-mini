@@ -32,6 +32,7 @@ class ProfileMeta(BaseModel):
     aliases: List[str] = Field(default_factory=list)
     relations: List[Relation] = Field(default_factory=list)
     face: bool = False
+    face_id: Optional[str] = None
     voice: bool = False
     updated: Optional[str] = None
 

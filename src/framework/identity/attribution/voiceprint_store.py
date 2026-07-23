@@ -1,6 +1,6 @@
 """VoiceprintStore：按 person_id 存取声纹 embedding。实现 VoiceprintRepository。
 
-与 ``framework.vision.recognizer.FaceRecognizer`` 对称——同一 person_id 命名空间，
+与 vision_infer 的匿名人脸匹配器对称——同一 person_id 命名空间，
 人脸认出 ``chen_a3f8``、声纹也认出 ``chen_a3f8``。差别只有维度(ECAPA 192)与默认文件名
 (``voice_ecapa.json``)。声纹离线录入(``scripts.enroll_voice``)写盘，运行时 listener 只读。
 

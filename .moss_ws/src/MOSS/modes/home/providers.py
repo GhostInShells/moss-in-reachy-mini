@@ -4,5 +4,9 @@
 # 显式继承全局 providers，然后追加 mode 专属的：
 from MOSS.manifests.providers import *  # noqa: F403
 
-# ReachyMini 硬件对象由 channel.py 的 _bootstrap_reachy_mini 直接构造，
-# 不再通过 IoC Provider 注入。
+from framework.audio.remote_player import RemotePlayerProvider
+
+# 覆盖全局 player_service_provider (AudioPlayerProvider → MiniAudioStreamPlayer)。
+# PatchedTTSSpeechProvider 从容器取 StreamAudioPlayer，拿到 RemotePlayer，
+# TTS 合成后不再本地播放，而是通过 Zenoh "audio/pcm" 流发送到 reachy_mini app。
+player_service_provider = RemotePlayerProvider()

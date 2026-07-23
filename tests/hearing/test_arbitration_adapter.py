@@ -17,8 +17,11 @@ from framework.mindflow.hearing_nucleus.arbitration_adapter import (
     _FAST_COMMANDS,
 )
 
+from tests.hearing.helpers import FakeCache
 from tests.hearing.suites.arbitration_port_suite import ArbitrationPortContractSuite
 
+_ONLINE_CACHE = FakeCache({"apps/bodies/reachy_mini/online": "1"})
+_OFFLINE_CACHE = FakeCache({})
 
 # =====================================================================
 # Contract suite
@@ -27,7 +30,7 @@ from tests.hearing.suites.arbitration_port_suite import ArbitrationPortContractS
 
 class TestArbitrationAdapterContract(ArbitrationPortContractSuite):
     def make_port(self) -> ArbitrationPort:
-        return ArbitrationAdapter()
+        return ArbitrationAdapter(cache=_ONLINE_CACHE)
 
 
 # =====================================================================
@@ -42,7 +45,7 @@ class TestImpulseShape:
     async def test_user_turn_opened_impulse(self):
         """user_turn_opened → incomplete, strength=200, interrupt=True。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         await adapter.user_turn_opened("u1")
@@ -59,7 +62,7 @@ class TestImpulseShape:
     async def test_user_turn_closed_impulse(self):
         """user_turn_closed → complete, logos=opening_logos, messages 含文本。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         topic = HearingTopic(
@@ -73,7 +76,7 @@ class TestImpulseShape:
         assert imp.id == "u1"
         assert imp.complete is True
         # logos = exit listening CTML + opening_logos(Head 姿态走 set_idle)
-        assert imp.logos == '<reachy_mini:set_idle mode="breathing"/>嗯,'
+        assert imp.logos == '<apps.bodies_reachy_mini:set_idle mode="breathing"/>嗯,'
         assert len(imp.messages) >= 1
         # Message uses .contents (plural)
         msg_text = str(imp.messages[0].contents[0]) if imp.messages[0].contents else ""
@@ -83,7 +86,7 @@ class TestImpulseShape:
     async def test_user_turn_closed_bc_used_id_rename(self):
         """bc_used_id 撞名时 id 改名为 {id}::final。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         # Simulate: pop a bc impulse to set _bc_used_id
@@ -108,7 +111,7 @@ class TestImpulseShape:
     async def test_meta_command_stop_impulse(self):
         """meta_command("stop") → FATAL, interrupt, logos 非空。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         await adapter.meta_command("stop")
@@ -126,7 +129,7 @@ class TestImpulseShape:
     async def test_meta_command_cool_down(self):
         """meta_command 冷静期:仲裁胜利后 0.5s 内重复 stop 被守卫拦截。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         await adapter.meta_command("stop")
@@ -141,7 +144,7 @@ class TestImpulseShape:
     async def test_interject_impulse(self):
         """interject → complete, strength=1, command_only, 借 held_incomplete_id。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         await adapter.user_turn_opened("u1")
@@ -162,7 +165,7 @@ class TestImpulseShape:
     async def test_interject_requires_held_incomplete_id(self):
         """没有 open turn 时 interject 不产生 impulse。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         await adapter.interject("嗯。")
@@ -180,7 +183,7 @@ class TestFloorStateMachine:
     @pytest.mark.asyncio
     async def test_pop_bc_sets_bc_used_id(self):
         """pop bc impulse(非 stale) → 记 _bc_used_id, 清 _bc_impulse。"""
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
         await adapter.interject("嗯。")
 
@@ -199,7 +202,7 @@ class TestFloorStateMachine:
     @pytest.mark.asyncio
     async def test_pop_complete_clears_all_state(self):
         """pop complete utterance → 清全部状态。"""
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
 
         topic = HearingTopic(
@@ -217,7 +220,7 @@ class TestFloorStateMachine:
     async def test_suppress_bc_preserves_utterance(self):
         """suppress bc → 只清 _bc_impulse, 不动 utterance slot。"""
         recorded: list[Impulse] = []
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         await adapter.user_turn_opened("u1")
@@ -236,7 +239,7 @@ class TestFloorStateMachine:
     @pytest.mark.asyncio
     async def test_suppress_by_kind_interject(self):
         """suppress_by_kind(IntentSlot.INTERJECT) → 清 bc slot。"""
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
         await adapter.interject("嗯。")
 
@@ -253,7 +256,7 @@ class TestFloorStateMachine:
     @pytest.mark.asyncio
     async def test_clear_resets_everything(self):
         """clear → 全部状态归零,无 impulse 可 peek。"""
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
         await adapter.interject("嗯。")
         await adapter.meta_command("stop")
@@ -283,7 +286,7 @@ class TestPeekOrdering:
         meta impulse 为 complete=True,pop 时会走 complete 路径清 bc slot;
         因此只验证 peek 序(不 pop 验证),然后逐层清。
         """
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
         await adapter.interject("嗯。")
         await adapter.meta_command("stop")
@@ -309,7 +312,7 @@ class TestPeekOrdering:
     @pytest.mark.asyncio
     async def test_bc_before_utterance(self):
         """bc 在 utterance 之前。"""
-        adapter = ArbitrationAdapter()
+        adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
         await adapter.interject("嗯。")
 
@@ -320,7 +323,7 @@ class TestPeekOrdering:
     @pytest.mark.asyncio
     async def test_stale_impulse_filtered(self):
         """no_stale=True 时过期 impulse 被过滤。"""
-        adapter = ArbitrationAdapter(stale_seconds=0.001)
+        adapter = ArbitrationAdapter(stale_seconds=0.001, cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
 
         import asyncio
@@ -332,7 +335,7 @@ class TestPeekOrdering:
     @pytest.mark.asyncio
     async def test_no_stale_false_returns_stale(self):
         """no_stale=False 时过期 impulse 仍然返回。"""
-        adapter = ArbitrationAdapter(stale_seconds=0.001)
+        adapter = ArbitrationAdapter(stale_seconds=0.001, cache=_ONLINE_CACHE)
         await adapter.user_turn_opened("u1")
 
         import asyncio

@@ -7,7 +7,7 @@ frontmatter and a raw CTML body:
     name: 晴天_v1
     description: 抒情风格，前奏低压，副歌放开
     ---
-    <reachy_mini.body:dance name="groovy_sway" />
+    <apps.bodies_reachy_mini.body:dance name="groovy_sway" />
     <sleep duration="2.0" />
 
 The repository uses ghoshell_moss's Storage contract so it is compatible with

@@ -19,13 +19,10 @@ from ghoshell_moss.channels.mermaid_draw import new_mermaid_channel
 from ghoshell_moss.channels.web_bookmark import new_web_bookmark_channel
 
 from framework.desktop import desktop_chan
-from moss_in_reachy_mini.channel import reachy_mini_chan
-
 from MOSS.manifests.channels import main
 
 main.import_channels(
     desktop_chan,
-    reachy_mini_chan,
     # new_mac_control_channel(name='mac'),
     # new_mermaid_channel(name='mermaid'),
     # new_terminal_channel(name='bash'),

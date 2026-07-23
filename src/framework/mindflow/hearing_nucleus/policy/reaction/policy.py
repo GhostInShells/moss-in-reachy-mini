@@ -8,16 +8,18 @@ from __future__ import annotations
 
 import random
 
+from ghoshell_moss.contracts.cache import Cache
 from ghoshell_moss.contracts.configs import ConfigStore
 
+from framework.mindflow.hearing_nucleus.arbitration_adapter import _REACHY_MINI_ONLINE_KEY
 from framework.mindflow.hearing_nucleus.policy.contracts import ReactionPolicy
 from framework.mindflow.hearing_nucleus.policy.config import ReactionBucketsConfig
 from framework.mindflow.hearing_nucleus.policy.reaction.classifier import ReactionClassifier
 
 __all__ = ["BucketReactionPolicy"]
 
-# emotion 自闭合标签所在 CTML 通道:<reachy_mini:emotion emoji="🤔"/>。
-_EMOTION_CHAN = "reachy_mini"
+# emotion 自闭合标签所在 CTML 通道:<apps.bodies_reachy_mini:emotion emoji="🤔"/>。
+_EMOTION_CHAN = "apps.bodies_reachy_mini"
 # identity.pin 通道:<identity:pin name="X"/> 把说话人钉进关注池,挂 main 根下。
 _PIN_CHAN = "identity"
 
@@ -27,9 +29,8 @@ class BucketReactionPolicy(ReactionPolicy):
 
     :param configs: ConfigStore(容器注入)。桶数据经 store.get(ReactionBucketsConfig)
         读取,store 内部按 conf_name 相对 configs 目录解析路径,本类不碰绝对路径。
-    :param emotion_chan: emotion CTML 通道。空串 = 无机体 mode(main 里没有
-        reachy_mini 通道)→ 只发垫话文本、不发 emotion 标签,避免未知通道
-        命令在 ghost 执行通路上打断反射发声。
+    :param cache: Matrix Cache, 运行时读 reachy_mini 在线心跳决定是否发 emotion 标签。
+        无 cache = 无机体 mode, 只发垫话文本。
     :param pin_chan: identity pin 通道。空串则不前置 pin。
     """
 
@@ -38,12 +39,12 @@ class BucketReactionPolicy(ReactionPolicy):
         classifier: ReactionClassifier,
         configs: ConfigStore,
         *,
-        emotion_chan: str = _EMOTION_CHAN,
+        cache: Cache,
         pin_chan: str = _PIN_CHAN,
     ):
         self._classifier = classifier
         self._configs = configs
-        self._emotion_chan = emotion_chan
+        self._cache = cache
         self._pin_chan = pin_chan
         # 防连抽:记各池(桶×emoji/phrase、兜底模板)最近一次选择,下次排除。
         self._last_picks: dict = {}
@@ -67,12 +68,12 @@ class BucketReactionPolicy(ReactionPolicy):
     def _render_bucket(self, code: str, bucket: dict) -> str:
         """emotion 自闭合标签在前(触发动作),垫话纯文本在后(被发声)。"""
         phrase = self._pick_no_repeat(f"{code}:phrase", bucket.get("phrases", []))
-        if not self._emotion_chan:
+        if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
             return phrase
         emoji = self._pick_no_repeat(f"{code}:emoji", bucket.get("emojis", []))
         if not emoji:
             return phrase
-        return f'<{self._emotion_chan}:emotion emoji="{emoji}"/>{phrase}'
+        return f'<{_EMOTION_CHAN}:emotion emoji="{emoji}"/>{phrase}'
 
     def _fallback(self) -> str:
         fillers = self._conf().fallback_fillers

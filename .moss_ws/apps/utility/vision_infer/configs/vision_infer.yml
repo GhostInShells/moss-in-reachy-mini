@@ -1,0 +1,15 @@
+# Vision Infer 配置 (VisionInferSettings)
+# 修改后重启 vision_infer app 即生效
+
+# HTTP server 监听地址
+host: "127.0.0.1"
+port: 19876
+
+# 人脸 backend: yolo_mobileface / insightface
+face_backend: "yolo_mobileface"
+
+# 手势 backend: yolo / mediapipe
+gesture_backend: "yolo"
+
+# 模型格式: onnx(Mac/开发机) / bin(地瓜BPU)
+model_format: "onnx"

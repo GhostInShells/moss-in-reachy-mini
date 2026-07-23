@@ -25,7 +25,7 @@ from framework.identity.registry import PersonRef
 from framework.mindflow.hold_nucleus import HoldSignalMeta
 from framework.identity.attribution import UtteranceAudio, VoiceprintProfile, VoiceprintStore
 from framework.identity.attribution.ecapa_backend import EcapaEmbeddingBackend
-from moss_in_reachy_mini.scripts.enroll_voice import (
+from framework.identity.enroll_voice import (
     _ENROLL_PROMPTS,
     _RECORD_SR,
     _next_wav_path,

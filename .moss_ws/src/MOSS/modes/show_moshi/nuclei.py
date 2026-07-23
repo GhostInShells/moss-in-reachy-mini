@@ -8,8 +8,9 @@ from framework.mindflow.lifecycle_nucleus import LifecycleNucleusMeta
 from ghoshell_moss.core.mindflow.command_nucleus import CommandNucleusMeta
 
 # 听觉感知核(Phase 5)——消费 listener 发布的 HearingSignal,翻译为 wheel Impulse。
-# show_moshi 无机体：enable_reachy_mini=False 同时关掉 Head CTML + emotion 标签。
-audio_nucleus_factory = HearingNucleusMeta(enable_reachy_mini=False)
+# reachy_mini Head CTML + emotion 标签由 Matrix Cache 运行时心跳控制,
+# 不再硬编码关闭——无机体的 mode 自然读不到在线 key。
+audio_nucleus_factory = HearingNucleusMeta()
 
 # 生命周期核 — 自身状态变化 → Impulse → 仲裁 → LLM 自由回应。
 # 取代旧 GreetingNucleus(固定词池 + 直发 shell 旁路)。

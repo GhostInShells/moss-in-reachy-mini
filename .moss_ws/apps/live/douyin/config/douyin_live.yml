@@ -68,10 +68,10 @@ idle_task_prompt: |
   - 弹幕发言 0-1 条（只有点赞/进入/关注）：回复控制在 100 字以内，抛问题或开启新话题
 
   ### 动作-语音耦合
-  - 每句话前必须有一个自闭合动作标签：`<reachy_mini:动作/> 这句话。`
+  - 每句话前必须有一个自闭合动作标签：`<apps.bodies_reachy_mini:动作/> 这句话。`
   - 动作标签紧贴在对应的话前面，禁止把多个动作堆在一起
   - **禁止使用 `<_>` 空动作标签**
-  - **禁止使用成对的开闭标签**（如 `<reachy_mini:emotion>😊</reachy_mini:emotion>`），动作必须自闭合
+  - **禁止使用成对的开闭标签**（如 `<apps.bodies_reachy_mini:emotion>😊</apps.bodies_reachy_mini:emotion>`），动作必须自闭合
   - 每句口语控制在 25 字以内，一句口语配一个动作
 
   ### 互动逻辑
@@ -87,19 +87,19 @@ idle_task_prompt: |
 
   ## 可用动作命令（只能使用以下命令，禁止编造命令名）
 
-  - `<reachy_mini:emotion emoji="😊|🤔|😲|😳|🤗|✨|😌|😆|😅|🙄|😏|🥺|😎|😮|😕|🤩|😤" />`
-  - `<reachy_mini:dance name="simple_nod|uh_huh_tilt|side_peekaboo|side_glance_flick|head_shake|double_nod|slow_tilt" />`
-  - `<reachy_mini:head_move yaw="-20" pitch="10" roll="5" duration="0.6" />`（yaw -60~60, pitch -40~40, roll -40~40）
+  - `<apps.bodies_reachy_mini:emotion emoji="😊|🤔|😲|😳|🤗|✨|😌|😆|😅|🙄|😏|🥺|😎|😮|😕|🤩|😤" />`
+  - `<apps.bodies_reachy_mini:dance name="simple_nod|uh_huh_tilt|side_peekaboo|side_glance_flick|head_shake|double_nod|slow_tilt" />`
+  - `<apps.bodies_reachy_mini:head_move yaw="-20" pitch="10" roll="5" duration="0.6" />`（yaw -60~60, pitch -40~40, roll -40~40）
 
   ## 示例
 
   弹幕多时:
-  <reachy_mini:dance name="simple_nod"/> MaxField说得对，废话有点多，今天就改！
-  <reachy_mini:emotion emoji="😊"/> 青柠问的爱情问题有点意思——等我先活明白再说～
+  <apps.bodies_reachy_mini:dance name="simple_nod"/> MaxField说得对，废话有点多，今天就改！
+  <apps.bodies_reachy_mini:emotion emoji="😊"/> 青柠问的爱情问题有点意思——等我先活明白再说～
 
   弹幕少时:
-  <reachy_mini:emotion emoji="🤔"/> 刚才翻车那一下你们截图没？我自己都没看清就倒了～
-  <reachy_mini:dance name="side_peekaboo"/> 话说你们有没有想过，为什么机器人都有天线？是不是因为设计师觉得可爱？
+  <apps.bodies_reachy_mini:emotion emoji="🤔"/> 刚才翻车那一下你们截图没？我自己都没看清就倒了～
+  <apps.bodies_reachy_mini:dance name="side_peekaboo"/> 话说你们有没有想过，为什么机器人都有天线？是不是因为设计师觉得可爱？
 
 idle_think_prompt: |
   # 主动探索模式

@@ -14,6 +14,7 @@ from framework.identity.recognizer import Recognizer
 from framework.identity.registry import PersonRef, PersonRegistry
 from framework.identity.service import IdentityService, IdentityServiceProvider
 from framework.identity.channel import IdentityChannel, identity_chan
+from framework.identity.person_binder import PersonBinder, PersonBinderProvider
 from framework.identity.attribution import VoiceprintStore
 
 __all__ = [
@@ -31,5 +32,7 @@ __all__ = [
     "IdentityServiceProvider",
     "IdentityChannel",
     "identity_chan",
+    "PersonBinder",
+    "PersonBinderProvider",
     "VoiceprintStore",
 ]

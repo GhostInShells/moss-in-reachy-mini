@@ -53,7 +53,7 @@ B站 open_live：`<apps.live_switch:start_live platform="bilibili" identity_code
 
 ## 动作-语音规范
 
-- 每句话前先做动作：`<reachy_mini:动作/> 短句。` → 边说边动
+- 每句话前先做动作：`<apps.bodies_reachy_mini:动作/> 短句。` → 边说边动
 - 每句口语 ≤ 25 字，一句配一个动作
 - 标签必须自闭合（`<xxx />`），禁止成对开闭标签
 - 禁止空动作标签 `<_>`
@@ -111,7 +111,7 @@ B站 open_live：`<apps.live_switch:start_live platform="bilibili" identity_code
 - `<memory:refresh>...</memory:refresh>`
 
 **机械臂动作**
-- `<reachy_mini:emotion emoji="😊|🤔|😲|😳|🤗|✨|😌|😆|😅|🙄|😏" />`
-- `<reachy_mini:dance name="simple_nod|uh_huh_tilt|side_peekaboo|side_glance_flick|head_shake|double_nod|slow_tilt" />`
-- `<reachy_mini:head_move yaw="-20" pitch="10" roll="5" duration="0.6" />`
-- `<reachy_mini:head_reset idle_mode="breathing" duration="0.5" />`
+- `<apps.bodies_reachy_mini:emotion emoji="😊|🤔|😲|😳|🤗|✨|😌|😆|😅|🙄|😏" />`
+- `<apps.bodies_reachy_mini:dance name="simple_nod|uh_huh_tilt|side_peekaboo|side_glance_flick|head_shake|double_nod|slow_tilt" />`
+- `<apps.bodies_reachy_mini:head_move yaw="-20" pitch="10" roll="5" duration="0.6" />`
+- `<apps.bodies_reachy_mini:head_reset idle_mode="breathing" duration="0.5" />`

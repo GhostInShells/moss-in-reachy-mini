@@ -1,0 +1,13 @@
+# dump from `video.settings:VideoRecordSettings` (lives in bodies/reachy_mini app)
+video_record_fps: 25
+video_record_mic_enabled: true
+video_record_mic_rate: 48000
+video_record_mic_channels: 1
+video_record_mic_delay_ms: 0
+video_record_x264_crf: 18
+video_record_x264_preset: fast
+video_record_audio_bitrate_kbps: 256
+video_record_scale: ''
+video_record_max_width: 1280
+video_record_max_height: 0
+video_record_keep_tmp: false

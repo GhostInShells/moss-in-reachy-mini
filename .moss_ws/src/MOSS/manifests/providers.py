@@ -24,7 +24,7 @@ from framework.apps.memory.lynn_memento_channel import LynnMemoryProvider
 from framework.audio import PatchedTTSSpeechProvider
 from framework.apps.volc_websearch import VolcWebsearchProvider
 from framework.macro.repository import MacroRepositoryProvider
-from framework.identity import IdentityServiceProvider
+from framework.identity import IdentityServiceProvider, PersonBinderProvider
 
 moss_session_provider = HostSessionProvider()
 
@@ -59,3 +59,4 @@ lynn_memory_provider = LynnMemoryProvider()
 websearch_provider = VolcWebsearchProvider()
 macro_repository_provider = MacroRepositoryProvider()
 identity_service_provider = IdentityServiceProvider()
+person_binder_provider = PersonBinderProvider()

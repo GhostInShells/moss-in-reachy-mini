@@ -1,0 +1,31 @@
+[project]
+name = "moss-body-reachy-mini"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "ghoshell-moss",
+    "ghoshell-moss[host,ghost]",
+    "lynn-project",
+    "reachy-mini==1.8.0",
+    "reachy-mini-dances-library==0.2.1",
+    "numpy",
+    "Pillow",
+    "scipy==1.17.1",
+    "requests",
+]
+
+[tool.setuptools]
+packages = ["src"]
+
+[tool.uv]
+prerelease = "allow"
+
+[tool.uv.sources]
+ghoshell-moss = { path = "../../../../dependencies/ghoshell_moss-0.1.0b0-py3-none-any.whl" }
+lynn-project = {path = "../../../..", editable=true}
+
+[tool.pdm.build]
+includes = []
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"

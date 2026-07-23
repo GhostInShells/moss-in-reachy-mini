@@ -1,0 +1,35 @@
+[project]
+name = "moss-vision-infer"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp",
+    "insightface==0.7.3",
+    "onnxruntime>=1.23.0",
+    "mediapipe>=0.10.0",
+    "lynn-project",
+    "numpy",
+    "opencv-python>=4.10.0",
+    "Pillow>=12.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.setuptools]
+packages = ["src"]
+
+[tool.uv]
+prerelease = "allow"
+
+[tool.uv.sources]
+lynn-project = {path = "../../../..", editable=true}
+
+[tool.pdm.build]
+includes = []
+[build-system]
+requires = ["pdm-backend"]
+build-backend = "pdm.backend"

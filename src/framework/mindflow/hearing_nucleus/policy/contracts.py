@@ -44,7 +44,7 @@ class ReactionPolicy(ABC):
 
         :param text: 用户话轮的整轮文本(ASR 转写)。
         :param speaker: 说话人名(声纹归因得到,可空);实现可据此前置 pin。
-        :return: 形如 ``'<reachy_mini:emotion emoji="🧐"/>我看看哈，'`` ——
+        :return: 形如 ``'<apps.bodies_reachy_mini:emotion emoji="🧐"/>我看看哈，'`` ——
             emotion CTML 在前(触发表情动作),垫话文本在后(被 TTS 发声)。
             无机体 mode 下只返回纯文本。
 

@@ -15,8 +15,10 @@ from typing_extensions import Self
 
 from ghoshell_container import IoCContainer
 from ghoshell_common.contracts import LoggerItf
+from ghoshell_moss.contracts.cache import Cache
 from ghoshell_moss.contracts.configs import ConfigStore
 from ghoshell_moss.contracts.logger import get_moss_logger
+from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.mindflow import (
     Impulse,
     Nucleus,
@@ -73,7 +75,7 @@ class HearingNucleus(Nucleus):
         interject: InterjectPolicy,
         stop_words: StopWordMatcher,
         stale_seconds: float = 3.0,
-        enable_reachy_mini: bool = True,
+        cache: Cache,
         logger: LoggerItf | None = None,
     ) -> None:
         self._name = name
@@ -83,7 +85,7 @@ class HearingNucleus(Nucleus):
         self._reaction = reaction
         self._interject = interject
         self._stop_words = stop_words
-        self._adapter = ArbitrationAdapter(stale_seconds=stale_seconds, enable_reachy_mini=enable_reachy_mini)
+        self._adapter = ArbitrationAdapter(stale_seconds=stale_seconds, cache=cache)
         self._logger = logger or get_moss_logger()
 
         # -- 运行时状态 --
@@ -282,14 +284,8 @@ class HearingNucleusMeta(NucleusMeta):
     HearingNucleus 内部处理停用词)。
     """
 
-    def __init__(
-        self,
-        *,
-        pin_chan: str = "identity",
-        enable_reachy_mini: bool = True,
-    ) -> None:
+    def __init__(self, *, pin_chan: str = "identity") -> None:
         self._pin_chan = pin_chan
-        self._enable_reachy_mini = enable_reachy_mini
 
     def name(self) -> str:
         return "hearing_nucleus"
@@ -307,14 +303,15 @@ class HearingNucleusMeta(NucleusMeta):
         改配置=改 yml,不重启音频进程。
         """
         configs = container.force_fetch(ConfigStore)
+        matrix = container.force_fetch(Matrix)
+        cache = matrix.session.cache
 
         # Reaction policy: Qwen 分类 → 桶查表 → CTML logos
         classifier = QwenReactionClassifier(configs)
-        emotion_chan = "reachy_mini" if self._enable_reachy_mini else ""
         reaction = BucketReactionPolicy(
             classifier,
             configs,
-            emotion_chan=emotion_chan,
+            cache=cache,
             pin_chan=self._pin_chan,
         )
 
@@ -330,6 +327,6 @@ class HearingNucleusMeta(NucleusMeta):
             reaction=reaction,
             interject=interject,
             stop_words=stop_words,
-            enable_reachy_mini=self._enable_reachy_mini,
+            cache=cache,
             logger=logger,
         )

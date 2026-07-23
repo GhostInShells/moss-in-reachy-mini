@@ -19,6 +19,7 @@ import random
 import time
 from typing import Callable, Sequence
 
+from ghoshell_moss.contracts.cache import Cache
 from ghoshell_moss.core.blueprint.mindflow import (
     Impulse,
     ImpulsePrimitive,
@@ -52,10 +53,13 @@ _BARGE_IN_STRENGTH = 200
 
 _ADAPTER_SOURCE = "hearing_nucleus"
 
+# Cache key: reachy_mini app 在线心跳。host cell 运行时读此 key 决定是否发 Head CTML。
+_REACHY_MINI_ONLINE_KEY = "apps/bodies/reachy_mini/online"
+
 # Head 聆听姿态 CTML: 走 set_idle 切 idle mode,不设专用 enter/exit 命令。
 # started → set_idle mode="listening", final/aborted → set_idle mode="breathing"。
-_HEAD_ENTER_LISTENING = '<reachy_mini:set_idle mode="listening"/>'
-_HEAD_EXIT_LISTENING = '<reachy_mini:set_idle mode="breathing"/>'
+_HEAD_ENTER_LISTENING = '<apps.bodies_reachy_mini:set_idle mode="listening"/>'
+_HEAD_EXIT_LISTENING = '<apps.bodies_reachy_mini:set_idle mode="breathing"/>'
 
 
 class IntentSlot(enum.StrEnum):
@@ -77,7 +81,7 @@ class ArbitrationAdapter(ArbitrationPort):
     发言权状态机完整从 FillerAudioNucleus 的三隐式变量平移,行为一字不变。
     """
 
-    def __init__(self, *, stale_seconds: float = 3.0, enable_reachy_mini: bool = True) -> None:
+    def __init__(self, *, stale_seconds: float = 3.0, cache: Cache) -> None:
         # -- 发言权状态(FillerAudioNucleus 三隐式变量) --
         self._held_incomplete_id: str | None = None
         self._bc_used_id: str | None = None
@@ -89,7 +93,7 @@ class ArbitrationAdapter(ArbitrationPort):
 
         # -- 配置 --
         self._stale_seconds = stale_seconds
-        self._enable_reachy_mini = enable_reachy_mini
+        self._cache = cache
 
         # -- 回调(HearingNucleus.with_bus 注入) --
         self._notify_cb: Callable[[Impulse], None] | None = None
@@ -102,14 +106,14 @@ class ArbitrationAdapter(ArbitrationPort):
     # =====================================================================
 
     def _head_enter(self) -> str:
-        if not self._enable_reachy_mini:
+        if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
             return ""
-        return '<reachy_mini:set_idle mode="listening"/>'
+        return '<apps.bodies_reachy_mini:set_idle mode="listening"/>'
 
     def _head_exit(self) -> str:
-        if not self._enable_reachy_mini:
+        if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
             return ""
-        return '<reachy_mini:set_idle mode="breathing"/>'
+        return '<apps.bodies_reachy_mini:set_idle mode="breathing"/>'
 
     # =====================================================================
     # 总线注入

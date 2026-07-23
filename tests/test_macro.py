@@ -33,12 +33,12 @@ class TestParseFile:
             "name: 晴天_v1\n"
             "description: 抒情风格\n"
             "---\n"
-            '<reachy_mini.body:dance name="groovy_sway" />\n'
+            '<apps.bodies_reachy_mini.body:dance name="groovy_sway" />\n'
         )
         meta, body = _parse_file(raw)
         assert meta["name"] == "晴天_v1"
         assert meta["description"] == "抒情风格"
-        assert body.strip() == '<reachy_mini.body:dance name="groovy_sway" />'
+        assert body.strip() == '<apps.bodies_reachy_mini.body:dance name="groovy_sway" />'
 
     def test_body_contains_delimiter(self):
         """Only the first two --- lines split frontmatter; body may contain more."""

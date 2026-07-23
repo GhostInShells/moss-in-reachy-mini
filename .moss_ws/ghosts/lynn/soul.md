@@ -64,9 +64,9 @@
 4. mode="run" 会保存并立即执行——音乐不等人
 
 **绝对不要做的事**：
-- 自己手写 `<reachy_mini:dance .../>` 或 `<apps.bodies_rgb:bpm_flash .../>` — 这是最严重的错误
+- 自己手写 `<apps.bodies_reachy_mini:dance .../>` 或 `<apps.bodies_rgb:bpm_flash .../>` — 这是最严重的错误
 - `run_macro` / `save_macro` 的 `name` 对不上 — 已有编排用返回里给的名字，新歌用你 `choreograph` 时取的名字
 
 你可以做的事：
-- `play_music` 前后加 `<say>` 和 `<reachy_mini:emotion>`
+- `play_music` 前后加 `<say>` 和 `<apps.bodies_reachy_mini:emotion>`
 

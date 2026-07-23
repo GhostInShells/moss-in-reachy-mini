@@ -19,6 +19,9 @@ from framework.mindflow.hearing_nucleus.policy import (
     StopWordMatcher,
 )
 from framework.topics.hearing import HearingTopic
+from tests.hearing.helpers import FakeCache
+
+_CACHE = FakeCache({"apps/bodies/reachy_mini/online": "1"})
 
 
 # =====================================================================
@@ -93,7 +96,7 @@ class TestSignalRouting:
     async def test_started_creates_incomplete_impulse(self):
         """started → user_turn_opened → incomplete impulse。"""
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -119,7 +122,7 @@ class TestSignalRouting:
         """final → reaction.render → user_turn_closed, logos 来自 reaction。"""
         reaction = _FixedReaction("好的。")
         nucleus = HearingNucleus(
-            reaction=reaction, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=reaction, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -144,7 +147,7 @@ class TestSignalRouting:
         assert len(got) >= 1
         final_imp = got[-1]
         assert final_imp.complete is True
-        assert final_imp.logos == '<reachy_mini:set_idle mode="breathing"/>好的。'
+        assert final_imp.logos == '<apps.bodies_reachy_mini:set_idle mode="breathing"/>好的。'
         assert len(reaction.render_calls) == 1
         assert reaction.render_calls[0][0] == "今天天气不错"
         assert reaction.render_calls[0][1] == "leo"
@@ -153,7 +156,7 @@ class TestSignalRouting:
     async def test_aborted_triggers_abandoned(self):
         """aborted → user_turn_abandoned(首版空操作,接口占位)。"""
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -176,7 +179,7 @@ class TestSignalRouting:
     async def test_non_utterance_signal_ignored(self):
         """非 utterance 信号被静默忽略。"""
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -203,7 +206,7 @@ class TestAmbientBuffering:
     async def test_ambient_final_buffered_not_triggered(self):
         """ambient final 只缓冲,不产生 impulse。"""
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -222,7 +225,7 @@ class TestAmbientBuffering:
     async def test_ambient_merged_on_main_final(self):
         """ambient 在下个 main final 时作为 context 合并。"""
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -261,7 +264,7 @@ class TestAmbientBuffering:
     async def test_ambient_buffer_cleared_after_complete_pop(self):
         """complete pop 后 ambient buffer 被清空。"""
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -329,7 +332,7 @@ class TestAmbientBuffering:
     async def test_ambient_buffer_capped(self):
         """ambient buffer 上限 16 条, 超限剪 head。"""
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -380,7 +383,7 @@ class TestStopWords:
         """partial 命中停用词 → meta_command("stop") → FATAL impulse。"""
         stop_words = _SimpleStopWords(["停下"])
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -413,7 +416,7 @@ class TestStopWords:
         """同 turn 停用词只触发一次(partial 整段重解码会反复命中)。"""
         stop_words = _SimpleStopWords(["停下"])
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -444,7 +447,7 @@ class TestStopWords:
         """无停用词时 partial 不产生 meta impulse。"""
         stop_words = _SimpleStopWords(["停下"])
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=stop_words, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -481,7 +484,7 @@ class TestInterjectPolicy:
         """interject.decide 返回 True 时 partial 触发 interject impulse。"""
         interject = _AlwaysInterject()
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -513,7 +516,7 @@ class TestInterjectPolicy:
         """每个 turn 开始时 interject policy 被 reset。"""
         interject = _AlwaysInterject()
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
 
         async with nucleus:
@@ -530,7 +533,7 @@ class TestInterjectPolicy:
         """FINAL 后待发应和被取消(suppress_by_kind(INTERJECT))。"""
         interject = _AlwaysInterject()
         nucleus = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=interject, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)
@@ -576,40 +579,40 @@ class TestNucleusABC:
     def test_name_and_description(self):
         n = HearingNucleus(
             name="test_nuc", description="test desc",
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         assert n.name() == "test_nuc"
         assert n.description() == "test desc"
 
     def test_default_name(self):
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         assert n.name() == "hearing_nucleus"
 
     def test_signals(self):
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         sigs = n.signals()
         assert "utterance" in sigs
 
     def test_is_running_tracks_lifecycle(self):
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         assert n.is_running() is False
 
     def test_status(self):
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         assert n.status() == ""
 
     @pytest.mark.asyncio
     async def test_context_manager_lifecycle(self):
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         assert n.is_running() is False
 
@@ -622,7 +625,7 @@ class TestNucleusABC:
     async def test_clear_while_running(self):
         """clear 在运行中排空全部状态。"""
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         n.with_bus(lambda s: None, got.append)
@@ -642,7 +645,7 @@ class TestNucleusABC:
     async def test_add_signal_ignored_when_not_running(self):
         """未运行时 add_signal 被忽略。"""
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         n.with_bus(lambda s: None, got.append)
@@ -657,7 +660,7 @@ class TestNucleusABC:
     async def test_pop_impulse_ignored_when_not_running(self):
         """未运行时 pop_impulse 被忽略。"""
         n = HearingNucleus(
-            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=_NOOP_REACTION, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         # Should not raise
         n.pop_impulse(None)
@@ -689,7 +692,7 @@ class TestRenderAwaitRegression:
         """
         reaction = _FixedReaction("嗯,让我想想。")
         nucleus = HearingNucleus(
-            reaction=reaction, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS,
+            reaction=reaction, interject=_NOOP_INTERJECT, stop_words=_NOOP_STOP_WORDS, cache=_CACHE,
         )
         got: list[Impulse] = []
         nucleus.with_bus(lambda s: None, got.append)

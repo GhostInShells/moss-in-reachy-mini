@@ -11,10 +11,6 @@ from MOSS.manifests.channels import main
 
 RUNTIME_DIR = Path(__file__).parent.parent.parent.parent.parent / "runtime"
 ROOM_ID_FILE = RUNTIME_DIR / "live_room_id.json"
-from moss_in_reachy_mini.channel import reachy_mini_chan
-
-main.import_channels(reachy_mini_chan)
-
 @main.build.command()
 async def set_live_config(
     platform: str,

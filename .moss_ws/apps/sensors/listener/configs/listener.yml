@@ -3,7 +3,7 @@
 # 订阅的音频源列表，每个源对应 audio/pcm/{source} 流。
 # [mac] = 只本地麦; [mac, reachy_mini] = 双源部署。
 sources:
-  - mac
+  - reachy_mini
 
 # ASR 后端: volcengine(默认, 需 VOLCENGINE_BM_ASR_*) / funasr(5090 流式 WS)
 asr_backend: volcengine

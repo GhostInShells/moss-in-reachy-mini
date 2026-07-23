@@ -10,7 +10,7 @@ uv sync
 ```
 
 Dependencies: `pygame>=2.5.0`, `ghoshell-moss[host]`(dependencies/ 下 wheel)、
-`moss-in-reachy-mini`(workspace 根 editable,提供 `framework.desktop`)。
+`lynn-project`(workspace 根 editable,提供 `framework.desktop`)。
 
 启动时调用 `framework.desktop.register_window("games/gomoku")` 上报窗口,
 desktop channel 可对其 layout/focus/hide 等呈现操作。

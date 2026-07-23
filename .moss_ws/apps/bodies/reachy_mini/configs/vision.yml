@@ -1,0 +1,18 @@
+# ReachyMini 视觉管线配置 (VisionSettings)
+# 修改后无需重启 MOSS host，app 重启即生效
+
+# 是否启用视觉管线。关闭后跳过 Perceiver/HeadTracker/Vision 组件
+enabled: true
+
+# 相机取帧频率（Hz），越高越实时，_latest.image 刷新率
+capture_fps: 30.0
+
+# 视觉检测频率（Hz），越低越省算力，控制 HTTP 调用 vision_infer 的频率
+detect_fps: 5.0
+
+# vision_infer HTTP endpoint
+endpoint: "http://127.0.0.1:19876"
+
+# MJPEG 调试视频流。开启后浏览器访问 http://<IP>:<port>/ 查看标注画面
+debug_ui: true
+debug_port: 8088
