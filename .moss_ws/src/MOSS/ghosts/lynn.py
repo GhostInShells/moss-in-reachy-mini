@@ -15,6 +15,7 @@ from ghoshell_moss.core.concepts.errors import InterpretError
 from ghoshell_moss.core.concepts.interpreter import Interpretation
 from ghoshell_moss.core.concepts.shell import MOSShell
 from ghoshell_moss.contracts.logger import LoggerItf, get_moss_logger
+from ghoshell_moss.contracts.workspace import Workspace
 from ghoshell_moss.ghosts.atom import Atom, AtomMeta
 from ghoshell_moss.ghosts.atom._adapter import messages_to_parts
 from ghoshell_moss.message import Message
@@ -51,6 +52,11 @@ from framework.apps.memory.lynn_memento_channel import (
     memory_backend,
     memory_reflection_enabled,
 )
+from framework.apps.memory.debug.snapshot import (
+    SnapshotStore,
+    TurnSnapshot,
+    snapshots_enabled,
+)
 
 __all__ = ["LynnMeta", "LynnGhost", "ghost"]
 
@@ -84,6 +90,9 @@ class _ToolExpressionLog:
 
     def add(self, ctml: str) -> None:
         self._items.append(ctml)
+
+    def peek(self) -> list[str]:
+        return list(self._items)
 
     def drain(self) -> list[str]:
         items, self._items = self._items, []
@@ -121,6 +130,17 @@ class LynnGhost(Atom):
         self._reflection_inflight: set[str] = set()
         self._reflection_errors: list[str] = []
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._snapshot_store: SnapshotStore | None = None
+        if snapshots_enabled():
+            meta_name = meta.name()
+            container_ref = container
+
+            def _storage_factory() -> "Storage":
+                from ghoshell_moss.contracts.workspace import Storage as _Storage
+                ws = container_ref.force_fetch(Workspace)
+                return ws.runtime().sub_storage("debug_snapshots").sub_storage(meta_name)
+
+            self._snapshot_store = SnapshotStore(storage_factory=_storage_factory)
 
     def _get_memory(self) -> LynnMemory:
         return self._container.force_fetch(LynnMemory)
@@ -351,6 +371,7 @@ class LynnGhost(Atom):
         # 由 to_model_request(moment) 的 previous_reaction_messages 渲染。
         # last moment id 由 _persist_turn 进程内追踪, 与后端解耦——stash 本就
         # 只在本进程存活, 不需要回读存储。
+        report: str | None = None
         if self._last_persisted_moment_id is not None:
             report = self._gen_report(self._last_persisted_moment_id)
             if report:
@@ -371,14 +392,34 @@ class LynnGhost(Atom):
                 len(history),
             )
 
+        # ── debug snapshot: pre-stream ──
+        _snapshot_store = self._snapshot_store
+        _snapshot: TurnSnapshot | None = None
+        if _snapshot_store is not None:
+            _model_name = model.model_name if model else getattr(
+                self._agent.model, 'model_name', ''
+            )
+            _snapshot = TurnSnapshot.from_context(
+                moment=moment,
+                history=history,
+                request=request,
+                system_prompt=self.system_prompt(),
+                ghost_name=self._meta.name(),
+                turn_index=_snapshot_store._next_index(),
+                effort=effort,
+                model_name=_model_name,
+                shell_report=report,
+            )
+
         queue: asyncio.Queue = asyncio.Queue()
         _DONE = object()
         spoken: list[str] = []
         saved = False
+        _stream_error: BaseException | None = None
 
         async def _produce() -> None:
-            nonlocal saved
-            error: BaseException | None = None
+            nonlocal saved, _stream_error
+            _stream_error = None
             try:
                 async with self._agent.run_stream(
                     user_prompt=request.parts,
@@ -390,15 +431,28 @@ class LynnGhost(Atom):
                 ) as stream:
                     async for text in stream.stream_text(delta=True, debounce_by=None):
                         await queue.put(text)
+                    # debug snapshot: peek tool calls before drain
+                    _tool_calls = (
+                        self._lynn_meta.tool_expression_log.peek()
+                        if _snapshot is not None else None
+                    )
                     self.save_model_request(moment, stream.response)
                     saved = True
                     self._log_round(moment.id, stream.new_messages(), stream.usage)
+                    if _snapshot is not None:
+                        _snapshot.finalize(
+                            response=stream.response,
+                            tool_calls=_tool_calls,
+                            usage=stream.usage,
+                        )
             except asyncio.CancelledError:
                 raise
             except BaseException as e:  # noqa: BLE001 - 传回外层统一处理
-                error = e
+                _stream_error = e
             finally:
-                await queue.put(error if error is not None else _DONE)
+                await queue.put(
+                    _stream_error if _stream_error is not None else _DONE
+                )
 
         producer = asyncio.ensure_future(_produce())
         try:
@@ -420,6 +474,15 @@ class LynnGhost(Atom):
                 # 输出必须入史, 否则下一轮模型看不到刚发生的对话。memento 后端
                 # 打 failed tag, 与完成回合可区分(轨迹如实, 不伪装完成)。
                 self._persist_turn(moment, "".join(spoken), failed=True)
+            # ── debug snapshot: save ──
+            if _snapshot is not None and _snapshot_store is not None:
+                if not saved:
+                    _snapshot.finalize(
+                        error=str(_stream_error) if _stream_error else "interrupted",
+                        interrupted=True,
+                        response_text="".join(spoken) if spoken else None,
+                    )
+                _snapshot_store.save(_snapshot)
 
     # ── thinking 外显 ────────────────────────────────
 
