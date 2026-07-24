@@ -1,24 +1,21 @@
 ---
 created: 2026-07-23
+updated: '2026-07-24'
 depends: []
 description: 独立 Resource Channel App：跨 scheme 资源搜索 + 统一 LRU 桶 + genkits 生成素材 Topic 自动入桶，替代 reflex 的全量资源推送，建立"资源是可查询的工具"心智模型。
 milestone: null
 priority: P2
 status: in_progress
 status_note: >-
-  2026-07-23 实现：
-  （1）apps/tools/resource_channel/ 完成 scaffold + bucket + ranker + searcher + main.py；
-  （2）genkits/image & video 已接入 AssetGenerated Topic 发布；
-  （3）reflex context_messages 已移除全量资源 dump；
-  （4）show_moshi MODE.md bringup_apps 已添加 resource_channel；
-  （5）28 个单元测试全部通过；
-  （6）搜索不再暴露 limit 参数，改为系统内部分数阈值过滤（_MAX_HITS=10 + 相对阈值 15% + 绝对底线 0.5）；
-  （7）search_resources 返回 CommandUtil.observe()，触发 Re-Act 循环；
-  （8）启动时随机采样 5 条资源入桶（discovery seed），AI 第一轮即可看到素材样本；
-  （9）修复 pil-image.jsonl 中 2 行 description 含未转义 ASCII 双引号导致 model_validate_json 失败；
-  （10）待运行时验证：CTML 通道可见性、Topic pub/sub 链路、context 注入效果、observe 循环表现。
+  2026-07-24 进度（续）：
+  （1）~（15）同上；
+  （16）安装 sentence-transformers，实测 BAAI/bge-small-zh（512 维，76s 首次加载，97 条素材编码 2s）；
+  （17）嵌入效果测试：精确匹配 0.83，语义泛化 0.77-0.80，embedding 存在 0.54 地板分问题；
+  （18）设计 HybridRanker 混合排序方案（BM25 + Embedding 并行打分，α 加权合并）；
+  （19）116 条测试用例 × 100 参数组合扫描，确定 α=0.6, BM25_SCALE=12, MIN=0.30；
+  （20）规划低分尾部长尾随机化机制（Key Decision 13），待实现。
 title: Resource Channel
-updated: '2026-07-23'
+updated: '2026-07-24'
 ---
 
 # Resource Channel
@@ -410,6 +407,173 @@ MOSS Mindflow 的 Re-Act 循环——AI 看到结果后重新观察、思考、�
 - 种子失败不阻断启动（try/except + log warning）
 - flush 后不补种——flush 就是"我要清空"
 - 不持久化，重启重新随机
+
+### 11. 二期 Ranker：EmbeddingRanker（bge-small-zh-v1.5）
+
+**动机**：BM25 是词袋匹配，"月亮"搜不到"月球"，"捕鱼"搜不到"钓鱼"。嵌入模型
+通过语义向量化解决同义词/近义词匹配问题。
+
+**模型选择**：`BAAI/bge-small-zh-v1.5`
+- ~100MB，CPU 可用，无需 GPU
+- 中文原生模型，C-MTEB 榜单第一梯队
+- 512 维向量，百级资源秒级推理
+
+**架构**：不改 Searcher 和 Channel 接口，只换 Ranker 实现——这正是 Ranker 接口
+设计的意图。
+
+```python
+class EmbeddingRanker(Ranker):
+    def build(self, candidates):       # 启动时预编码全量 description
+        embeddings = model.encode(texts, normalize_embeddings=True)
+        self._vectors = {c.locator: vec for c, vec in zip(candidates, embeddings)}
+
+    def rank(self, query, candidates):  # query 向量化 + cosine 相似度
+        q_vec = model.encode(query, normalize_embeddings=True)
+        scores = [dot(q_vec, self._vectors[c.locator]) for c in candidates]
+        return sorted(ScoredResource(..., match_type="semantic"))
+```
+
+**阈值调整**：embedding 分数是 0~1 的 cosine 相似度，与 BM25 的无上限分数不同：
+```python
+_MIN_COSINE_SCORE = 0.3  # cosine < 0.3 基本不相关
+_MAX_HITS = 10
+```
+
+**切换方式**：
+```python
+ranker = EmbeddingRanker()
+ranker.build(candidates)                     # 启动时预编码一次
+searcher = Searcher(registry, bucket, ranker) # 其余逻辑完全不动
+```
+
+**与一期 BM25 的关系**：
+| | BM25Ranker | EmbeddingRanker |
+|---|---|---|
+| 匹配方式 | 词袋（token overlap） | 语义向量（cosine 相似度） |
+| 分数范围 | 0 ~ N（无上限） | 0 ~ 1 |
+| 同义词 | ✗ | ✓ |
+| 依赖 | jieba + rank_bm25 | sentence-transformers + 模型下载 |
+| 首次启动 | 即时 | 需下载模型 ~100MB |
+
+**依赖**：`sentence-transformers`，pyproject.toml 声明。
+
+### 12. 混合排序：BM25 + Embedding
+
+**动机**：纯 BM25 精确但召回窄（"渔夫"搜不到"渔人"），纯 Embedding 召回宽但
+有"高分地板"（无关素材 cosine ≥ 0.54，永不为 0）。两者互补——BM25 当锚防翻车，
+Embedding 当帆发现锚看不见的东西。
+
+#### 12a. 架构：并行打分 + 加权合并
+
+BM25 和 Embedding **没有先后顺序**，对同一批候选并行打分，然后按 locator 对齐合并。
+不是 cascade（"先 BM25 筛再 Embedding 精排"）——那样会误杀 BM25=0 但语义相关的结果。
+
+```
+search(query, scheme)
+  │
+  ├─ Step 1: 拉取候选（全量，无过滤）
+  │
+  ├─ Step 2: 并行打分（无先后）
+  │   ┌──────────────┐  ┌────────────────┐
+  │   │ BM25Ranker   │  │ EmbeddingRanker│
+  │   │ rank(all)    │  │ rank(all)      │
+  │   └──────┬───────┘  └───────┬────────┘
+  │          └────────┬─────────┘
+  │                   ▼
+  ├─ Step 3: 合并（按 locator 对齐）
+  │   bm25_cal = clamp(bm25_raw / BM25_SCALE, 0, 1)
+  │   hybrid   = α × bm25_cal + (1-α) × emb_raw
+  │
+  ├─ Step 4: 单阈值过滤 + top-N 截断
+  │   hybrid ≥ MIN_SCORE → 排序 → 取前 MAX_HITS
+  │
+  ├─ Step 5: 入桶
+  └─ Step 6: 返回 SearchResult
+```
+
+#### 12b. 参数选择
+
+基于 116 条测试用例 × 100 参数组合的网格扫描（`tests/test_hybrid_grid_search.py`），
+核心指标：精确匹配成功率 / 语义召回 / 噪音过滤 / 区分度。
+
+| 参数 | 值 | 推导 |
+|------|---|------|
+| **α** | **0.6** | BM25 占 60% 保精确率，Embedding 占 40% 保召回率。α=0.7 时"弹拨类乐器→琵琶"被过滤（BM25=0），α=0.6 时刚好过线 |
+| **BM25_SCALE** | **12** | 当前 97 条语料中 BM25≥12 视为"置信匹配"（约 Top 3-5 条可达）。Scale=5 时 BM25 过饱和（B 组虚高 0.87），12 最干净 |
+| **MIN_SCORE** | **0.30** | 纯 BM25=0 时 hybrid = 0.4×emb。emb 地板 0.54 → hybrid=0.216，MIN=0.30 要求 emb≥0.75 才能过线——只放高质量语义匹配进来 |
+| **MAX_HITS** | **10** | 不变 |
+
+**敏感度分析**（scale=10, min=0.28 下各 α 对比）：
+
+| α | A-精确 | B-语义 | E-无匹配 | 评价 |
+|---|--------|--------|----------|------|
+| 0.3 | 0.88 | 0.72 | 0.53 | 嵌入过重，噪音失控 |
+| 0.5 | 0.90 | 0.68 | 0.43 | 折中但仍偏松 |
+| **0.6** | 0.91 | 0.66 | **0.27** | **精确和召回的最佳平衡** |
+| 0.7 | 0.93 | 0.64 | 0.23 | 更干净但语义召回略降 |
+
+#### 12c. 关键场景验算
+
+| 场景 | BM25 | Emb | Hybrid(α=0.6) | 结果 |
+|------|------|-----|--------------|------|
+| "李白月下独酌"→月下独酌饮酒 | 17.4 | 0.84 | **0.93** | Top1 稳 |
+| "诗人喝酒"→李白独酌 | 4.5 | 0.80 | **0.54** | 中上游可见 |
+| "渔夫划船"→渔人扁舟 | 0 | 0.77 | **0.31** | 末尾但可见 |
+| "弹拨乐器"→琵琶 | 0 | 0.76 | **0.30** | 临界过线 |
+| "恐龙"→无匹配 | 0 | 0.70 | **0.28** | 过滤 ✓ |
+| "吃火锅"→无匹配 | 0 | 0.67 | **0.27** | 过滤 ✓ |
+| "下雪的冬天"→无匹配 | 0 | 0.68 | **0.27** | 过滤 ✓ |
+
+#### 12d. 与 BM25-only 的切换
+
+```python
+# 一期
+ranker = BM25Ranker()
+
+# 二期混合
+ranker = HybridRanker(
+    bm25=BM25Ranker(),
+    embed=EmbeddingRanker(),
+    alpha=0.6,
+    bm25_scale=12.0,
+    min_score=0.30,
+    max_hits=10,
+)
+```
+
+Searcher 代码完全不动——Ranker 是实现细节。
+
+EmbeddingRanker 未就绪时（模型未下载等），HybridRanker 自动降级为纯 BM25（α=1.0）。
+
+### 13. 低分尾部长尾随机化（待实现）
+
+**动机**：当前阈值模型意味着 score < 0.30 的素材永远不会出现在搜索结果中。
+在 97 条小素材库中不明显，但素材增长后，"中部素材"（如第 11-30 名）将被反复命中
+而长尾素材永远冷冻。需要引入"低分区的受控随机性"，让冷门素材偶尔曝光。
+
+**核心思路**：搜索结果分两段——
+- **头部（确定性）**：Top-K 保持纯分数排序，不受随机性影响。K 建议 3-5。
+- **尾部（随机性）**：剩余位置从"低分池"中概率采样。采样权重与 hybrid 分数成正比
+  （softmax 温度采样），不是均匀随机——高分低分有概率差，但不是 0。
+
+**场景**：
+```
+搜索"山水画" → BM25=0 emb=0.65 的某幅冷门山水图
+  - 确定性排序：永远排在第 15-20 名，不会进 Top 10
+  - 长尾随机化：偶尔被采样进第 8 名，AI 看到后可能使用它
+  → 素材库的"曝光公平性"提升，不会因为初始分数低就永无天日
+```
+
+**设计原则**：
+- 头部确定性不可动摇——"李白月下独酌"搜"李白"必须永远第一
+- 尾部的随机是"加权随机"，不是均匀洗牌——高分仍比低分更可能被选中
+- 随机种子不跨请求保持——同一搜索词每次结果尾部可不同
+- 不影响桶的入桶逻辑——进桶的是确定性 Top-N，随机采样的额外结果不进桶
+  （防止桶被低分素材污染）
+
+**待定参数**：头部确定性数量 K、温度 τ、尾部采样数量。
+
+---
 
 ### 与现有系统的交互
 
