@@ -171,6 +171,12 @@ async def main(matrix: Matrix) -> None:
         base_logger.warning("No audio sources detected via cache")
     base_logger.info("Detected audio sources: %s", sources)
 
+    # primary 源的 source name 是 "mac"（来自 audio_capture 私有麦），
+    # 其他源（如 "reachy_mini" 板载麦）是 ambient。
+    # 仅当多源并存时，ambient 源才强制 non-deliberate；单源时它自己就是主源，正常读 gate。
+    _primary_source = _SOURCE_CACHE_KEYS.get("apps/sensors/audio_capture/online", "mac")
+    _multi_source = len(sources) > 1
+
     pipelines: list[HearingPipeline] = []
     for source in sources:
         logger = _SourcePrefixLogger(base_logger, {"source": source})
@@ -191,6 +197,7 @@ async def main(matrix: Matrix) -> None:
             transport=SourceAudioTransport(matrix=matrix, source_name=source),
             session=matrix.session,
             gate=gate,
+            force_nondeliberate=(_multi_source and source != _primary_source),
             logger=logger,
         )
         await pipeline.start()
