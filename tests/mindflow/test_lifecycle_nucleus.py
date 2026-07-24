@@ -1,5 +1,6 @@
 """LifecycleNucleus 单测: woke → impulse + 事件情境注入 / config 热改 / 未知 kind。"""
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -8,7 +9,6 @@ from framework.mindflow.lifecycle_nucleus import (
     _assemble_event_facts,
     _fact_boot_anomaly,
     _fact_sleep_gap,
-    _last_alive_file,
     _write_last_alive,
     LifecycleConfig,
     LifecycleNucleus,
@@ -31,12 +31,15 @@ class _FakeBus:
         self.impulses.append(impulse)
 
 
-def _nucleus(config: LifecycleConfig | None = None):
+def _nucleus(
+    config: LifecycleConfig | None = None,
+    last_alive_file: Path | None = None,
+):
     """创建接线好的 LifecycleNucleus,用假总线收集 impulse。"""
     if config is None:
         config = LifecycleConfig()
     notified: list = []
-    n = LifecycleNucleus(config=config)
+    n = LifecycleNucleus(config=config, last_alive_file=last_alive_file)
     n.with_bus(signal_broadcast=lambda s: None, impulse_notify=notified.append)
     return n, notified
 
@@ -72,16 +75,15 @@ async def test_woke_produces_thinking_impulse():
 
 
 @pytest.mark.asyncio
-async def test_fact_includes_event_context(tmp_path, monkeypatch):
+async def test_fact_includes_event_context(tmp_path):
     """impulse 的 fact 包含事件事实(sleep_gap),不含稳态环境事实(时间/日期已拆入 environment_channel)。"""
     from datetime import datetime, timedelta
     f = tmp_path / "last_alive.txt"
-    monkeypatch.setattr("framework.mindflow.lifecycle_nucleus._last_alive_file", f)
     last = datetime.now() - timedelta(hours=7)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(last.isoformat())
 
-    n, notified = _nucleus()
+    n, notified = _nucleus(last_alive_file=f)
     async with n:
         n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
         fact_text = notified[0].messages[0].contents[0]["text"]
@@ -304,83 +306,72 @@ def test_fact_date_semantic_weekend():
 def test_assemble_event_facts_includes_both():
     """_assemble_event_facts 只返回事件事实(睡眠/异常),不含时段/日期(已拆到 environment_channel)。"""
     from datetime import datetime
-    from pathlib import Path
     import tempfile
 
     # 设一个 last_alive 让 sleep_gap 有产出
     p = Path(tempfile.mkdtemp()) / "last_alive.txt"
     p.write_text("2026-07-21T05:00:00")
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(
-        "framework.mindflow.lifecycle_nucleus._last_alive_file", p
-    )
     try:
-        results = _assemble_event_facts(datetime(2026, 7, 21, 8, 30))
+        results = _assemble_event_facts(
+            datetime(2026, 7, 21, 8, 30), last_alive_file=p
+        )
         # 只含事件事实,不含时间/日期
         assert not any("现在是" in r for r in results), f"should not contain time: {results}"
         assert not any("今天是周" in r for r in results), f"should not contain date: {results}"
         # sleep_gap 应该产出
         assert any("睡了" in r for r in results), f"should contain sleep gap: {results}"
     finally:
-        monkeypatch.undo()
         p.unlink(missing_ok=True)
 
 
-def test_fact_sleep_gap_no_file_returns_none(tmp_path, monkeypatch):
+def test_fact_sleep_gap_no_file_returns_none(tmp_path):
     """无 last_alive 文件 → 返回 None。"""
-    monkeypatch.setattr(
-        "framework.mindflow.lifecycle_nucleus._last_alive_file",
-        tmp_path / "nonexistent.txt",
-    )
     from datetime import datetime
-    assert _fact_sleep_gap(datetime(2026, 7, 21, 8, 30)) is None
+    assert _fact_sleep_gap(
+        datetime(2026, 7, 21, 8, 30),
+        last_alive_file=tmp_path / "nonexistent.txt",
+    ) is None
 
 
-def test_fact_sleep_gap_short_gap(tmp_path, monkeypatch):
+def test_fact_sleep_gap_short_gap(tmp_path):
     """间隔小于 1 分钟 → 返回 None(可能是重启,不用提)。"""
     from datetime import datetime
     f = tmp_path / "last_alive.txt"
-    monkeypatch.setattr(
-        "framework.mindflow.lifecycle_nucleus._last_alive_file", f
-    )
     f.write_text("2026-07-21T08:29:30")
-    assert _fact_sleep_gap(datetime(2026, 7, 21, 8, 30, 0)) is None
+    assert _fact_sleep_gap(
+        datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f
+    ) is None
 
 
-def test_fact_sleep_gap_minutes(tmp_path, monkeypatch):
+def test_fact_sleep_gap_minutes(tmp_path):
     """间隔几分钟 → 「你只睡了不到X分钟」。"""
     from datetime import datetime
     f = tmp_path / "last_alive.txt"
-    monkeypatch.setattr(
-        "framework.mindflow.lifecycle_nucleus._last_alive_file", f
-    )
     f.write_text("2026-07-21T08:20:00")
-    result = _fact_sleep_gap(datetime(2026, 7, 21, 8, 30, 0))
+    result = _fact_sleep_gap(
+        datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f
+    )
     assert "不到" in result
     assert "分钟" in result
 
 
-def test_fact_sleep_gap_hours(tmp_path, monkeypatch):
+def test_fact_sleep_gap_hours(tmp_path):
     """间隔几小时 → 「你睡了大约X小时」。"""
     from datetime import datetime
     f = tmp_path / "last_alive.txt"
-    monkeypatch.setattr(
-        "framework.mindflow.lifecycle_nucleus._last_alive_file", f
-    )
     f.write_text("2026-07-21T01:00:00")
-    result = _fact_sleep_gap(datetime(2026, 7, 21, 8, 30, 0))
+    result = _fact_sleep_gap(
+        datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f
+    )
     assert "睡了大约" in result
     assert "小时" in result
 
 
-def test_write_last_alive_creates_file(tmp_path, monkeypatch):
+def test_write_last_alive_creates_file(tmp_path):
     """_write_last_alive 落盘时间戳文件。"""
     from datetime import datetime
     f = tmp_path / "last_alive.txt"
-    monkeypatch.setattr(
-        "framework.mindflow.lifecycle_nucleus._last_alive_file", f
-    )
-    _write_last_alive()
+    _write_last_alive(f)
     assert f.exists()
     # 能 roundtrip 解析
     parsed = datetime.fromisoformat(f.read_text().strip())
@@ -388,18 +379,15 @@ def test_write_last_alive_creates_file(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fact_includes_sleep_gap_when_present(tmp_path, monkeypatch):
+async def test_fact_includes_sleep_gap_when_present(tmp_path):
     """有 last_alive 记录时,woke impulse 的 fact 包含 sleep gap。"""
-    f = tmp_path / "last_alive.txt"
-    monkeypatch.setattr(
-        "framework.mindflow.lifecycle_nucleus._last_alive_file", f
-    )
     from datetime import datetime, timedelta
+    f = tmp_path / "last_alive.txt"
     last = datetime.now() - timedelta(hours=7)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(last.isoformat())
 
-    n, notified = _nucleus()
+    n, notified = _nucleus(last_alive_file=f)
     async with n:
         n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
         fact_text = notified[0].messages[0].contents[0]["text"]

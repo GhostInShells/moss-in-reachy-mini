@@ -55,16 +55,15 @@ KIND_WOKE = "woke"
 # ---------------------------------------------------------------------------
 
 
-_last_alive_file: Path | None = None
-
-
-def _fact_sleep_gap(now: datetime | None = None) -> str | None:
+def _fact_sleep_gap(
+    now: datetime | None = None, last_alive_file: Path | None = None
+) -> str | None:
     """睡了多久:读 last_alive 时间戳,算 gap。无记录 / <5min 返回 None。"""
     now = now or datetime.now()
     try:
-        if _last_alive_file is None or not _last_alive_file.exists():
+        if last_alive_file is None or not last_alive_file.exists():
             return None
-        last_str = _last_alive_file.read_text().strip()
+        last_str = last_alive_file.read_text().strip()
         last_alive = datetime.fromisoformat(last_str)
         gap = now - last_alive
         if gap < timedelta(minutes=5):
@@ -85,17 +84,18 @@ def _fact_boot_anomaly(now: datetime | None = None) -> str | None:
     return None
 
 
-# woke 一次性事件事实。稳态环境事实(时间/日期/运行时长)已拆入 EnvironmentChannel。
-_EVENT_FACTS = [_fact_sleep_gap, _fact_boot_anomaly]
-
-
-def _assemble_event_facts(now: datetime | None = None) -> list[str]:
-    """调用所有事件情境函数,收集结果。"""
+def _assemble_event_facts(
+    now: datetime | None = None, last_alive_file: Path | None = None
+) -> list[str]:
+    """调用所有事件情境函数,收集结果。稳态环境事实(时间/日期/运行时长)已拆入 EnvironmentChannel。"""
     now = now or datetime.now()
     results: list[str] = []
-    for fn in _EVENT_FACTS:
+    for fn, kwargs in [
+        (_fact_sleep_gap, {"last_alive_file": last_alive_file}),
+        (_fact_boot_anomaly, {}),
+    ]:
         try:
-            result = fn(now)
+            result = fn(now, **kwargs)
             if result:
                 results.append(result.strip("。"))
         except Exception:
@@ -103,13 +103,11 @@ def _assemble_event_facts(now: datetime | None = None) -> list[str]:
     return results
 
 
-def _write_last_alive() -> None:
+def _write_last_alive(last_alive_file: Path) -> None:
     """落盘当前时间戳,供下次 woke 算 sleep gap。"""
-    if _last_alive_file is None:
-        return
     try:
-        _last_alive_file.parent.mkdir(parents=True, exist_ok=True)
-        _last_alive_file.write_text(datetime.now().isoformat())
+        last_alive_file.parent.mkdir(parents=True, exist_ok=True)
+        last_alive_file.write_text(datetime.now().isoformat())
     except Exception:
         pass
 
@@ -187,11 +185,13 @@ class LifecycleNucleus(Nucleus):
         *,
         name: str = NAME,
         logger: LoggerItf | None = None,
+        last_alive_file: Path | None = None,
     ):
         self._config = config
         self._name = name
         self._logger = logger or get_moss_logger()
         self._is_running = False
+        self._last_alive_file = last_alive_file
 
         # -- 总线 --
         self._signal_broadcast: Callable[[Signal], None] | None = None
@@ -258,7 +258,7 @@ class LifecycleNucleus(Nucleus):
             base = _pick_random(entry.fact).rstrip("。")
             if base:
                 parts.append(base)
-        parts.extend(_assemble_event_facts())
+        parts.extend(_assemble_event_facts(last_alive_file=self._last_alive_file))
         fact_msg = None
         if parts:
             fact = "。".join(parts) + "。"
@@ -317,7 +317,8 @@ class LifecycleNucleus(Nucleus):
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         self._is_running = False
         self.clear()
-        _write_last_alive()
+        if self._last_alive_file is not None:
+            _write_last_alive(self._last_alive_file)
         return None
 
 
@@ -334,16 +335,23 @@ class LifecycleNucleusMeta(NucleusMeta):
         yield LifecycleSignal
 
     def factory(self, container: IoCContainer) -> Nucleus:
-        global _last_alive_file
-        if _last_alive_file is None:
-            from ghoshell_moss.contracts.workspace import Workspace
+        from ghoshell_moss.contracts.workspace import Workspace
+        from ghoshell_moss.core.blueprint.session import Session
 
-            ws = container.force_fetch(Workspace)
-            _last_alive_file = ws.runtime().sub_storage("lifecycle").abspath() / "last_alive.txt"
+        ws = container.force_fetch(Workspace)
+        session = container.force_fetch(Session)
+        last_alive_file = (
+            ws.runtime()
+            .sub_storage("lifecycle")
+            .sub_storage(session.session_scope)
+            .abspath()
+            / "last_alive.txt"
+        )
 
         store = container.force_fetch(ConfigStore)
         config = store.get_or_create(LifecycleConfig())
         return LifecycleNucleus(
             config=config,
             logger=container.get(LoggerItf),
+            last_alive_file=last_alive_file,
         )
