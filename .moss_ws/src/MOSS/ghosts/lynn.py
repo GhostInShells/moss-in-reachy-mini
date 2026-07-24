@@ -375,7 +375,7 @@ class LynnGhost(Atom):
         if self._last_persisted_moment_id is not None:
             report = self._gen_report(self._last_persisted_moment_id)
             if report:
-                request.parts.insert(0, TextPart(content=report))
+                request.parts.insert(0, TextContent(content=report))
 
         # 不设总闸: '' 走烘焙默认 (LYNN_DEFAULT_THINKING 档位),
         # 显式 effort 无论默认档位是什么都按声明生效.
