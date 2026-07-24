@@ -39,7 +39,7 @@ class MossInReachyMini:
         rgb=None,
         logger: LoggerItf = None,
         face_perceiver=None,
-        cache: Cache = None,
+        cache: Cache,
     ):
         self._mini = mini
         self._head = head
@@ -57,6 +57,8 @@ class MossInReachyMini:
         self._rgb = rgb
         self._face_perceiver = face_perceiver
         self._cache = cache
+        # 防御性清除上一次 crash/stale 残留的 heartbeat
+        self._cache.remove(self._HEARTBEAT_KEY)
 
     # -- context messages -----------------------------------------------------
 
@@ -117,12 +119,10 @@ class MossInReachyMini:
             await runtime.switch_state("waken")
         if self._body_mic is not None:
             await self._body_mic.start()
-        if self._cache is not None:
-            self._cache.set(self._HEARTBEAT_KEY, "1")
+        self._cache.set(self._HEARTBEAT_KEY, "1")
 
     async def aclose(self):
-        if self._cache is not None:
-            self._cache.remove(self._HEARTBEAT_KEY)
+        self._cache.remove(self._HEARTBEAT_KEY)
         if self._body_mic is not None:
             await self._body_mic.stop()
         if self._face_perceiver is not None:
