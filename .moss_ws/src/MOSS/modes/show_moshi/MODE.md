@@ -15,7 +15,7 @@ bringup_apps:
 - ui/moshi
 - sensors/audio_capture
 - sensors/listener
-#- bodies/reachy_mini
+- bodies/reachy_mini
 - web/resource_server
 - utility/reminder
 - utility/vision_infer
