@@ -17,6 +17,7 @@
 
 import asyncio
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -767,5 +768,11 @@ async def _run():
 
 
 if __name__ == "__main__":
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = (
+        "--enable-gpu-rasterization "
+        "--enable-accelerated-2d-canvas "
+        "--enable-zero-copy "
+        "--use-angle=metal"
+    )
     _ = QApplication(sys.argv)  # qasync 通过 QApplication.instance() 复用
     qasync.run(_run())
