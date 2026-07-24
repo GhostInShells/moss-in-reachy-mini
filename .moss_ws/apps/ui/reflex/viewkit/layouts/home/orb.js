@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 29;
+  var VER = 30;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -82,6 +82,12 @@
   // 相位累加器:呼吸/彗星的角速度随 mood 插值变化,若用「绝对时间 × 当前速度」
   // 算相位,速度微变会被大 t 放大成相位乱跳(状态切换期球径抽搐的根因)。
   var lastNow = 0, bphase = 0, cometPh = 0;
+
+  // ── 性能探针（优化前后对比用；稳定后删）──
+  var _perfSamples = [];                 // 最近 N 帧耗时(ms)
+  var _perfFps = 0;                      // 滚动均帧
+  var _perfMs = 0;                       // 滚动均耗时
+  var _perfCanvasPx = '';                // canvas 物理像素量
 
   var dust = [];
   for (var i = 0; i < MAX_DUST; i++) {
@@ -216,7 +222,16 @@
     requestAnimationFrame(frame);
     window.__mossHomeOrbTick = Date.now();
     // 单帧绘制异常不许杀死循环（rAF 已重排队，下一帧重试）
+    var _t0 = performance.now();
     try { drawFrame(now); } catch (e) {}
+    var _elapsed = performance.now() - _t0;
+    _perfSamples.push(_elapsed);
+    if (_perfSamples.length > 60) _perfSamples.shift();
+    var _sum = 0;
+    for (var _si = 0; _si < _perfSamples.length; _si++) _sum += _perfSamples[_si];
+    _perfMs = _sum / _perfSamples.length;
+    _perfFps = 1000 / _perfMs;
+    _tickPerf();
   }
 
   function drawFrame(now) {
@@ -243,12 +258,14 @@
     scale = lerp(scale, focused ? 0.78 : 1, 0.06);
     alpha = lerp(alpha, focused ? 0.72 : 1, 0.06);
 
-    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var dpr = Math.min(window.devicePixelRatio || 1, 1);
     var W = window.innerWidth, H = window.innerHeight;
-    if (canvas.width !== (W * dpr | 0) || canvas.height !== (H * dpr | 0)) {
-      canvas.width = W * dpr | 0;
-      canvas.height = H * dpr | 0;
+    var _cw = W * dpr | 0, _ch = H * dpr | 0;
+    if (canvas.width !== _cw || canvas.height !== _ch) {
+      canvas.width = _cw;
+      canvas.height = _ch;
     }
+    _perfCanvasPx = _cw + "×" + _ch + " dpr" + dpr.toFixed(1);
     var ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
@@ -455,6 +472,22 @@
     tickPing();
     tickDiagram();
     tickChart();
+  }
+
+  // ── 性能探针显示 ──
+  function _tickPerf() {
+    var el = document.getElementById('home-perf');
+    if (!el) {
+      el = document.createElement('span');
+      el.id = 'home-perf';
+      el.style.cssText = 'margin-left:14px;font-size:10px;letter-spacing:0.1em;' +
+        'color:rgba(160,168,230,0.55);font-variant-numeric:tabular-nums;';
+      var bar = document.querySelector('.home-topbar');
+      if (bar) bar.appendChild(el);
+    }
+    if (el) {
+      el.textContent = _perfFps.toFixed(0) + 'fps ' + _perfMs.toFixed(1) + 'ms ' + _perfCanvasPx;
+    }
   }
 
   // ── 顶栏常驻时钟：HH:MM 变化才写 DOM ──

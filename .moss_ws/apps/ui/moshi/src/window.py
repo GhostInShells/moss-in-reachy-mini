@@ -168,6 +168,10 @@ class StageContainer(QWidget):
         self.webview.settings().setAttribute(
             QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False,
         )
+        # Canvas 2D GPU 加速:QtWebEngine 默认可能走 CPU 软渲染,明确开启
+        self.webview.settings().setAttribute(
+            QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, True,
+        )
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self.loading)
