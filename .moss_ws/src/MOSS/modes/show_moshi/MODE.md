@@ -13,8 +13,8 @@ apps:
 bringup_apps:
 - ui/reflex
 - ui/moshi
-# - sensors/audio_capture
-# - sensors/listener
+- sensors/audio_capture
+- sensors/listener
 #- bodies/reachy_mini
 - web/resource_server
 - utility/reminder

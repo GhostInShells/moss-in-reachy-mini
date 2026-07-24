@@ -18,13 +18,12 @@ MicKeyTopic 跨进程广播完全退役 —— 闸门只是 listener 进程内�
 
     F1         -> 常开          page_up   -> 常开 (无线小键盘绑定)
     F2         -> 静音          page_down -> 静音 (无线小键盘绑定)
-    右 Option  -> 长按说话 PTT (按下开, 松开必静音, 不管麦是谁打开的)
+    右 Option / 右方向键 -> 长按说话 PTT (按下开, 松开必静音, 不管麦是谁打开的)
 
     注: MacBook 内置键盘 F1/F2 默认是亮度键, 需按住 fn 或在系统设置开
     "将 F1、F2 等键用作标准功能键"; 外接键盘无此问题。
-    PTT 特意选**右** Option: 左 Option 是高频修饰键(option+方向词跳/特殊
-    字符输入), 全局监听下会被日常打字误触; 右 Option 几乎无人日常使用,
-    才配当专用 PTT 键。
+    PTT 支持右 Option 和右方向键: 右 Option 是低频修饰键不易误触;
+    右方向键单手操作便利, 适合移动场景。
 
 macOS 需给宿主终端 App "输入监控"权限(系统设置→隐私与安全性→输入监控)。
 权限随本次迁移从 audio_capture 进程转到 listener 进程, 需重新授权一次;
@@ -170,19 +169,19 @@ def start_hotkeys(emit: Callable[[str], None], logger) -> list:
         })
         hotkeys.start()
 
-        # PTT: 长按右 Option 说话。修饰键无系统连发, ptt_down 只是防御性去重
+        # PTT: 长按右 Option / 右方向键说话。修饰键无系统连发, ptt_down 只是防御性去重
         # (个别输入法/远程桌面会伪造重复 press)。
         ptt_down = False
 
         def _on_press(key):
             nonlocal ptt_down
-            if key == keyboard.Key.alt_r and not ptt_down:
+            if key in (keyboard.Key.alt_r, keyboard.Key.right) and not ptt_down:
                 ptt_down = True
                 emit("ptt_press")
 
         def _on_release(key):
             nonlocal ptt_down
-            if key == keyboard.Key.alt_r and ptt_down:
+            if key in (keyboard.Key.alt_r, keyboard.Key.right) and ptt_down:
                 ptt_down = False
                 emit("ptt_release")
 
@@ -190,7 +189,7 @@ def start_hotkeys(emit: Callable[[str], None], logger) -> list:
         ptt.start()
         logger.info(
             "[mic_gate] global hotkeys active: F1/page_up=attentive, "
-            "F2/page_down=passive, hold right-Option=PTT"
+            "F2/page_down=passive, hold right-Option/right-arrow=PTT"
         )
         return [hotkeys, ptt]
     except Exception:
@@ -220,4 +219,4 @@ async def run_stdin_reader(emit: Callable[[str], None], logger) -> None:
         elif cmd in ("m", "mute"):
             emit("mute_key")
         elif cmd:
-            print("o=常开 m=静音 (PTT 用右 Option 实体键)", file=sys.stderr)
+            print("o=常开 m=静音 (PTT 用右 Option / 右方向键)", file=sys.stderr)
