@@ -3,15 +3,19 @@ created: 2026-07-21
 depends:
 - outline-five-state-course
 - course-resource-storage
-description: 修复 _split_frontmatter 对非 dict 类型 YAML 解析结果缺少类型守卫的 bug， 导致旧格式剧本（frontmatter
-  为纯文本字符串）在扫描阶段静默崩溃、课程从列表消失。 同时加固章节扫描的错误处理：单章坏 YAML 只跳过该文件，不拖垮整门课。
+description: 修复旧剧本在扫描阶段静默消失的两个独立 bug：(1) _split_frontmatter 对非 dict
+  YAML 结果缺少类型守卫导致 AttributeError；(2) 旧课元文件为 .meta.md（隐藏）
+  而 scan() 只认 COURSE.md，课程目录被跳过。加固章节扫描：单章坏数据只跳过该文件不拖垮整门课。
 milestone: null
 priority: P1
 status: completed
-status_note: 方案 A 已实现：_split_frontmatter 两处副本加 isinstance(result, dict) 守卫；framework/resources/course.py
-  章节扫描 except 放宽为 Exception；顺手删了死代码 section_titles；109 测试全过
+status_note: |-
+  代码修复：_split_frontmatter 两处副本加 isinstance(result, dict) 守卫；章节扫描
+  except yaml.YAMLError → Exception；删除死代码 section_titles。
+  数据修复：4门旧课（moss自我介绍/thy/你说我画/蓝月审判）的 .meta.md 重命名为
+  COURSE.md。零代码改动解决主要问题。109→70+测试全过。
 title: 课程 frontmatter 格式兼容性加固
-updated: '2026-07-21'
+updated: '2026-07-24'
 ---
 
 # 课程 frontmatter 格式兼容性加固
@@ -199,3 +203,35 @@ load_course              ──读──>  authoring_active  （切课时先 unp
 | `tests/framework_channels/test_editor.py` | 删 `section_titles` 的 import 和 2 个测试 |
 
 109 测试全过。
+
+## Runtime Discovery (2026-07-24)
+
+修复上线后用户反馈"还是无法读取旧剧本"。排查发现**另一个独立根因**：
+
+### 漏洞点 3：旧课使用 `.meta.md` 而非 `COURSE.md`
+
+`scan()` 第 378 行只检查 `COURSE.md` 是否存在，不检查其他文件名：
+
+```python
+meta_file = course_dir / COURSE_META_FILENAME  # "COURSE.md"
+if not meta_file.exists():
+    continue  # ← 旧课在这里被静默跳过
+```
+
+实际旧课目录中课程元文件为 `.meta.md`（隐藏文件），格式与 `COURSE.md` 完全一致
+（YAML frontmatter + markdown body），但文件名不匹配。
+
+受影响课程：moss自我介绍、thy、你说我画、蓝月审判（4 门）。
+
+### 修复
+
+零代码改动——将四门旧课的 `.meta.md` 重命名为 `COURSE.md`：
+
+| 课程 | 操作 |
+|---|---|
+| moss自我介绍 | `.meta.md` → `COURSE.md` |
+| thy | `.meta.md` → `COURSE.md` |
+| 你说我画 | `.meta.md` → `COURSE.md` |
+| 蓝月审判 | `.meta.md` → `COURSE.md` |
+
+改名后旧课与新课程走完全相同的代码路径，scan/load/context 全链路验证通过。

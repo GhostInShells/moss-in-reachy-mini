@@ -522,7 +522,7 @@ def build_moshi_channel(
                 格式：
                   <![CDATA[
                   <<<<<<< SEARCH
-                  原文（从 context 中当前章节正文逐字复制，含空行与标点）
+                  原文（从 read_file 返回的磁盘内容逐字复制，含空行与标点）
                   =======
                   新文（逐字）
                   >>>>>>> REPLACE
@@ -538,6 +538,8 @@ def build_moshi_channel(
 
         调用纪律：
         - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
+        - **写入前必须先调用 read_file(name) 读取文件当前磁盘内容。**
+          SEARCH 段从 read_file 返回的内容中逐字复制——不从 context、不从记忆。
         - text__ 只写屏上确认过的内容——不润色、不扩写、不补全。
         - locator 只用屏上出现过的，不编造。
         """
@@ -561,7 +563,7 @@ def build_moshi_channel(
         if not hits:
             return Observe.new(
                 f"SEARCH 未命中——old_text 在 {name} 中找到 0 处。"
-                "请确认原文逐字一致（注意空行、全角/半角标点），勿凭记忆转述。"
+                "请用 read_file 重新读取文件，从返回内容中逐字复制 SEARCH 段。"
             )
         if len(hits) > 1:
             loc = "、".join(f"## {t}" if t != "文首" else t for t in hits)
@@ -572,6 +574,28 @@ def build_moshi_channel(
         f.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
         await _refresh_course()
         return None  # 成功静默
+
+    @authoring_state.command()
+    async def read_file(name: str) -> Observe:
+        """读取课程文件的当前磁盘内容。
+
+        Args:
+            name: 文件名，取自【可编辑文件】清单中的文件名。
+
+        Returns:
+            Observe: 文件完整内容（UTF-8 文本）。
+        """
+        try:
+            f = _course_file(name)
+        except FileEditError as e:
+            return Observe.new(f"读取失败：{e}")
+        if not f.is_file():
+            return Observe.new(f"读取失败：文件 {name} 不存在。")
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError as e:
+            return Observe.new(f"读取失败：{e}")
+        return Observe.new(text)
 
     def _chapters_available() -> bool:
         # 章节指令只伺候分章课（单章课对模型直接不可见）；narrating 归属由命令挂载保证

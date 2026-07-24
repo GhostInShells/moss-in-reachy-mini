@@ -15,6 +15,7 @@ dependencies = [
     "chinese-calendar",
     "scipy==1.17.1",  # sensors/listener 重采样用；与 reachy_mini extra 同版本
     "pyobjc-framework-avfoundation>=12.0; sys_platform == 'darwin'",  # sensors/audio_capture VPIO
+    "sentence-transformers>=5.6.1",
 ]
 
 [project.optional-dependencies]

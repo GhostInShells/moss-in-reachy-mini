@@ -71,9 +71,10 @@ channel = new_channel(
 
 @channel.build.instruction
 def resource_discipline() -> str:
-    return """【资源桶与搜索】
+    return """【最近使用资源与搜索】
 
-桶中展示的是近期访问过的资源，不是所有可用资源。需要更多素材时尝试换描述词搜索。"""
+此处展示的是近期访问过的资源缓存，不是全部可用资源。
+需要更多素材时尝试换描述词搜索。可用资源类型见下方列表。"""
 
 
 @channel.build.context_messages
@@ -81,19 +82,23 @@ async def resource_context() -> list[Message]:
     """生成 context 注入：资源桶摘要 + 可用资源类型一览。"""
     messages: list[Message] = []
 
-    # ── 桶内容 ──
+    # ── 桶内容，按 scheme 分组 ──
     if bucket:
-        summaries = bucket.summaries()
-        lines = "\n".join(f"  {s}" for s in summaries)
+        grouped = bucket.entries_by_scheme()
+        lines: list[str] = []
+        for scheme, entries in sorted(grouped.items()):
+            lines.append(f"  {scheme}")
+            for e in entries:
+                lines.append(f"    {e.summary()}")
         messages.append(
             Message.new(tag="resource_bucket").with_content(
-                f"【资源桶】（{len(bucket)}/{bucket.capacity}）\n{lines}"
+                f"【最近使用资源】（{len(bucket)}/{bucket.capacity}）\n" + "\n".join(lines)
             )
         )
     else:
         messages.append(
             Message.new(tag="resource_bucket").with_content(
-                "【资源桶】空"
+                "【最近使用资源】空"
             )
         )
 

@@ -106,6 +106,13 @@ class ResourceBucket:
         """返回当前桶中所有条目（LRU 序：最早在前）。"""
         return list(self._store.values())
 
+    def entries_by_scheme(self) -> dict[str, list[BucketEntry]]:
+        """按 scheme 分组返回条目，组内保持 LRU 序。"""
+        grouped: dict[str, list[BucketEntry]] = {}
+        for entry in self._store.values():
+            grouped.setdefault(entry.scheme, []).append(entry)
+        return grouped
+
     def summaries(self) -> list[str]:
         """返回所有条目的 context 摘要行列表（LRU 序：最早在前）。"""
         return [e.summary() for e in self._store.values()]

@@ -402,3 +402,44 @@ async def test_edit_file_zero_match_reports_error(tmp_path):
             "</moshi:edit_file>"
         )
         assert "0 处" in result
+        assert "read_file" in result
+
+
+# ── read_file 命令 ──────────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_read_file_returns_file_content(tmp_path):
+    """read_file 返回文件完整内容，可供 SEARCH 逐字复制。"""
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        result = await h.result('<moshi:read_file name="01-all.md"/>')
+        assert "单章正文MARK_DETAIL" in result
+
+
+@pytest.mark.asyncio
+async def test_read_file_not_visible_outside_authoring(tmp_path):
+    """read_file 仅在 authoring 态可见。"""
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:load_course name="show"/>')
+        await h.run('<moshi:switch_state name="narrating"/>')
+        assert "read_file" not in await h.commands()
+
+
+@pytest.mark.asyncio
+async def test_read_file_no_course_rejected(tmp_path):
+    """未加载课程时 read_file 被 _course_file 拦下。"""
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        result = await h.result('<moshi:read_file name="01-all.md"/>')
+        assert "未加载课程" in result
+
+
+@pytest.mark.asyncio
+async def test_read_file_path_traversal_rejected(tmp_path):
+    """路径穿越被 _course_file relative_to 防护。"""
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        result = await h.result('<moshi:read_file name="../escape.md"/>')
+        assert "越界" in result
