@@ -18,10 +18,8 @@ from .ranker import Ranker, BM25Ranker, ResourceCandidate, ScoredResource
 # moshi-course 不在本 channel 管理范围
 _EXCLUDED_SCHEMES = frozenset({"moshi-course"})
 
-# 搜索结果数量控制 — 不由 AI 决定，系统自动过滤低相关度结果
+# 搜索结果安全上限 — 过滤由 Ranker 负责，此处只做硬截断
 _MAX_HITS = 10
-_MIN_SCORE_RATIO = 0.15  # 只保留分数 >= 最高分 * 15% 的结果
-_MIN_ABSOLUTE_SCORE = 0.5  # 绝对门槛，过滤仅命中停用词/高频词的噪音
 
 
 @dataclass
@@ -45,9 +43,10 @@ class SearchResult:
 
         lines = [f"搜索 '{self.query}' 找到 {len(self.hits)} 个结果："]
         for i, hit in enumerate(self.hits, 1):
+            note = " [探索]" if hit.stochastic else ""
             lines.append(
                 f"  {i}. [{hit.scheme}] {hit.locator} "
-                f"\"{hit.description[:80]}\" (score={hit.score:.2f})"
+                f"\"{hit.description[:80]}\" (score={hit.score:.2f}){note}"
             )
         return "\n".join(lines)
 
@@ -111,22 +110,22 @@ class Searcher:
         # 3. 排序
         ranked = self._ranker.rank(query, candidates)
 
-        # 4. 过滤：分数阈值（相对 + 绝对），截断 top-N
-        if ranked and any(r.score > 0.0 for r in ranked):
-            max_score = max(r.score for r in ranked)
-            threshold = max(max_score * _MIN_SCORE_RATIO, _MIN_ABSOLUTE_SCORE)
-            hits = [r for r in ranked if r.score >= threshold][:_MAX_HITS]
+        # 4. 截断 top-N（Ranker 已负责打分和阈值过滤）
+        # 全部零分 → 无相关结果，Ranker（BM25）无命中
+        if ranked and ranked[0].score > 0.0:
+            hits = ranked[:_MAX_HITS]
         else:
             hits = []
 
-        # 5. 入桶
+        # 5. 入桶（跳过尾部长尾随机采样结果，防止低分素材污染桶）
         for hit in hits:
-            self._bucket.add(
-                locator=hit.locator,
-                description=hit.description,
-                scheme=hit.scheme,
-                source="search",
-            )
+            if not hit.stochastic:
+                self._bucket.add(
+                    locator=hit.locator,
+                    description=hit.description,
+                    scheme=hit.scheme,
+                    source="search",
+                )
 
         return SearchResult(
             query=query,

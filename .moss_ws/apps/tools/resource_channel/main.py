@@ -29,7 +29,7 @@ from ghoshell_moss.core.concepts.topic import (
 
 from src.bucket import ResourceBucket
 from src.searcher import Searcher
-from src.ranker import BM25Ranker
+from src.ranker import BM25Ranker, HybridRanker, EmbeddingRanker, ResourceCandidate
 
 
 # ── AssetGenerated TopicModel ───────────────────────────
@@ -60,6 +60,9 @@ class AssetGenerated(TopicModel):
 # ── 桶（会话级，贯穿 Channel 生命周期）─────────────────
 
 bucket = ResourceBucket(capacity=20)
+
+# 混合排序器 — main() 中初始化，Embedding 不可用时自动降级为纯 BM25
+_hybrid_ranker: HybridRanker | None = None
 
 # ── Channel ─────────────────────────────────────────────
 
@@ -141,7 +144,8 @@ async def search_resources(query: str, scheme: str = ""):
     :param scheme: 限定类型（pil-image / local-webm / local-audio 等），"" = 全搜
     """
     registry = CommandUtil.force_get_contract(ResourceRegistry)
-    searcher = Searcher(registry, bucket, BM25Ranker())
+    ranker = _hybrid_ranker if _hybrid_ranker is not None else BM25Ranker()
+    searcher = Searcher(registry, bucket, ranker)
     result = await searcher.search(query=query, scheme=scheme)
     return CommandUtil.observe(result.summary())
 
@@ -223,6 +227,39 @@ async def main(matrix: Matrix) -> None:
         matrix.logger.warning(
             "resource_channel: failed to seed discovery resources"
         )
+
+    # ── 混合排序器：Embedding + BM25，嵌入不可用时自动降级为纯 BM25 ──
+    global _hybrid_ranker
+    try:
+        embed_ranker = EmbeddingRanker()
+        # 从 ResourceRegistry 拉取全量候选，预编码向量
+        registry = matrix.container.force_fetch(ResourceRegistry)
+        searchable = [s for s in registry.schemes() if s != "moshi-course"]
+        all_candidates: list[ResourceCandidate] = []
+        for s in searchable:
+            infos = await registry.list_infos(scheme=s, limit=9999)
+            for info in infos:
+                all_candidates.append(ResourceCandidate(
+                    locator=info.locator,
+                    description=info.description or "",
+                    scheme=info.scheme(),
+                    tags=getattr(info, "tags", []) or [],
+                ))
+        embed_ranker.build(all_candidates)
+        _hybrid_ranker = HybridRanker(embed=embed_ranker)
+        matrix.logger.info(
+            "resource_channel: HybridRanker ready "
+            f"(embed={'active' if embed_ranker.is_ready else 'inactive, bm25-only'}, "
+            f"{len(all_candidates)} candidates)"
+        )
+    except Exception:
+        matrix.logger.warning(
+            "resource_channel: HybridRanker init failed, falling back to BM25-only"
+        )
+        try:
+            _hybrid_ranker = HybridRanker(embed=EmbeddingRanker())
+        except Exception:
+            _hybrid_ranker = None
 
     # ── 提供 channel ──
     await matrix.provide_channel(channel)

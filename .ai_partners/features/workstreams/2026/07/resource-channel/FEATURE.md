@@ -8,12 +8,15 @@ priority: P2
 status: in_progress
 status_note: >-
   2026-07-24 进度（续）：
-  （1）~（15）同上；
-  （16）安装 sentence-transformers，实测 BAAI/bge-small-zh（512 维，76s 首次加载，97 条素材编码 2s）；
-  （17）嵌入效果测试：精确匹配 0.83，语义泛化 0.77-0.80，embedding 存在 0.54 地板分问题；
-  （18）设计 HybridRanker 混合排序方案（BM25 + Embedding 并行打分，α 加权合并）；
-  （19）116 条测试用例 × 100 参数组合扫描，确定 α=0.6, BM25_SCALE=12, MIN=0.30；
-  （20）规划低分尾部长尾随机化机制（Key Decision 13），待实现。
+  （1）~（20）同上；
+  （21）EmbeddingRanker + HybridRanker 实装到 src/ranker.py，正式类替代测试脚本 inline 代码；
+  （22）HybridRanker 接入 main.py search_resources，启动时预编码全量候选，嵌入不可用自动降级 BM25；
+  （23）Searcher 阈值逻辑更新：移除 BM25 硬阈值，改为首项零分判空，兼容 hybrid (0-1) 与 BM25 (0-N)；
+  （24）pyproject.toml 创建，依赖声明：jieba, rank-bm25, sentence-transformers, lynn-project；
+  （25）28 个测试全部通过。
+    （26）KD13 长尾随机化实现：HybridRanker 两段式输出 — 头部 top-5 确定性排序 + 尾部从剩余池
+  softmax(τ=1.0) 加权随机采样 5 条；stochastic 结果不入桶（防止低分素材污染）。
+  28 个测试全部通过。
 title: Resource Channel
 updated: '2026-07-24'
 ---
@@ -545,7 +548,9 @@ Searcher 代码完全不动——Ranker 是实现细节。
 
 EmbeddingRanker 未就绪时（模型未下载等），HybridRanker 自动降级为纯 BM25（α=1.0）。
 
-### 13. 低分尾部长尾随机化（待实现）
+**2026-07-24 工程落地**：EmbeddingRanker + HybridRanker 已从测试脚本移入 `src/ranker.py` 正式类，`main.py` 启动时预编码全量候选并注入 HybridRanker 到 search 命令。Searcher 阈值逻辑改为首项零分判空，兼容 hybrid (0-1) 与 BM25 (0-N)。依赖声明在 `pyproject.toml`。
+
+### 13. 低分尾部长尾随机化
 
 **动机**：当前阈值模型意味着 score < 0.30 的素材永远不会出现在搜索结果中。
 在 97 条小素材库中不明显，但素材增长后，"中部素材"（如第 11-30 名）将被反复命中
@@ -572,6 +577,13 @@ EmbeddingRanker 未就绪时（模型未下载等），HybridRanker 自动降级
   （防止桶被低分素材污染）
 
 **待定参数**：头部确定性数量 K、温度 τ、尾部采样数量。
+
+**2026-07-24 实现**：HybridRanker.rank() 两段式输出。
+- 参数：`head_k=5`, `tail_k=5`, `tau=1.0`
+- 头部：top-5 中 score >= min_score(0.30) 的保持确定性排序
+- 尾部：从剩余全量候选池 softmax(τ=1.0) 加权随机采样最多 5 条，`stochastic=True`
+- Searcher 入桶时跳过 stochastic 结果，防止低分素材污染桶
+- SearchResult.summary() 对随机采样结果标注 "[探索]"
 
 ---
 
