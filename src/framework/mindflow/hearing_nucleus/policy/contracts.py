@@ -38,6 +38,10 @@ class ReactionPolicy(ABC):
     对核的唯一接口是 ``render``。分类几维、用不用小模型是 policy 内政。
     """
 
+    async def warmup(self) -> None:
+        """预热分类器(如有),避免首句冷启动超时回退。默认空操作。"""
+        return
+
     @abstractmethod
     async def render(self, text: str, *, speaker: str = "") -> str:
         """把用户这句话渲染成一条开场白 CTML(opening_logos)。

@@ -10,7 +10,6 @@ apps:
 - im/*
 - utility/*
 - genkits/*
-
 bringup_apps:
 - ui/reflex
 - ui/moshi
@@ -23,7 +22,6 @@ bringup_apps:
 - genkits/image
 - genkits/video
 - tools/resource_channel
-
 ctml_version: ''
 description: show模式
 name: show_moshi

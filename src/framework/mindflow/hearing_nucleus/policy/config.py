@@ -92,7 +92,7 @@ class ReactionClassifierConfig(ConfigType):
         description="Ollama API 端点。",
     )
     model: str = Field(
-        default="qwen2.5:1.5b",
+        default="qwen2.5:3b",
         description="分类用模型名。改模型前先跑 eval,别凭感觉。",
     )
     timeout: float = Field(

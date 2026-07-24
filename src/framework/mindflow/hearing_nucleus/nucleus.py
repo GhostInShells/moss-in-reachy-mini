@@ -263,6 +263,7 @@ class HearingNucleus(Nucleus):
     async def __aenter__(self) -> Self:
         self._is_running = True
         self._event_loop = asyncio.get_running_loop()
+        await self._reaction.warmup()
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:

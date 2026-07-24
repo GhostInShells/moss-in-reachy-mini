@@ -189,7 +189,7 @@ def context_messages() -> list[Message]:
             result = fact.fetch(now)
             if result:
                 messages.append(
-                    Message.new(tag=f"env/{fact.key}").with_content(result)
+                    Message.new(tag=f"env-{fact.key}").with_content(result)
                 )
         except Exception:
             pass

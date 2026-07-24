@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import enum
 import random
+import re
 import time
 from typing import Callable, Sequence
 
@@ -100,6 +101,23 @@ class ArbitrationAdapter(ArbitrationPort):
 
         # -- 冷静期(从 FastCommandNucleus 平移) --
         self._suppress_until: float = 0.0
+
+    @staticmethod
+    def _strip_ctml(logos: str) -> str:
+        """去掉 CTML 标签和空白,只留纯文本用于 hint。"""
+        text = re.sub(r"<[^>]+>", "", logos)
+        text = re.sub(r"[-]", "", text)  # PUA emoji
+        return text.strip()
+
+    def _opening_hint(self, opening_logos: str) -> str:
+        """opening_logos 非空时构造 hint,防止 LLM 重复第一反应。"""
+        plain = self._strip_ctml(opening_logos)
+        if not plain:
+            return ""
+        return (
+            f"你刚刚已经通过反射即时开口说了「{plain}」(可能含一个表情动作),"
+            "用户已经听到了,你的输出会紧接在它后面。"
+        )
 
     # =====================================================================
     # Head 姿态 CTML 辅助
@@ -284,6 +302,7 @@ class ArbitrationAdapter(ArbitrationPort):
             messages=messages,
             stale_timeout=self._stale_seconds,
             description=f"Speech: {utterance.text[:80]}" if utterance.text else "Speech final",
+            hint=self._opening_hint(opening_logos),
         )
 
         # 清发言权状态(complete pop 语义)
