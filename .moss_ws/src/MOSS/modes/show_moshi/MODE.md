@@ -15,10 +15,10 @@ bringup_apps:
 - ui/moshi
 - sensors/audio_capture
 - sensors/listener
-#- bodies/reachy_mini
+- bodies/reachy_mini
 - web/resource_server
 - utility/reminder
-# - utility/vision_infer
+- utility/vision_infer
 - genkits/image
 - genkits/video
 - tools/resource_channel

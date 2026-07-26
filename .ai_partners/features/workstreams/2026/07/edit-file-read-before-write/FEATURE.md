@@ -1,145 +1,150 @@
 ---
-title: Edit File Read-Before-Write
-status: draft
+title: File Editor 核心化 — read-before-write + 乐观锁 + append
+status: in-progress
 priority: P1
 created: 2026-07-24
 updated: 2026-07-24
 depends:
   - moshi-visual-proactive
 description: >-
-  moshi 备课态新增 read_file 命令，edit_file 写入前必须先 read_file 获取磁盘原文，
-  杜绝 AI 凭训练记忆编造 SEARCH 文本。纯纪律约束，不做代码级状态追踪。
+  将文件编辑能力从 channel 闭包抽成独立 FileEditor 核心类，moshi 直接使用；
+  新增乐观锁（read 记 mtime → edit/append 比对不一致挡回）、append 命令；
+  authoring.md 去重（docstring 为格式权威源）。
 ---
 
-# Edit File Read-Before-Write
+# File Editor 核心化
 
 ## Motivation
 
-当前 `edit_file`（`main.py:513`）是单步命令：AI 传 SEARCH/REPLACE → 内部读文件 → 匹配 →
-写入。AI **看不到**实际文件内容——读取（`f.read_text()`）在命令内部默默完成。
+当前 moshi `main.py` 的 `edit_file` 和 `read_file` 命令直接手写 I/O（`f.read_text()` /
+`f.write_text()`），编辑逻辑分散在 channel 闭包里。
 
-当前设计依赖 context 注入（`_authoring_ctx()` 每轮把章节正文注入 AI 上下文），注释写着
-"SEARCH 段可直接从 context 逐字复制，无需先 read_file"。但 moshi-visual-proactive 的
-0722/0723 真机验证反复证明这个假设不成立：
+moshi-visual-proactive 真机验证反复证明：context 注入章节正文不等于 AI "看过"了磁盘内容。
+AI 需要显式的 `read_file` 动作建立认知锚点。但光有 read 不够——read 和 edit 之间文件
+可能被外部修改（人类直接编辑等），需要乐观锁保护。
 
-- AI 编造 SEARCH 文本（`clear_images` 等不存在的命令名现象的同源问题）
-- 把"简化大纲"写成 70 行剧本（落盘过度生成）
-- 未 load_course 就 edit_file（"未加载课程，无法定位文件"）
-- 用训练记忆代替磁盘内容（"我知道静夜思的内容"≠"课程文件里写了什么"）
+同时，通用 `editor.py`（`build_editor_channel`）全项目零调用方，但其 SEARCH/REPLACE 解析
+能力与 moshi 手写 I/O 分散两处。
 
-**根因**：context 注入的章节正文让 AI "看过"，但 AI 不区分"上下文中的正文"和"训练数据中的
-记忆"。需要一个 **显式的、主动的读动作**——AI 亲手调用命令、亲手拿到 Observe 返回的磁盘原文
-——来建立"我刚读到的内容"这个认知锚点。
+## Architecture
+
+```
+src/framework/file_editor.py  ← 新建。独立核心类，非 channel。
+    FileEditor(root: Path)
+        read(name) -> str         # 读全文 + 记 mtime
+        edit(name, text__) -> None  # SEARCH/REPLACE + 乐观锁检查
+        append(name, text) -> None  # 末尾追加 + 乐观锁检查
+        write(name, content) -> None  # 整写，不加锁
+
+    依赖：framework.channels.text_edit (parse_search_replace_block, match_sections, FileEditError)
+    不依赖：ghoshell_moss、channel 框架
+
+moshi main.py
+    load_course / create_course 时构建 FileEditor(storage._root / course.name)
+    authoring_state 的 edit_file / read_file / append 底层 delegate 给 FileEditor
+    命令层负责：_course_file → 转 Observe、_refresh_course
+    _default_startup / 退出课程时清空 FileEditor 实例
+```
 
 ## Design Index
 
-- `edit_file` 命令：`.moss_ws/apps/ui/moshi/main.py:513`
-- SEARCH/REPLACE 解析：`src/framework/channels/text_edit.py`
-- 备课态纪律：`.moss_ws/apps/ui/moshi/states/authoring.md`
-- 测试：`.moss_ws/apps/ui/moshi/tests/test_state_machine.py`
+- **新** `src/framework/file_editor.py` — 核心类
+- `main.py:262-272` — `_course_file`，保留不动（FileEditor 内部独立做路径解析）
+- `main.py:274-279` — `_refresh_course`
+- `main.py:387-397` — `_editable_manifest`，文案微调
+- `main.py:411-428` — `_authoring_ctx`，删除过时注释
+- `main.py:514-598` — 现有 edit_file + read_file，重写为 delegate 到 FileEditor
+- `states/authoring.md` — 精简写文件纪律段
+- `tests/test_state_machine.py` — 新增 append + 乐观锁测试
 
 ## Key Decisions
 
-### D1: 新建独立 `read_file` 命令，不改 `edit_file` 签名
+### D1: read_file 独立命令（已实装，不动）
 
-不做 edit_file 双模（read mode / write mode）。新建一个独立的 `read_file(name)` 命令，
-返回文件原文。`edit_file` 保持现有行为不变。
+### D2: 不做代码级硬拦截未读即写
 
-**理由**：
-- 两个独立命令比一个双模命令语义更清晰——"读"和"写"是不同操作
-- `edit_file` 的 docstring 已经是"记录工具，不是创作工具"的定位，加读模式会模糊这个定位
-- 独立命令可以独立演进（比如后续给 `read_file` 加行范围参数）
+约束力来自 SEARCH 逐字匹配 + 乐观锁。未 read 直接 edit → 放行。
 
-### D2: 不做代码级状态追踪
+### D3: FileEditor 是独立核心类，不是 channel
 
-不在 channel 闭包里加 `_previewed_files` 集合，不在 `edit_file` 里做"未预览拒绝"的硬拦截。
+不依赖 MOSS 框架。moshi 直接 import，在 load_course 时 new 实例。
+通用 `editor.py` 已删除（零实装调用方，SEARCH/REPLACE 解析能力在 `text_edit.py` 中保留）。
 
-**理由**：
-- 预览追踪引入闭包状态，需要在 `load_course`/`create_course`/`_default_startup` 多处清理，
-  增加维护面
-- 实际约束力来自 SEARCH 必须逐字匹配——AI 跳过 read_file 的后果是 SEARCH 0 处命中，
-  需要重来。这个反馈回路本身就足够强制
-- 保持改动的侵入性最小
+**理由**：编辑能力与 channel 层解耦，可独立测试，moshi 保持自己的命令签名。
 
-### D3: 纪律约束放在 docstring + authoring.md
+### D4: 乐观锁 — mtime 比对
 
-强制 read-before-write 的"闸门"放在两个注入点：
+FileEditor 内部 `_last_read: dict[str, float]`（name → st_mtime）。
 
-| 注入点 | 时机 | 内容 |
-|--------|------|------|
-| `edit_file` docstring | AI 输出命令前最后一刻 | "写入前必须先用 read_file 读取文件当前磁盘内容" |
-| `authoring.md` 写文件纪律 | 每轮 context 注入 | 标准序列：read_file → 逐字复制 SEARCH → edit_file |
+- `read()` 成功后记 mtime
+- `edit()` / `append()` 写前：若 name 在 `_last_read` 中且当前 mtime 不匹配 → 抛 `StaleFileError`
+- 未读过 → 放行
+- 写成功后更新 mtime（连续编辑不触发锁）
+- `write()` 不加锁（整写语义不依赖旧内容）
+- `load_course` 时新建 FileEditor 实例 → 旧 `_last_read` 随实例销毁
 
-这两个注入点遵循 moshi-visual-proactive 确立的"离犯错时刻最近的注入点"原则。
+### D5: 三条编辑路径
 
-### D4: SEARCH 未命中时提示重新 read_file
+| 方法 | 场景 | 格式 | 乐观锁 |
+|------|------|------|--------|
+| `write(name, content)` | 整写覆盖 | 纯文本 | 不加 |
+| `edit(name, text__)` | 局部替换 | SEARCH/REPLACE 块 | 加 |
+| `append(name, text)` | 末尾追加 | 纯文本 | 加 |
 
-`edit_file` 现有的"0 处命中"错误信息追加一句引导：
-"请用 read_file 重新读取文件，从返回内容中逐字复制 SEARCH 段。"
+### D6: docstring 是格式权威源，authoring.md 去重
 
-暗示 AI：你刚才的 SEARCH 可能不是从磁盘原文复制的——先读再写。
+authoring.md 只写纪律流程，不重复 SEARCH/REPLACE 格式、CDATA 包裹方式等具体描述。
+这些归各命令的 docstring 管。
 
-## Implementation Notes
+## Exploration Paths
 
-### 改动范围
+分身接手时，按以下路径自行探索还原上下文：
 
-| 文件 | 改动 | 说明 |
-|------|------|------|
-| `main.py` | 新增 `read_file` 命令 | 注册在 authoring_state，签名 `read_file(name: str) -> Observe` |
-| `main.py` | 更新 `edit_file` docstring | 加"写入前必须先 read_file"纪律 |
-| `main.py` | 更新 `edit_file` 错误信息 | "0 处命中"加"请用 read_file 重新读取" |
-| `states/authoring.md` | 更新写文件纪律 + 可用指令 | 记录标准序列：read_file → SEARCH → edit_file |
-| `tests/test_state_machine.py` | 新增测试 + 更新现有 | read_file 测试 + 更新 edit_file 测试先读后写 |
+**现状：moshi 手写 I/O**
 
-### `read_file` 命令设计
+- `.moss_ws/apps/ui/moshi/main.py:514-598` — 当前 `edit_file` + `read_file` 实现（手写 `f.read_text/write_text`、SEARCH/REPLACE 解析、0/多命中报错、`_refresh_course`）
+- `.moss_ws/apps/ui/moshi/main.py:262-279` — `_course_file` 路径解析 + `_refresh_course` 写后刷新
+- `.moss_ws/apps/ui/moshi/main.py:387-397` — `_editable_manifest` context 注入
+- `.moss_ws/apps/ui/moshi/main.py:411-428` — `_authoring_ctx`（注意 line 414-415 过时注释）
+- `.moss_ws/apps/ui/moshi/main.py:225-251` — 状态定义（authoring_state 等如何注册）
+- `.moss_ws/apps/ui/moshi/main.py:448-498` — `load_course` / `create_course` 命令
+- `.moss_ws/apps/ui/moshi/main.py:499-506` — `_default_startup`（退出课程清理）
 
-```python
-@authoring_state.command()
-async def read_file(name: str) -> Observe:
-    """读取课程文件的当前磁盘内容。
+**SEARCH/REPLACE 解析工具**
 
-    Args:
-        name: 文件名，取自【可编辑文件】清单中的文件名。
+- `src/framework/channels/text_edit.py` — `parse_search_replace_block`、`match_sections`、`FileEditError`（FileEditor 直接复用）
 
-    Returns:
-        Observe: 文件内容。SEARCH 段请从此返回内容中逐字复制。
-    """
-```
+**通用 editor channel（参考设计，不动它）**
 
-- 复用 `_course_file(name)` 做路径解析 + 越界防护（与 `edit_file` 同）
-- 返回 `Observe`，AI 下一轮可见
-- 不需要额外状态追踪
+- `src/framework/channels/editor.py` — `build_editor_channel`、`EditableFile`、`FileResolver`、pin 模型；`grep -rn "build_editor_channel"` 确认零调用方
 
-### `edit_file` docstring 关键补充
+**authoring 态纪律**
 
-在现有"调用纪律"段加一条：
-```
-- **写入前必须先调用 read_file(name) 读取文件当前磁盘内容。**
-  SEARCH 段从 read_file 返回的内容中逐字复制——不从 context、不从记忆。
-```
+- `.moss_ws/apps/ui/moshi/states/authoring.md:141-167` — 当前"写文件纪律"+"可用指令与资源"段（含待删除的格式重复描述）
 
-### `authoring.md` 写文件纪律更新
+**测试机制**
 
-```
-- **标准写入序列**：屏上演示 → 人类确认 → read_file(name) 读取磁盘原文 →
-  从返回内容逐字复制 SEARCH 段 → edit_file(name, text__=...) 落盘。
-  一次 edit_file 只改一处。人类确认前绝不允许写入文件。
-```
+- `.moss_ws/apps/ui/moshi/tests/test_state_machine.py:1-160` — `moshi_harness`、`_Harness` API、`_seed_course`
+- `.moss_ws/apps/ui/moshi/tests/test_state_machine.py:385-445` — 现有 edit_file + read_file 测试
+- `.moss_ws/apps/ui/moshi/tests/conftest.py` — pydantic preload
 
-删除或改写"context 注入即磁盘最新内容...不需要先 read_file"这句。
+## Scope Boundaries
 
-### 范围边界
-
-- **只加命令，不改业务逻辑**：不碰 `_previewed_files`、不碰状态机、不碰 `load_course`
-- **不涉及 default/narrating/following/discussing 态**：`read_file` 仅在 authoring 态可见
-- **不改 CTML 协议**：无新语法
-- **不改 `edit_file` 执行逻辑**：只改 docstring + 错误信息文案
+- 不改 CTML 协议
+- 不改 `editor.py`（零实装）
+- 不改 `text_edit.py`（FileEditor 直接 import 现成函数）
+- 不改 `_course_file` 辅助函数
+- 不涉及 authoring 以外的状态
+- FileEditor 类本身不依赖 ghoshell_moss
 
 ## Verification
 
-- [ ] `read_file` 在 authoring 态可见，在其他态不可见
-- [ ] `read_file` 返回完整文件内容（AI 可从中逐字复制 SEARCH）
-- [ ] `read_file` 同样受 `_course_file` 安全边界保护（未加载课程、路径穿越均报错）
-- [ ] `edit_file` 的"0 处命中"错误包含"请用 read_file 重新读取"引导
-- [ ] 现有 `test_edit_file_*` 测试全部通过
-- [ ] 新测试覆盖 `read_file` 基本路径
+- [ ] `FileEditor.read/edit/append/write` 基本功能
+- [ ] 乐观锁：read 后外部修改 → edit/append 抛 StaleFileError
+- [ ] 乐观锁：未 read 直接 edit → 放行
+- [ ] 乐观锁：edit 成功后更新 mtime，连续 edit 不挡
+- [ ] 路径穿越防护
+- [ ] `read_file` / `append` 仅在 authoring 态可见
+- [ ] 现有 test 全部通过
+- [ ] authoring.md 不再重复格式描述
+- [ ] `_authoring_ctx` 过时注释已删除（"无需先 read_file"那句）
