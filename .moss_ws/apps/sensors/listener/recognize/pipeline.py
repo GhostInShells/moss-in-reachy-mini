@@ -53,6 +53,7 @@ class HearingPipeline:
         transport: AudioTransport,
         session: Session,
         gate: MicGate,
+        force_nondeliberate: bool = False,
         logger: Logger | None = None,
     ):
         self._asr = asr
@@ -61,12 +62,19 @@ class HearingPipeline:
         self._session = session
         self._source = source
         self._gate = gate
+        self._force_nondeliberate = force_nondeliberate
         self._stale_seconds = config.stale_seconds
         self._silence_timeout = config.silence_timeout
         self._attribution_timeout = config.attribution_timeout
         self._logger = logger or logging.getLogger(f"moss.hearing.recognize.{source}")
 
         self._stream = transport.sub_pcm_stream(maxsize=128)
+
+    def _deliberate(self) -> bool:
+        """当前闸门是否视为主动发言。ambient 管线永不视为主动。"""
+        if self._force_nondeliberate:
+            return False
+        return self._gate.is_open
 
     # -- lifecycle --
 
@@ -100,7 +108,7 @@ class HearingPipeline:
 
         while True:
             try:
-                deliberate = deliberate or self._gate.is_open
+                deliberate = deliberate or self._deliberate()
 
                 if started:
                     silence = time.monotonic() - last_activity
@@ -109,11 +117,11 @@ class HearingPipeline:
                         if decision.complete and decision.text:
                             await self._finalize(
                                 utterance_id, decision.text, held_audio, ts_start,
-                                deliberate=deliberate or self._gate.is_open,
+                                deliberate=deliberate or self._deliberate(),
                             )
                         else:
                             await self._abort(utterance_id, "silence_timeout",
-                                              deliberate=deliberate or self._gate.is_open)
+                                              deliberate=deliberate or self._deliberate())
                         _reset()
                         continue
 
@@ -126,7 +134,7 @@ class HearingPipeline:
                     utterance_id = _new_id()
                     self._turn_policy.reset()
                     last_activity = time.monotonic()
-                    deliberate = self._gate.is_open
+                    deliberate = self._deliberate()
 
                 held_audio.append(peek)
 
@@ -137,7 +145,7 @@ class HearingPipeline:
                     last_activity = time.monotonic()
 
                     if not result.is_final:
-                        deliberate = deliberate or self._gate.is_open
+                        deliberate = deliberate or self._deliberate()
                         if not started:
                             started = True
                             ts_start = time.time()
@@ -162,7 +170,7 @@ class HearingPipeline:
                 if not segment_text:
                     continue
 
-                deliberate = deliberate or self._gate.is_open
+                deliberate = deliberate or self._deliberate()
                 self._logger.info("segment: %s", segment_text)
 
                 if not started:
@@ -179,7 +187,7 @@ class HearingPipeline:
                 if decision.complete:
                     await self._finalize(
                         utterance_id, decision.text, held_audio, ts_start,
-                        deliberate=deliberate or self._gate.is_open,
+                        deliberate=deliberate or self._deliberate(),
                     )
                     _reset()
 
@@ -191,7 +199,7 @@ class HearingPipeline:
                 )
                 if started:
                     await self._abort(utterance_id, "silence_timeout",
-                                      deliberate=deliberate or self._gate.is_open)
+                                      deliberate=deliberate or self._deliberate())
                 _reset()
 
     # -- private --

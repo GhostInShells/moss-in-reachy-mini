@@ -70,9 +70,9 @@ class IntentSlot(enum.StrEnum):
     UTTERANCE = "utterance"
 
 
-def _make_message(text: str, name: str = "") -> Message:
+def _make_message(text: str, name: str = "", tag: str = "speech") -> Message:
     """构造一条 speech 消息,对齐 FillerAudioNucleus 的消息格式。"""
-    return Message.new("speech", name=name or None).with_content(text)
+    return Message.new(tag, name=name or None).with_content(text)
 
 
 class ArbitrationAdapter(ArbitrationPort):
@@ -280,7 +280,7 @@ class ArbitrationAdapter(ArbitrationPort):
             messages.append(_make_message(utterance.text, utterance.speaker_name))
         for ctx_utt in context:
             if ctx_utt.text:
-                messages.append(_make_message(ctx_utt.text, ctx_utt.speaker_name))
+                messages.append(_make_message(ctx_utt.text, ctx_utt.speaker_name, tag="ambient_speech"))
 
         impulse_id = utterance.utterance_id
         trace_id = ""

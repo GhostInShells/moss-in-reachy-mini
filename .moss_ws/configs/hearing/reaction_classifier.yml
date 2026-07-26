@@ -6,7 +6,7 @@ enabled: true
 # Ollama API 端点。
 #   服务器(5090,推荐): http://192.168.1.14:11434/api/chat
 #   本机:              http://localhost:11434/api/chat
-url: http://192.168.1.14:11434/api/chat
+url: http://localhost:11434/api/chat
 # 分类模型。qwen2.5:3b 首选(80.9% 准确率 p50~400ms),低配设备可降级 1.5b(59.1% p50~278ms)。
 model: qwen2.5:3b
 # 单次分类硬超时(秒)。3b p50~401ms,0.8s 覆盖 p90 正常调用,仅网络抖动才回退。
