@@ -80,18 +80,18 @@ class QwenReactionClassifier(ReactionClassifier):
         """把模型拉进内存(冷启动 ~9s),否则第一句必然超时回退。"""
         if not self._enabled:
             return
-        loop = asyncio.get_running_loop()
         try:
+            loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, self._call, "你好", {}, 30.0)
         except Exception:
-            _log.exception(
+            _log.warning(
                 "Reaction 分类器 warmup 失败: URL=%s model=%s. "
+                "分类器将在首次使用时冷启动,第一句话可能超时回退到中性 filler。"
                 "检查: ollama serve 是否运行 / ollama list 是否有 %s / 配置 configs/hearing/reaction_classifier.yml 是否正确",
                 self._url,
                 self._model,
                 self._model,
             )
-            raise
 
     async def classify(self, text: str, buckets: dict) -> str | None:
         if not self._enabled or not buckets:
