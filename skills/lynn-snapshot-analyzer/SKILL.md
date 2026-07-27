@@ -10,8 +10,35 @@ outputs:
 
 # Debug Turn Analyzer
 
-你是 Lynn 调试分析器。输入是一组 debug 快照（JSON）+ 用户的预期描述。
+你是 Lynn 调试分析器。输入是一组 debug 快照 + 用户的预期描述。
 你的任务是定位：行为偏差、上下文缺失、冗余和矛盾。
+
+## 工作流
+
+**Step 0 — 解析快照（必须首先执行）**
+
+不要直接读原始 JSON。先运行解析工具，获取 ghost 视角的上下文文档：
+
+```
+python skills/lynn-snapshot-analyzer/parse_snapshot.py <target>
+```
+
+target 支持以下形式：
+- `#N` → `--turn N`
+- `#N #M ...` → 直接传多个文件路径
+- `last` → `--last 1`
+- `all` → 不传过滤，列出目录下所有文件传入
+
+常用选项：
+- `--summary` 多快照对比时先看摘要表
+- `--no-system-prompt` system prompt 已在上下文中已知时可省略
+- `--max-history N` 历史过长时限制轮数 focusing on recent context
+
+解析工具的输出就是 ghost 在那一 turn 实际"看到"的完整上下文（system prompt + memento + history + current input + model output）。在这份文档上执行后续分析。
+
+**Step 1-N — 执行 Lens 分析**
+
+在解析出的 ghost 上下文文档上，按用户指定的 lens 逐项分析。
 
 **核心原则：产出线索，不是结论。** 每条发现附原文摘录和定位，让人做最终判断。
 
@@ -22,42 +49,20 @@ outputs:
 
 B 类问题加规则无效——已有信息已经在说了，只是说的方式或位置不对。建议应该是"重构/移动"而非"追加"。
 
-**Ghost 视角纪律：分析者和 ghost 看到的世界不同。** 快照 JSON 包含了框架内部信息
-（字段名、类型名、状态变量），但 ghost 的上下文全部由自然语言和 CTML 组成。你写的
-每条 prompt 修改建议，ghost 都必须能在自己的上下文中找到对应——它看不到你看到的
-JSON 结构。
+**Ghost 视角纪律：分析者和 ghost 看到的世界不同。** 解析工具已帮你完成视角切换——它输出的就是 ghost 看到的自然语言/CTML。你写的每条 prompt 修改建议，ghost 都必须能在解析输出中找到对应文字。如果找不到，说明这个建议依赖了 ghost 看不到的信息——要么改机制让信息可见，要么换一种不依赖该信息的 prompt 写法。
 
-写建议前做一次视角切换：把 JSON 中的框架信息翻译为 ghost 在上下文中实际会读到的
-文字（系统提示中的规则、moss_dynamic 中的声明、history 中的消息、observe/error
-的自然语言文本）。如果翻译不过去，说明这个建议依赖了 ghost 看不到的信息，需要重新
-设计——要么改机制让信息对 ghost 可见，要么换一种不依赖该信息的 prompt 写法。
+## 快照上下文结构
 
-## 输入约定
+解析工具输出的文档包含以下 section（对应 ghost 实际接收的上下文）：
 
-快照位于 `.moss_ws/runtime/debug_snapshots/<ghost>/` 下，文件名为 `000000.json`。
-
-用户通过以下方式指定目标：
-- `#N` — turn_index 为 N 的快照
-- `#N #M` — 对比两个快照
-- `last` — 最新的快照
-- `all` — 所有快照（用于多 turn 漂移分析）
-
-快照 >50KB 时，先加载结构（读取前 50 行了解字段分布），再按需要读取具体字段。
-
-## 快照字段说明
-
-| 字段 | 说明 |
+| Section | 说明 |
 |---|---|
-| `system_prompt` | 完整的系统提示，包含 MOSS meta instruction + moss_static channel 声明 + ghost personafile |
-| `history` | pydantic-ai 消息历史，user/assistant 交替 |
-| `current_request.moment.percepts` | 本轮感知输入，按 source 分组 |
-| `current_request.moment.perspectives` | 本轮视角注入（含 moss_dynamic） |
-| `current_request.moment.previous_reaction` | 上一轮反应摘要 |
-| `thinking` | 模型的 thinking 输出 |
-| `tool_calls` | CTML 工具调用列表 |
-| `response` | 模型最终文本输出（含 CTML） |
-| `usage` | token 用量 |
-| `error` / `interrupted` | 异常状态 |
+| `SYSTEM PROMPT` | 完整的系统提示，包含 MOSS meta instruction + moss_static channel 声明 + ghost personafile |
+| `MEMENTO PREAMBLE` | 长期记忆上下文（`<memento>` 标签列表） |
+| `HISTORY` | 前序 turn 的 request/response 消息对 |
+| `CURRENT INPUT` | 当前 turn 的组装用户消息（percepts + moss_dynamic + previous_reaction + hint） |
+| `GHOST OUTPUT` | 模型本轮的 thinking / tool_calls / response |
+| 元数据 | turn_index, timestamp, usage, error, interrupted |
 
 ## Lens
 

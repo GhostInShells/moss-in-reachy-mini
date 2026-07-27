@@ -19,8 +19,9 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
 本 channel 的命令必须带完整 channel 路径调用(CTML 格式),
 如 `<apps.ui_reflex:append_web_urls t="https://..."/>`。
 
-- texts: 文本窗列表。`<apps.ui_reflex:stream_texts>...</apps.ui_reflex:stream_texts>`
-  开一个新文本窗并流式渲染;`<apps.ui_reflex:remove_texts index="0"/>` 关掉第 index 个。
+- texts: 文本窗列表，支持 Markdown 渲染。文本内容一律用 `stream_texts` 流式输出：
+  `<apps.ui_reflex:stream_texts>...</apps.ui_reflex:stream_texts>`
+  开新文本窗并流式渲染；`<apps.ui_reflex:remove_texts index="0"/>` 关掉第 index 个。
 - scroll: 滚动命令(屏幕无鼠标,长内容翻阅全靠你)。值格式「实例id 方向」,
   方向 down / up / top / bottom:`<apps.ui_reflex:set_scroll t="text:0 down"/>`
   向下翻大半屏,`<apps.ui_reflex:set_scroll t="text:0 top"/>` 回开头;
