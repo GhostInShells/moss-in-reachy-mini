@@ -268,8 +268,8 @@ class StageContainer(QWidget):
         )
         self.roster.raise_()
 
-        col_width = min(int(self.width() * 0.32), 460)
-        bottom = self.height() - 20
+        col_width = min(int(self.width() * 0.26), 380)
+        bottom = self.height() - 12
         # 输入条：底部居中悬浮，与左下列互不影响
         ib_width = min(int(self.width() * 0.62), 760)
         self.input_bar.setGeometry(
@@ -280,7 +280,7 @@ class StageContainer(QWidget):
         )
         self.input_bar.raise_()
         # 时间线：字幕上方贴底向上生长
-        tl_height = min(int(self.height() * 0.45), 380)
+        tl_height = min(int(self.height() * 0.35), 300)
         self.timeline.setGeometry(
             theme.PIP_INSET, bottom - tl_height, col_width, tl_height,
         )

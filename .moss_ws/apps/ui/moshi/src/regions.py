@@ -82,7 +82,7 @@ class _LabelBar(QWidget):
         super().__init__(parent)
         self._text = text
         self._color = QColor(color)
-        self.setFixedHeight(15)
+        self.setFixedHeight(12)
 
     def set_label(self, text: str) -> None:
         self._text = text
@@ -92,14 +92,14 @@ class _LabelBar(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         font = p.font()
-        font.setPixelSize(10)
+        font.setPixelSize(9)
         p.setFont(font)
         fm = QFontMetrics(font)
         text_w = fm.horizontalAdvance(self._text)
         y = self.height() // 2
 
         lc = QColor(self._color)
-        lc.setAlpha(70)
+        lc.setAlpha(50)
         p.setPen(lc)
 
         gap = 10
@@ -111,7 +111,7 @@ class _LabelBar(QWidget):
             p.drawLine(right_start, y, self.width() - 4, y)
 
         tc = QColor(self._color)
-        tc.setAlpha(120)
+        tc.setAlpha(90)
         p.setPen(tc)
         p.drawText(0, 0, self.width(), self.height(),
                    Qt.AlignmentFlag.AlignCenter, self._text)
@@ -124,8 +124,8 @@ class _ScriptEntry(QWidget):
     内容 QLabel 开 word wrap，高度由当前宽度决定。
     """
 
-    _LABEL_H = 15
-    _GAP = 8
+    _LABEL_H = 12
+    _GAP = 6
 
     def __init__(self, slot: StreamSlot, parent: QWidget | None = None):
         super().__init__(parent)
@@ -135,8 +135,8 @@ class _ScriptEntry(QWidget):
         label = _SCRIPT_LABELS.get(slot.id, slot.title.upper())
         self._label_bar = _LabelBar(label, slot.accent, self)
 
-        size = {"logos": 17, "talk": 15}.get(slot.id, 13)
-        color = theme.TEXT_MID if slot.id == "ambient" else theme.TEXT_HI
+        size = {"logos": 14, "talk": 12}.get(slot.id, 11)
+        color = theme.TEXT_LO if slot.id == "ambient" else theme.TEXT_MID
         self._content = QLabel(self)
         self._content.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._content.setWordWrap(True)
@@ -189,7 +189,7 @@ class FlowTimeline(QWidget):
     定位由 StageContainer._layout_overlays 完成。
     """
 
-    _SPACING = 22
+    _SPACING = 16
 
     def __init__(self, slots: tuple[StreamSlot, ...], parent: QWidget | None = None):
         super().__init__(parent)
