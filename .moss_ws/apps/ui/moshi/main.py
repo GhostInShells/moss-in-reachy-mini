@@ -61,22 +61,15 @@ async def _get_course_storage(matrix: Matrix) -> CourseResourceStorage:
 
 
 async def _stream_logos(matrix: Matrix, window: MoshiWindow) -> None:
-    """后台消费 Ghost logos 流，喂入字幕条与 logos 席位。"""
+    """后台消费 Ghost logos 流，喂入 logos 席位。"""
     _log = logging.getLogger("moshi.logos")
     try:
-        session = matrix.session
-        sid = session.session_id
-        key = session.stream_key_expr(f"logos/{sid}")
-        window.subtitle.set_status(f"session: {sid[:12]}... | key: ...{key[-40:]}")
-        async for delta in session.get_logos():
-            window.subtitle.append_text(delta)
+        async for delta in matrix.session.get_logos():
             window.feed_slot("logos", delta)
-            window.subtitle.set_status("")  # 收到数据后清掉状态
     except asyncio.CancelledError:
         pass
     except Exception:
         _log.exception("logos stream error")
-        window.subtitle.set_status("logos stream error")
 
 
 async def _stream_hearing(matrix: Matrix, window: MoshiWindow) -> None:
@@ -98,7 +91,6 @@ async def _stream_hearing(matrix: Matrix, window: MoshiWindow) -> None:
                 if topic.kind != "final" or not topic.text:
                     continue
                 if topic.deliberate:
-                    window.subtitle.append_text(topic.text + " ")
                     window.feed_slot("talk", f"[{topic.source}] {topic.text}")
                 else:
                     window.feed_slot("ambient", f"[{topic.source}] {topic.text}")
@@ -790,7 +782,6 @@ async def _run():
     app = QApplication.instance()
     window = MoshiWindow()
     window.show()
-    window.subtitle.hide()
 
     matrix = Matrix.discover()
     app.aboutToQuit.connect(matrix.close)

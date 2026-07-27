@@ -3,7 +3,7 @@
 TrafficLights：左上角悬浮窗控三灯（关闭/最小化/全屏）。
 FlowTimeline：TEXT 流正文的半透明合并时间线，浮在舞台内容上层，
 无背景框、老行渐隐——文字本身就是界面。
-SubtitleOverlay：tvOS 风字幕。AppRail：右缘 app 状态铭文。
+AppRail：右缘 app 状态铭文。
 StateGlyph：右下角课堂状态铭文（五态 + 当前课程），RailDivider 淡线隔开 app 名录。
 ShellButtons：右下角壳层功能钮。
 """
@@ -11,10 +11,10 @@ ShellButtons：右下角壳层功能钮。
 import html
 
 from PySide6.QtCore import QPropertyAnimation, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QTextCursor
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
-    QTextEdit, QVBoxLayout, QWidget,
+    QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
+    QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -160,68 +160,6 @@ class FlowTimeline(QWidget):
         for i, row in enumerate(self._rows):
             fade = 1.0 if n <= 1 else i / (n - 1)
             row.set_opacity(_TL_MIN_OPACITY + (1.0 - _TL_MIN_OPACITY) * fade)
-
-
-class SubtitleOverlay(QFrame):
-    """字幕（tvOS 风）：无框半透明圆角块，纯文字。
-
-    与旧接口兼容：append_text / clear_text / set_status / closed。
-    定位由 StageContainer.resizeEvent 完成。
-    """
-
-    closed = Signal()
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("subtitleOverlay")
-        self.setFixedHeight(theme.SUBTITLE_HEIGHT)
-        self.setStyleSheet(
-            "QFrame#subtitleOverlay {"
-            f"  background: {theme.MATERIAL_LT};"
-            "  border: none;"
-            f"  border-radius: {theme.RADIUS}px;"
-            "}"
-        )
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 8, 10, 8)
-        layout.setSpacing(8)
-
-        self._text = QTextEdit()
-        self._text.setReadOnly(True)
-        self._text.setFrameStyle(QFrame.Shape.NoFrame)
-        self._text.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._text.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._text.setStyleSheet(
-            "QTextEdit { background: transparent; border: none;"
-            f"  color: {theme.TEXT_HI}; font-size: 14px; }}"
-        )
-        layout.addWidget(self._text, stretch=1)
-
-        close_btn = QPushButton("✕")
-        close_btn.setFixedSize(20, 20)
-        close_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: none;"
-            f"  color: {theme.TEXT_LO}; font-size: 12px; }}"
-            f"QPushButton:hover {{ color: {theme.TEXT_HI}; }}"
-        )
-        close_btn.clicked.connect(self.hide)
-        close_btn.clicked.connect(self.closed.emit)
-        layout.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignTop)
-
-    def append_text(self, delta: str) -> None:
-        cursor = self._text.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        cursor.insertText(delta)
-        scrollbar = self._text.verticalScrollBar()
-        if scrollbar:
-            scrollbar.setValue(scrollbar.maximum())
-
-    def clear_text(self) -> None:
-        self._text.clear()
-
-    def set_status(self, text: str) -> None:
-        self._text.setPlaceholderText(text or "")
 
 
 class StateGlyph(QLabel):

@@ -13,7 +13,7 @@ TEXT_MID = "rgba(255, 255, 255, 0.55)"     # 次级
 TEXT_LO = "rgba(255, 255, 255, 0.28)"      # 三级 / 空闲
 HAIRLINE = "rgba(255, 255, 255, 0.07)"     # 发丝分隔线
 MATERIAL = "rgba(26, 26, 30, 0.92)"        # 浮层材质（PiP）
-MATERIAL_LT = "rgba(16, 16, 20, 0.72)"     # 字幕材质
+MATERIAL_LT = "rgba(16, 16, 20, 0.72)"     # 浅色浮层材质
 IDLE_DOT = "#3a3a42"                       # 空闲指示点
 
 # ── Apple 系统色（dark mode 变体）────────────────────────────────
@@ -31,7 +31,6 @@ RADIUS = 12          # 浮层圆角
 RADIUS_SM = 8
 PIP_WIDTH = 280      # 画中画视觉小窗宽（16:9），与 RosterPanel 同宽对齐
 PIP_INSET = 16       # PiP 距舞台边缘
-SUBTITLE_HEIGHT = 72
 
 # ── 字体 ─────────────────────────────────────────────────────────
 # body 不指定 family：继承系统默认（macOS = SF / PingFang），最接近 Apple 原生

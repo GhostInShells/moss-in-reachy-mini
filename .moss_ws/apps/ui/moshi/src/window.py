@@ -7,11 +7,9 @@
     │                                       │PiP │ │ ← 视觉流悬浮小窗
     │              Stage（边到边）            └────┘ │
     │                                              │
-    │            ╌╌ 字幕（tvOS 风）╌╌               │
     └──────────────────────────────────────────────┘
 
-保留原有能力：Reflex 健康检查轮询、load_url / eval_js / subtitle API
-（与 main.py 完全兼容）。
+保留原有能力：Reflex 健康检查轮询、load_url / eval_js。
 
 独立预览：`uv run python -m src.window`；
 离屏截图：`QT_QPA_PLATFORM=offscreen uv run python -m src.window --grab out.png`。
@@ -26,7 +24,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtCore import (
-    QEasingCurve, QEvent, QPropertyAnimation, QTimer, Qt, QUrl, Signal,
+    QEasingCurve, QPropertyAnimation, QTimer, Qt, QUrl, Signal,
 )
 from PySide6.QtGui import QColor, QKeySequence, QPainterPath, QRegion, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
@@ -37,7 +35,7 @@ from .input_bar import InputBar
 from .panel_spec import DEFAULT_SLOTS, SlotKind, StreamSlot, slots_of
 from .regions import (
     AppRail, FlowTimeline, RailDivider, ShellButtons, StateGlyph,
-    SubtitleOverlay, TrafficLights,
+    TrafficLights,
 )
 from .roster import RosterPanel
 from .toolbox import ToolboxDrawer
@@ -189,14 +187,12 @@ class StageContainer(QWidget):
         self.roster = RosterPanel(self)
         self.shell_buttons = ShellButtons(self)
         self.timeline = FlowTimeline(slots, self)
-        self.subtitle = SubtitleOverlay(self)
         self.toolbox = ToolboxDrawer(self)
         self.input_bar = InputBar(self)
         self.shell_buttons.toolbox_requested.connect(self.toolbox.toggle)
         self.shell_buttons.input_requested.connect(self.input_bar.toggle)
         self.rail.items_changed.connect(self._position_rail)
         self.state_glyph.changed.connect(self._position_rail)
-        self.subtitle.installEventFilter(self)
 
     def _position_rail(self) -> None:
         # 右下列自下而上：功能钮 → app 名录 → 淡分割线（带 apps 短标）→ 状态铭文
@@ -243,14 +239,6 @@ class StageContainer(QWidget):
             self.toolbox.raise_()
         self._layout_overlays()
 
-    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt override)
-        # 字幕显隐变化时重排左下列，隐藏的不再占位
-        if obj is self.subtitle and event.type() in (
-            QEvent.Type.Show, QEvent.Type.Hide,
-        ):
-            self._layout_overlays()
-        return super().eventFilter(obj, event)
-
     def _layout_overlays(self) -> None:
         """左下列（时间线/字幕）+ 输入条 + 左上窗控灯布局，只给实际可见的浮层让位。"""
         # 窗控三灯：左上角悬浮
@@ -282,16 +270,6 @@ class StageContainer(QWidget):
 
         col_width = min(int(self.width() * 0.32), 460)
         bottom = self.height() - 20
-        # 字幕：左下角贴底（与时间线同列同宽）
-        self.subtitle.setGeometry(
-            theme.PIP_INSET,
-            self.height() - self.subtitle.height() - 20,
-            col_width,
-            self.subtitle.height(),
-        )
-        self.subtitle.raise_()
-        if self.subtitle.isVisible():
-            bottom -= self.subtitle.height() + 8
         # 输入条：底部居中悬浮，与左下列互不影响
         ib_width = min(int(self.width() * 0.62), 760)
         self.input_bar.setGeometry(
@@ -372,10 +350,6 @@ class MoshiWindow(QMainWindow):
         return self.stage.webview
 
     @property
-    def subtitle(self) -> SubtitleOverlay:
-        return self.stage.subtitle
-
-    @property
     def input_bar(self) -> InputBar:
         return self.stage.input_bar
 
@@ -439,18 +413,6 @@ class MoshiWindow(QMainWindow):
     def eval_js(self, code: str) -> None:
         self.webview.page().runJavaScript(code)
 
-    def show_subtitle(self) -> None:
-        self.subtitle.show()
-
-    def hide_subtitle(self) -> None:
-        self.subtitle.hide()
-
-    def toggle_subtitle(self) -> None:
-        if self.subtitle.isVisible():
-            self.subtitle.hide()
-        else:
-            self.subtitle.show()
-
     # ---- 无边框窗口的圆角遮罩 ----
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
@@ -486,7 +448,6 @@ def _run_demo() -> None:
         nonlocal step
         slot_id, delta = _DEMO_FEED[step % len(_DEMO_FEED)]
         window.feed_slot(slot_id, delta)
-        window.subtitle.append_text(delta)
         step += 1
 
     feeder = QTimer()
