@@ -21,9 +21,9 @@ def _patched_init(self, *args, **kwargs):
     self._start_app_lock = asyncio.Lock()
 
 
-async def _patched_start_app(self, app_fullname):
+async def _patched_start_app(self, app_fullname, argument=""):
     async with self._start_app_lock:
-        return await _original_start_app(self, app_fullname)
+        return await _original_start_app(self, app_fullname, argument)
 
 
 HostAppStore.__init__ = _patched_init
