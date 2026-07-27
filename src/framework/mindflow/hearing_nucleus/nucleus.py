@@ -215,7 +215,10 @@ class HearingNucleus(Nucleus):
                 topic.text[:50] if topic.text else "",
             )
 
-        # 收集 ambient context
+        # 收集 ambient context（先筛掉 stale）
+        self._nondeliberate_signals = [
+            s for s in self._nondeliberate_signals if not s.is_stale()
+        ]
         context: list[HearingTopic] = []
         for s in self._nondeliberate_signals:
             ambient_sig = HearingSignal.from_signal(s)
