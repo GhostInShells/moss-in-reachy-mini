@@ -15,7 +15,7 @@ from ghoshell_moss.core.concepts.errors import InterpretError
 from ghoshell_moss.core.concepts.interpreter import Interpretation
 from ghoshell_moss.core.concepts.shell import MOSShell
 from ghoshell_moss.contracts.logger import LoggerItf, get_moss_logger
-from ghoshell_moss.contracts.workspace import Workspace
+from ghoshell_moss.contracts.workspace import Storage, Workspace
 from ghoshell_moss.ghosts.atom import Atom, AtomMeta
 from ghoshell_moss.ghosts.atom._adapter import messages_to_parts
 from ghoshell_moss.message import Message
@@ -119,11 +119,11 @@ class LynnGhost(Atom):
         self._conversation = None
         # 打断执行记账 stash: moment_id → Interpretation
         self._interp_stash: dict[str, Interpretation] = {}
-        # ── Memento 记忆（LYNN_MEMORY_BACKEND=memento 时为主读写）──
+        # ── Cognitive/Memento 记忆；legacy 仅用于紧急回滚 ──
         # legacy 回滚开关下 Memento 完全旁路，走旧 ConversationStore。
         self._memory_backend = memory_backend()
         self._reflector = LynnReflector() if (
-            self._memory_backend == "memento" and memory_reflection_enabled()
+            self._memory_backend != "legacy" and memory_reflection_enabled()
         ) else None
         self._last_persisted_moment_id: str | None = None
         self._reflection_tasks: set[asyncio.Task] = set()
@@ -136,7 +136,6 @@ class LynnGhost(Atom):
             container_ref = container
 
             def _storage_factory() -> "Storage":
-                from ghoshell_moss.contracts.workspace import Storage as _Storage
                 ws = container_ref.force_fetch(Workspace)
                 return ws.runtime().sub_storage("debug_snapshots").sub_storage(meta_name)
 
@@ -240,7 +239,7 @@ class LynnGhost(Atom):
         两条路径都以 logos 为回合分割线: 无 logos 的 moment 被 buffer 进下一
         回合; previous_reaction_messages 与 executed_logos 缝合由框架完成。
         """
-        if self._memory_backend == "memento":
+        if self._memory_backend != "legacy":
             return self._memento_history()
         return self._legacy_history()
 
@@ -310,7 +309,7 @@ class LynnGhost(Atom):
         if text:
             pieces.append(text)
         logos = "\n".join(pieces)
-        if self._memory_backend == "memento":
+        if self._memory_backend != "legacy":
             memory = self._get_memory()
             stored = moment if moment.logos == logos else moment.model_copy(
                 update={"logos": logos}
@@ -329,7 +328,7 @@ class LynnGhost(Atom):
         # Atom 版统计内存 _history — Lynn 的历史在 Memento/ConversationStore,
         # _history 永远为空, 继承会让 inspect 恒报 history_turns=0.
         state: dict = {"system": self.system_prompt()}
-        if self._memory_backend == "memento":
+        if self._memory_backend != "legacy":
             state["memory"] = self._get_memory().inspect()
             state["reflection"] = {
                 "enabled": self._reflector is not None,
@@ -532,7 +531,7 @@ class LynnGhost(Atom):
                     tool_calls.append(part.tool_name)
                 elif isinstance(part, ThinkingPart):
                     thinking_parts += 1
-        if self._memory_backend == "memento":
+        if self._memory_backend != "legacy":
             snap = self._get_memory().inspect()
             turns_note = (
                 f"staging={snap['staging_count']} commits={snap['commit_count']}"
@@ -647,19 +646,21 @@ class LynnMeta(AtomMeta):
         return _default_thinking()
 
     def build_instruction_from_ioc(self, container: IoCContainer) -> str:
-        """soul/prompter 之上追加记忆纪律 (仅 memento 后端)。
+        """Append evidence discipline for cognitive and Memento backends.
 
         纪律替代任何输出后校验: 判断权在模型, 系统只保证证据可检索。
         """
         base = super().build_instruction_from_ioc(container)
-        if memory_backend() != "memento":
+        if memory_backend() == "legacy":
             return base
         discipline = (
-            "记忆纪律：你的全部经历都保存在 memento 轨迹里。回答涉及具体事实"
-            "（名字、代号、日期、约定等）时，若当前上下文没有明确可见的依据，"
-            "先用 <memento:search keyword=\"...\" /> 检索、必要时用 "
-            "<memento:show commit=\"...\" /> 展开原文核对再回答。"
+            "记忆纪律：Ground 是当前应持续关注的认知表面，Memento 是不可变的"
+            "经历证据。回答名字、偏好、日期、约定等具体事实时，若当前上下文"
+            "没有明确依据，先用 <memory:recall query=\"...\" /> 检索；必要时用 "
+            "<memory:evidence commit=\"...\" /> 展开原文核对。"
             "查不到就如实说记不起来了，不要编造。日常闲聊不需要检索。"
+            "用户明确说“记住、以后、下次、不要再、这是重点”时，系统会在该轮"
+            "完成后自动形成语义锚并提升到 Ground，不要调用旧 memory.refresh。"
         )
         return f"{base}\n{discipline}" if base else discipline
 

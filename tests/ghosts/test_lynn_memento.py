@@ -1,4 +1,4 @@
-"""Lynn Memento 记忆主路测试 (LYNN_MEMORY_BACKEND=memento, 默认后端).
+"""Lynn cognitive memory 主路测试 (默认 Memento v2 + Ground).
 
 覆盖 (对照 MOSShell Aurelius 上游回归的等价断言):
 - LynnMemory: 写入/mechanical commit/跨重开恢复/grep 检索/缺页展开
@@ -27,14 +27,16 @@ sys.path.insert(0, str(_ROOT / ".moss_ws" / "src"))
 
 from ghoshell_moss.core.blueprint.memento import Moment
 from ghoshell_moss.message import Message
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
+from pydantic_ai.messages import ModelRequest
 from pydantic_ai.models.function import FunctionModel
 
 from framework.apps.memory.lynn_memory import LynnMemory, sanitize_owner
+from framework.apps.memory.cognitive_ground import LynnGround
 from framework.apps.memory.lynn_memento_channel import (
     LynnReflector,
     lynn_memento_chan,
     memory_backend,
+    memory_ground_enabled,
 )
 
 from MOSS.ghosts.lynn import (
@@ -50,8 +52,9 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv(DEFAULT_THINKING_ENV, raising=False)
     monkeypatch.delenv(INTERLEAVED_ENV, raising=False)
     monkeypatch.delenv(FLASH_MODEL_ENV, raising=False)
-    monkeypatch.delenv("LYNN_MEMORY_BACKEND", raising=False)  # 默认即 memento
+    monkeypatch.delenv("LYNN_MEMORY_BACKEND", raising=False)  # 默认 cognitive
     monkeypatch.delenv("LYNN_MEMORY_OWNER", raising=False)
+    monkeypatch.setenv("LYNN_DEBUG_SNAPSHOT", "0")
     # 反思需要真模型凭据, 单测一律关闭 (反思逻辑单独直测 LynnMemory API)
     monkeypatch.setenv("LYNN_MEMORY_REFLECTION", "0")
 
@@ -74,10 +77,26 @@ class _FakeContainer:
         return value
 
 
+class _FailingGround:
+    def promote(self, **kwargs):
+        raise OSError("simulated ground write failure")
+
+    def inspect(self):
+        return {"entry_count": 0}
+
+
 def _memory(tmp_path, **kwargs) -> LynnMemory:
     defaults = dict(detail_n=8, summary_m=12, auto_commit_every=3)
     defaults.update(kwargs)
-    return LynnMemory(tmp_path / "memento", "lynn.anon.test", **defaults)
+    ground = defaults.pop(
+        "ground", LynnGround(tmp_path / "ground", "lynn.anon.test")
+    )
+    return LynnMemory(
+        tmp_path / "memento-v2",
+        "lynn.anon.test",
+        ground=ground,
+        **defaults,
+    )
 
 
 def _moment(text: str, logos: str = "") -> Moment:
@@ -120,12 +139,20 @@ def _history_text(history) -> str:
 
 
 class TestLynnMemory:
-    def test_default_backend_is_memento(self):
-        assert memory_backend() == "memento"
+    def test_default_backend_is_cognitive(self):
+        assert memory_backend() == "cognitive"
+        assert memory_ground_enabled() is True
+
+    def test_memento_and_explicit_ground_off_disable_ground(self, monkeypatch):
+        monkeypatch.setenv("LYNN_MEMORY_BACKEND", "memento")
+        assert memory_ground_enabled() is False
+        monkeypatch.setenv("LYNN_MEMORY_BACKEND", "cognitive")
+        monkeypatch.setenv("LYNN_MEMORY_GROUND", "0")
+        assert memory_ground_enabled() is False
 
     def test_roundtrip_and_mechanical_commit(self, tmp_path):
         m = _memory(tmp_path, auto_commit_every=2)
-        assert m.remember(_moment("我叫阿花", "记住啦")) is None
+        assert m.remember(_moment("今天聊到阿花", "记住啦")) is None
         commit = m.remember(_moment("暗号是猕猴桃", "收到"))
         assert commit is not None and commit.note.kind() == "mechanical"
         assert "阿花" in commit.summary()  # 保真摘录索引
@@ -138,7 +165,7 @@ class TestLynnMemory:
         m.close()
         m2 = _memory(tmp_path, auto_commit_every=2)
         assert m2.search("猕猴桃")
-        assert len(m2.branch.all_commits()) == 1
+        assert len(m2.branch.log()) == 1
         m2.close()
 
     def test_search_hits_frozen_and_staging_with_addresses(self, tmp_path):
@@ -169,12 +196,63 @@ class TestLynnMemory:
 
     def test_reflection_note_appends_without_touching_moment(self, tmp_path):
         m = _memory(tmp_path, auto_commit_every=1)
-        commit = m.remember(_moment("我喜欢短回答", "明白"))
+        commit = m.remember(_moment("今天聊到了回答长度", "明白"))
         assert [c.id for c in m.reflection_candidates()] == [commit.id]
         m.apply_reflection(commit.id, "用户偏好简洁回答。")
         assert m.reflection_candidates() == []  # by=memento-reflection 去重
-        assert "我喜欢短回答" in m.commit_transcript(commit.id, max_chars=500)
-        assert len(m.branch.notes(commit.id)) == 2  # 机械索引 + 反思, 旧版本可审计
+        assert "今天聊到了回答长度" in m.commit_transcript(commit.id, max_chars=500)
+        assert len(m.commit_notes(commit.id)) == 2  # 机械索引 + 反思, 旧版本可审计
+        assert m.inspect()["ground"]["categories"]["inbox"] == 1
+
+    @pytest.mark.parametrize(
+        ("statement", "category"),
+        [
+            ("我叫阿花", "biography"),
+            ("我喜欢短回答", "preferences"),
+            ("以后不要再重复确认", "commitments"),
+            ("下次回答先说结论", "commitments"),
+        ],
+    )
+    def test_direct_user_assertions_are_detected_without_xml_prefix(
+        self, tmp_path, statement, category
+    ):
+        m = _memory(tmp_path, auto_commit_every=99)
+        commit = m.remember(_moment(statement, "知道了"))
+        assert commit is not None and commit.note.kind() == "semantic"
+        assert m.inspect()["ground"]["categories"][category] == 1
+
+    def test_explicit_memory_commits_and_promotes_in_one_turn(self, tmp_path):
+        ground = LynnGround(tmp_path / "ground", "lynn.anon.test")
+        m = _memory(tmp_path, auto_commit_every=99, ground=ground)
+        commit = m.remember(_moment("请记住我喜欢简短回答", "知道了"))
+        assert commit is not None
+        assert commit.note.kind() == "semantic"
+        assert "user-asserted-memory" in commit.note.threads()
+        assert m.branch.staging() == []
+        ground_state = m.inspect()["ground"]
+        assert ground_state["categories"]["preferences"] == 1
+        assert "Memento-Ref" in (
+            tmp_path / "ground" / "memory" / "preferences.md"
+        ).read_text(encoding="utf-8")
+        assert ground.search("回答简短")[0].commit_id == commit.id
+
+    def test_failed_explicit_memory_is_witnessed_but_not_promoted(self, tmp_path):
+        m = _memory(tmp_path, auto_commit_every=0)
+        assert (
+            m.remember(
+                _moment("请记住我喜欢简短回答", "说到一半"),
+                threads=("failed",),
+            )
+            is None
+        )
+        assert m.inspect()["ground"]["entry_count"] == 0
+
+    def test_ground_failure_does_not_rollback_memento_commit(self, tmp_path):
+        m = _memory(tmp_path, auto_commit_every=99, ground=_FailingGround())
+        commit = m.remember(_moment("请记住我喜欢简短回答", "知道了"))
+        assert commit is not None
+        assert m.describe_commit(commit.id)
+        assert "simulated ground write failure" in m.inspect()["ground_errors"][0]
 
     def test_owner_sanitize(self):
         assert sanitize_owner("lynn", "anon", "mode:default/ghost lynn") == (
@@ -279,7 +357,7 @@ class TestArticulateMementoPersistence:
 class TestMementoChannelSurface:
     def test_retrieval_visible_and_observed_admin_hidden(self):
         cmds = lynn_memento_chan.main_state().own_commands()
-        for name in ("search", "show", "log"):
+        for name in ("recall", "evidence", "search", "show", "log"):
             meta = cmds[name].meta()
             assert meta.visible is True, name
             # 读以作答必须回灌下一轮 Re-Act, 否则模型检索后静默 (上游实测教训)
@@ -293,9 +371,9 @@ class TestMementoChannelSurface:
         m = _memory(tmp_path)
         ghost = _ghost(m)
         prompt = ghost.system_prompt()
-        assert "memento:search" in prompt and "记忆纪律" in prompt
+        assert "memory:recall" in prompt and "记忆纪律" in prompt
         monkeypatch.setenv("LYNN_MEMORY_BACKEND", "legacy")
-        assert "memento:search" not in ghost.system_prompt()
+        assert "memory:recall" not in ghost.system_prompt()
 
 
 # ── reflection thinking 配置 ───────────────────────────

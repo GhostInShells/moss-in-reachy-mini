@@ -19,8 +19,10 @@ from ghoshell_moss.host.providers.audio_player_provider import AudioPlayerProvid
 from ghoshell_moss.core.resources.memory_registry import InMemoryResourceRegistryProvider
 from ghoshell_moss.host.fractal.zenoh_fractal import ZenohFractalHubProvider, ZenohFractalCellContractProvider
 
-from framework.apps.memory.storage_memory import SimpleMemoryProvider
-from framework.apps.memory.lynn_memento_channel import LynnMemoryProvider
+from framework.apps.memory.lynn_memento_channel import (
+    LynnGroundProvider,
+    LynnMemoryProvider,
+)
 from framework.audio import PatchedTTSSpeechProvider
 from framework.apps.volc_websearch import VolcWebsearchProvider
 from framework.macro.repository import MacroRepositoryProvider
@@ -53,8 +55,13 @@ fractal_hub_provider = ZenohFractalHubProvider()
 fractal_node_provider = ZenohFractalCellContractProvider()
 
 # ===== project
-memory_provider = SimpleMemoryProvider()
-# Lynn 的 Memento 轨迹记忆 (LYNN_MEMORY_BACKEND=memento 时为对话主读写)
+# 旧 Storage Memory 源码有意作为历史孤岛保留。本 manifest 既不导入也不声明
+# SimpleMemoryProvider，因此运行时无法构造或读取它。若在 Memento 旁重新暴露其
+# 覆盖式 API，会让模型同时面对两套相互矛盾的记忆语义。
+#
+# TODO(moss-main-rejoin): Reachy 升级到 MOSShell 主线后，使用上游 ghost_home
+# Ground/Memento 正式装配替换这两个临时 Provider。
+lynn_ground_provider = LynnGroundProvider()
 lynn_memory_provider = LynnMemoryProvider()
 websearch_provider = VolcWebsearchProvider()
 macro_repository_provider = MacroRepositoryProvider()

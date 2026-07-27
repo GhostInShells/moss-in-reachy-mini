@@ -32,7 +32,10 @@ _DEFAULT_MAX = 200
 
 
 def snapshots_enabled() -> bool:
-    return os.environ.get(_ENV, "1").strip() == "1"
+    # Full request/response snapshots may contain private conversation data
+    # and require a Workspace storage binding. Keep the documented opt-in
+    # contract: only an explicit `LYNN_DEBUG_SNAPSHOT=1` enables persistence.
+    return os.environ.get(_ENV, "0").strip() == "1"
 
 
 # ── pydantic-ai 消息序列化 ──────────────────────────────

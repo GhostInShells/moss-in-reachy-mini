@@ -1,13 +1,14 @@
 ---
 title: Lynn Memento 记忆集成
-status: completed
+status: in-progress
 priority: P1
 created: 2026-07-19
-updated: 2026-07-19
+updated: 2026-07-25
 depends: []
 milestone:
 description: >-
-  Lynn 接入 MOSShell Aurelius 风格 Memento 轨迹记忆、检索纪律和异步反思旁路。
+  Lynn 接入 Memento v2 证据记忆、Ground 认知表面、统一 Memory Channel
+  和 Moshi Project Ground，并保留未来回合 MOSShell 主线的边界。
 ---
 
 # Lynn Memento 记忆集成测试方案
@@ -236,3 +237,67 @@ vendored 层（`src/framework/apps/memory/memento/`）逐字来自 MOSShell
 `moss.moment/v1`——将来 wheel 升级到内置 memento 的版本时，删除 vendored 包、
 改回上游 import，**磁盘数据无需迁移**。适配层（`lynn_memory.py`）与上游
 `AureliusMemory` 保持同构，便于日后 Lynn 直接基于 Aurelius 重构。
+
+## 9. 2026-07-25：从轨迹记忆演进为 Memory + Ground
+
+本 workstream 没有另开新 feature。原因是本轮仍在解决同一个问题：Lynn 如何把
+对话经历变成可靠、可核验、可持续使用的记忆。变化是原来的 Memento-only
+最小切片扩展成了完整但克制的认知链：
+
+```text
+对话 Moment
+  -> Memento v2：不可变证据、semantic/mechanical commit、稳定引用
+  -> MemoryIntent：只识别用户明确要求记住的强信号
+  -> Ground：当前认知表面和可重建 Markdown 投影
+  -> memory Channel：recall 先查 Ground，evidence 再回查 Memento
+```
+
+### 关键决策
+
+1. 模型只看到一个 `memory` Channel。Ground 与 Memento 是同一记忆能力的认知面
+   和证据面，不应暴露成两套相互竞争的模型入口。
+2. 旧 Storage Memory 源码保留为不可达孤岛，但 manifest 不再装配，不读取旧数据，
+   也不提供迁移器。
+3. 用户明确记忆在当前完成帧立即形成 semantic commit，解决“要重复几次才挂上”
+   的问题；被打断帧只进入证据层，不提升为已确认事实。
+4. Ground 写失败不得回滚 Memento，也不得把已完成对话变成失败回合。
+5. 当前七类 Markdown 是 Lynn 的产品投影，不是 Ground 协议，更不是已经被理论
+   证明的最优记忆本体。分类论证与演进边界见
+   `discuss/2026-07-25-ground-taxonomy-and-bitter-lesson.md`。
+6. Moshi 的课程状态进入独立 Project Ground，不默认污染 Lynn 的个人长期 Ground。
+7. Reachy 兼容代码中的迁移边界和短期硬编码均使用中文
+   `TODO(moss-main-rejoin)` / `TODO(bitter-lesson)` 标注。
+
+### 设计索引
+
+- `design/memory-ground-architecture.md`：运行链路、数据不变量、文件布局和主线回合边界。
+- `discuss/2026-07-25-ground-taxonomy-and-bitter-lesson.md`：为什么当前是七类、
+  2 到 9 类的比较，以及为什么长期不应追求一个固定“最佳类别数”。
+
+### 当前状态
+
+实现已位于 `codex/lynn-memory-ground` 隔离工作树并通过 Ghost 与 Moshi 回归。
+在人工 Memory 验收和合入 `dev` 前，状态保持 `in-progress`。功能提交必须同时
+包含本 FEATURE.md 及其 discuss/design/test 文档；人工验收与合入完成后再改为
+`completed`。
+
+### 2026-07-25 dev 基线复核
+
+远端 `origin/dev` 的最新提交为
+`cb57bdbac99822bc22ad475b50898a4da5c324cf`。功能工作树的 merge-base 精确等于该
+提交，功能提交位于其上，因此不需要额外 rebase 或冲突解决。原仓库本地 `dev` 此前停在
+`c9601784`，已纯 fast-forward 121 个提交到同一基线；原仓库未跟踪的
+`.claude/settings.json`、`.trae/` 和旧 Memento JSON 数据均未删除或覆盖。
+
+基线复核后重新执行：
+
+```text
+tests/ghosts:                 62 passed
+Moshi tests:                  74 passed
+Memory/Ground core Ruff:      passed
+git diff --check:             passed
+```
+
+完整人工测试手册：
+
+`test/2026-07-25-lynn-memory-manual-test-guide.md`

@@ -1,9 +1,8 @@
-"""Lynn Memento 记忆的装配面：env 配置、IoC Provider、CTML channel 与反思器。
+"""Lynn's unified Memory channel: Memento evidence plus Ground context.
 
 配置遵循 Lynn 的环境变量惯例（与 LYNN_DEFAULT_THINKING 等同族）：
 
-- ``LYNN_MEMORY_BACKEND``    memento（默认）| legacy——回滚开关，legacy 走旧
-  LocalConversationStore 主读写，Memento 完全旁路；
+- ``LYNN_MEMORY_BACKEND``    cognitive（默认）| memento | legacy；
 - ``LYNN_MEMORY_DETAIL_N``   模型上下文保留的最近完整帧数（默认 8）；
 - ``LYNN_MEMORY_SUMMARY_M``  进入上下文的早期 commit 摘要数（默认 12，有界——
   不采用上游曾经的 -1 无界默认）；
@@ -12,16 +11,18 @@
   未配置则退化主模型，thinking 与主流程同款 adaptive 配置）；
 - ``LYNN_MEMORY_OWNER``      显式 owner 覆盖（默认 lynn.anon.{session_scope}）。
 
-CTML 面挂载为 ``memento`` channel：search/show/log 对模型可见且
-always_observe（"读以作答"必须回灌下一轮，否则模型检索后静默——上游实测教训）；
-commit/reinterpret/reflect/inspect 为人工运维面，对模型隐藏。
+CTML 面只挂载一个 ``memory`` channel：Ground recall 和 Memento evidence
+共享一个语义入口。旧 Storage Memory 不再是模型写入口。
 不提供 fork/switch（评审文档：分叉需要显式产品动作）。
+
+TODO(moss-main-rejoin): Reachy 升级到 MOSShell 主线后，应使用 ghost_home Ground
+与 Memento 的正式装配替换这些临时 Provider 和 channel 生命周期钩子。
 """
 
 import os
 
 from ghoshell_container import INSTANCE, IoCContainer, Provider
-from ghoshell_moss import new_channel
+from ghoshell_moss import Message, Text, new_channel
 from ghoshell_moss.contracts import Workspace
 from ghoshell_moss.contracts.logger import get_moss_logger
 from ghoshell_moss.core import CommandUtil
@@ -29,13 +30,17 @@ from ghoshell_moss.core.blueprint.session import Session
 
 from framework.apps.memory.lynn_thinking import default_model_settings, default_thinking
 
+from .cognitive_ground import LynnGround
 from .lynn_memory import LynnMemory, sanitize_owner
 
 __all__ = [
+    "LynnGroundProvider",
     "LynnMemoryProvider",
     "LynnReflector",
     "lynn_memento_chan",
     "memory_backend",
+    "memory_chan",
+    "memory_ground_enabled",
     "memory_reflection_enabled",
 ]
 
@@ -45,6 +50,7 @@ SUMMARY_M_ENV = "LYNN_MEMORY_SUMMARY_M"
 AUTO_COMMIT_ENV = "LYNN_MEMORY_AUTO_COMMIT_EVERY"
 REFLECTION_ENV = "LYNN_MEMORY_REFLECTION"
 OWNER_ENV = "LYNN_MEMORY_OWNER"
+GROUND_ENV = "LYNN_MEMORY_GROUND"
 
 _REFLECTION_MAX_SUMMARY_CHARS = 300
 _REFLECTION_MAX_SOURCE_CHARS = 9000
@@ -52,20 +58,30 @@ _REFLECTION_STARTUP_LIMIT = 8
 
 
 def memory_backend() -> str:
-    """memento（默认）或 legacy。非法值按 memento 处理并告警。"""
+    """Select the cognitive default or an explicit rollback mode."""
     value = os.environ.get(BACKEND_ENV, "").strip().lower()
-    if value in ("", "memento"):
-        return "memento"
-    if value == "legacy":
-        return "legacy"
+    if value in ("", "cognitive"):
+        return "cognitive"
+    if value in ("memento", "legacy"):
+        return value
     get_moss_logger().warning(
-        "[lynn memory] %s=%r is not memento/legacy — treated as memento", BACKEND_ENV, value
+        "[lynn memory] %s=%r is not cognitive/memento/legacy — treated as cognitive",
+        BACKEND_ENV,
+        value,
     )
-    return "memento"
+    return "cognitive"
 
 
 def memory_reflection_enabled() -> bool:
     return os.environ.get(REFLECTION_ENV, "").strip().lower() not in ("0", "false", "off", "no")
+
+
+def memory_ground_enabled() -> bool:
+    return (
+        memory_backend() == "cognitive"
+        and os.environ.get(GROUND_ENV, "").strip().lower()
+        not in ("0", "false", "off", "no")
+    )
 
 
 def _env_int(name: str, default: int) -> int:
@@ -81,8 +97,34 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _owner(con: IoCContainer) -> str:
+    session = con.force_fetch(Session)
+    return os.environ.get(OWNER_ENV, "").strip() or sanitize_owner(
+        "lynn", "anon", session.session_scope
+    )
+
+
+class LynnGroundProvider(Provider[LynnGround]):
+    """Per-owner Ground singleton under runtime/grounds/lynn."""
+
+    def singleton(self) -> bool:
+        return True
+
+    def factory(self, con: IoCContainer) -> INSTANCE:
+        ws = con.force_fetch(Workspace)
+        owner = _owner(con)
+        root = (
+            ws.runtime()
+            .sub_storage("grounds")
+            .sub_storage("lynn")
+            .sub_storage(owner)
+            .abspath()
+        )
+        return LynnGround(root, owner)
+
+
 class LynnMemoryProvider(Provider[LynnMemory]):
-    """单例：root = .moss_ws/runtime/memento/，owner = lynn.anon.{session_scope}。
+    """Memento v2 singleton under runtime/memento-v2.
 
     同一 (root, owner) 只允许一个写者；channel 命令与 LynnGhost 共享本单例，
     进程内并发由 LynnMemory 的 RLock 串行化。
@@ -93,10 +135,12 @@ class LynnMemoryProvider(Provider[LynnMemory]):
 
     def factory(self, con: IoCContainer) -> INSTANCE:
         ws = con.force_fetch(Workspace)
-        session = con.force_fetch(Session)
-        root = ws.runtime().sub_storage("memento").abspath()
-        owner = os.environ.get(OWNER_ENV, "").strip() or sanitize_owner(
-            "lynn", "anon", session.session_scope
+        root = ws.runtime().sub_storage("memento-v2").abspath()
+        owner = _owner(con)
+        ground = (
+            con.force_fetch(LynnGround)
+            if memory_ground_enabled()
+            else None
         )
         return LynnMemory(
             root,
@@ -104,49 +148,79 @@ class LynnMemoryProvider(Provider[LynnMemory]):
             detail_n=max(1, _env_int(DETAIL_N_ENV, 8)),
             summary_m=max(-1, _env_int(SUMMARY_M_ENV, 12)),
             auto_commit_every=max(0, _env_int(AUTO_COMMIT_ENV, 3)),
+            ground=ground,
         )
 
 
 # ── CTML 控制面 ────────────────────────────────────────────
 
-lynn_memento_chan = new_channel(
-    name="memento",
+memory_chan = new_channel(
+    name="memory",
     description=(
-        "Lynn 的长期记忆轨迹。过去发生的一切都可用 search 逐字检索、show 展开原文核对。"
-        "回答具体事实前若上下文不明确可见，先查证再作答。"
+        "Lynn 的统一记忆：Ground 保持当前重点，Memento 保存原始经历。"
+        "回答个人事实、偏好、名字、日期或约定前，依据不足时先 recall，"
+        "必要时 evidence 展开原文。"
     ),
 )
+# 为尚未改用统一入口的模块保留兼容导入名；它与 memory_chan 是同一个对象，
+# 并不是第二套记忆模型。
+lynn_memento_chan = memory_chan
 
 
-@lynn_memento_chan.build.command(always_observe=True)
+@memory_chan.build.command(always_observe=True)
+def recall(query: str, limit: int = 12) -> dict:
+    """先查当前认知场，再查原始轨迹；返回的 commit/moment 是稳定证据地址。"""
+    memory = CommandUtil.get_contract(LynnMemory)
+    ground_hits = []
+    if memory_ground_enabled():
+        ground = CommandUtil.get_contract(LynnGround)
+        ground_hits = [
+            hit.model_dump(mode="json") for hit in ground.search(query, limit=limit)
+        ]
+    return {
+        "ground": ground_hits,
+        "memento": [
+            hit.model_dump(mode="json") for hit in memory.search(query, limit=limit)
+        ],
+    }
+
+
+@memory_chan.build.command(always_observe=True)
 def search(keyword: str, limit: int = 20) -> list[dict]:
-    """在记忆轨迹里逐字检索关键词，返回命中的稳定地址（commit/moment）与片段。"""
+    """兼容入口：在 Memento 原始轨迹中逐字检索。新调用优先使用 recall。"""
     memory = CommandUtil.get_contract(LynnMemory)
     return [hit.model_dump(mode="json") for hit in memory.search(keyword, limit=limit)]
 
 
-@lynn_memento_chan.build.command(always_observe=True)
-def show(commit: str) -> str:
-    """按 commit 序号或唯一 id 前缀展开冻结的原始回合，逐字取回证据。"""
+@memory_chan.build.command(always_observe=True)
+def evidence(commit: str) -> str:
+    """展开冻结的原始回合，核对 Ground 结论对应的证据。"""
     memory = CommandUtil.get_contract(LynnMemory)
     return memory.describe_commit(commit)
 
 
-@lynn_memento_chan.build.command(always_observe=True)
+@memory_chan.build.command(always_observe=True)
+def show(commit: str) -> str:
+    """兼容入口：等价于 evidence。"""
+    memory = CommandUtil.get_contract(LynnMemory)
+    return memory.describe_commit(commit)
+
+
+@memory_chan.build.command(always_observe=True)
 def log() -> str:
     """列出记忆时间线的 commit 锚点和当前释义，像 git log。"""
     memory = CommandUtil.get_contract(LynnMemory)
     return memory.commit_log()
 
 
-@lynn_memento_chan.build.command(visible=False)
+@memory_chan.build.command(visible=False)
 def inspect() -> dict:
     """查看当前分支、暂存区、commit 与反思追赶状态（人工运维面）。"""
     memory = CommandUtil.get_contract(LynnMemory)
     return memory.inspect()
 
 
-@lynn_memento_chan.build.command(visible=False)
+@memory_chan.build.command(visible=False)
 def commit(summary: str) -> str:
     """把当前 staging 显式冻结为 semantic commit；summary 不能为空（人工运维面）。"""
     memory = CommandUtil.get_contract(LynnMemory)
@@ -154,12 +228,29 @@ def commit(summary: str) -> str:
     return f"semantic commit seq={view.seq} id={view.id}"
 
 
-@lynn_memento_chan.build.command(visible=False)
+@memory_chan.build.command(visible=False)
 def reinterpret(commit_token: str, summary: str) -> str:
     """人工追加某 commit 的新释义；原始回合和旧 note 保留（人工运维面）。"""
     memory = CommandUtil.get_contract(LynnMemory)
     view = memory.reinterpret(commit_token, summary)
     return f"reinterpreted seq={view.seq} id={view.id}"
+
+
+@memory_chan.build.context_messages
+async def cognitive_ground_context() -> list[Message]:
+    """把有界的 ghost_home Ground 注入为当前认知表面。"""
+    # TODO(bitter-lesson): 当前适配器在每一轮都渲染 Lynn 的全部固定分类 pin，
+    # 以保证行为可预测。长期应由通用检索机制按任务装配 Ground 帧，同时继续以
+    # Memento 作为证据源，并保持 Ground 投影可重建。
+    if not memory_ground_enabled():
+        return []
+    ground = CommandUtil.get_contract(LynnGround)
+    chain = await ground.chain_text()
+    frame = await ground.frame()
+    content = "\n\n".join(part for part in (chain, frame) if part.strip())
+    if not content:
+        return []
+    return [Message.new("lynn_cognitive_ground").with_content(Text(text=content))]
 
 
 # ── 反思器 ────────────────────────────────────────────────
