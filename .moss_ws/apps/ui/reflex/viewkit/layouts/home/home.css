@@ -43,7 +43,7 @@
 .home-topbar {
   position: absolute;
   top: 0; left: 0; right: 0;
-  padding: 22px 30px;
+  padding: 38px 30px 22px;
   z-index: 5;
   pointer-events: none;
 }
@@ -64,7 +64,7 @@
   width: 8px; height: 8px;
   border-radius: 50%;
   background: #8896ff;
-  margin-right: 4px;
+  margin-right: 6px;
   transition: background 0.4s;
 }
 .home-mood-text {

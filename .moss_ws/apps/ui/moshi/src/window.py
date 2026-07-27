@@ -227,7 +227,7 @@ class StageContainer(QWidget):
         super().resizeEvent(event)
         # PiP 右上角竖排
         x = self.width() - theme.PIP_WIDTH - theme.PIP_INSET
-        y = theme.PIP_INSET
+        y = theme.PIP_INSET + 40
         for pip in self.pips.values():
             pip.move(x, y)
             pip.raise_()

@@ -49,14 +49,21 @@ def pane_glyph(pane) -> rx.Component:
 
 
 def topbar(cls) -> rx.Component:
-    return rx.hstack(
-        rx.text("MOSS · HOME", class_name="home-eyebrow"),
-        rx.text("", id="home-clock", class_name="home-clock"),
-        rx.spacer(),
-        rx.box(id="home-mood-dot", class_name="home-mood-dot"),
-        rx.text(cls.orb_mood, class_name="home-mood-text"),
+    return rx.vstack(
+        rx.hstack(
+            rx.text("MOSS · HOME", class_name="home-eyebrow"),
+            rx.text("", id="home-clock", class_name="home-clock"),
+            rx.spacer(),
+            align="center",
+        ),
+        rx.hstack(
+            rx.box(id="home-mood-dot", class_name="home-mood-dot"),
+            rx.text(cls.orb_mood, class_name="home-mood-text"),
+            rx.spacer(),
+            align="center",
+        ),
         class_name="home-topbar",
-        align="center",
+        spacing="1",
     )
 
 

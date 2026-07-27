@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 30;
+  var VER = 34;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -83,11 +83,10 @@
   // 算相位,速度微变会被大 t 放大成相位乱跳(状态切换期球径抽搐的根因)。
   var lastNow = 0, bphase = 0, cometPh = 0;
 
-  // ── 性能探针（优化前后对比用；稳定后删）──
-  var _perfSamples = [];                 // 最近 N 帧耗时(ms)
-  var _perfFps = 0;                      // 滚动均帧
-  var _perfMs = 0;                       // 滚动均耗时
-  var _perfCanvasPx = '';                // canvas 物理像素量
+  var _perfSamples = [];
+  var _perfFps = 0;
+  var _perfMs = 0;
+  var _perfCanvasPx = '';
 
   var dust = [];
   for (var i = 0; i < MAX_DUST; i++) {
@@ -474,16 +473,16 @@
     tickChart();
   }
 
-  // ── 性能探针显示 ──
   function _tickPerf() {
     var el = document.getElementById('home-perf');
     if (!el) {
       el = document.createElement('span');
       el.id = 'home-perf';
-      el.style.cssText = 'margin-left:14px;font-size:10px;letter-spacing:0.1em;' +
-        'color:rgba(160,168,230,0.55);font-variant-numeric:tabular-nums;';
-      var bar = document.querySelector('.home-topbar');
-      if (bar) bar.appendChild(el);
+      el.style.cssText = 'position:fixed;top:38px;right:30px;z-index:10;' +
+        'font-size:10px;letter-spacing:0.1em;' +
+        'color:rgba(160,168,230,0.55);font-variant-numeric:tabular-nums;' +
+        'pointer-events:none;';
+      document.body.appendChild(el);
     }
     if (el) {
       el.textContent = _perfFps.toFixed(0) + 'fps ' + _perfMs.toFixed(1) + 'ms ' + _perfCanvasPx;
