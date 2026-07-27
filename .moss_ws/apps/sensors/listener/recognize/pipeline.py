@@ -62,7 +62,7 @@ class HearingPipeline:
         self._session = session
         self._source = source
         self._gate = gate
-        self._force_nondeliberate = force_nondeliberate
+        self.force_nondeliberate = force_nondeliberate
         self._stale_seconds = config.stale_seconds
         self._silence_timeout = config.silence_timeout
         self._attribution_timeout = config.attribution_timeout
@@ -72,7 +72,7 @@ class HearingPipeline:
 
     def _deliberate(self) -> bool:
         """当前闸门是否视为主动发言。ambient 管线永不视为主动。"""
-        if self._force_nondeliberate:
+        if self.force_nondeliberate:
             return False
         return self._gate.is_open
 

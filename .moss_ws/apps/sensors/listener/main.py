@@ -157,34 +157,40 @@ async def main(matrix: Matrix) -> None:
         listener_cfg.deliberate_mode, gate.state,
     )
 
-    # -- 装配: 从 cache 探测就位音频源, 每个 source 一条 pipeline --
+    # -- 装配: 动态感知音频源上线/下线, 每个 source 一条 pipeline --
     _SOURCE_CACHE_KEYS: dict[str, str] = {
         "apps/sensors/audio_capture/online": "mac",
         "apps/bodies/reachy_mini/online": "reachy_mini",
     }
-    cache = matrix.session.cache
-    sources: list[str] = []
-    for cache_key, source_name in _SOURCE_CACHE_KEYS.items():
-        if cache.get(cache_key) is not None:
-            sources.append(source_name)
-    if not sources:
-        base_logger.warning("No audio sources detected via cache")
-    base_logger.info("Detected audio sources: %s", sources)
-
-    # primary 源的 source name 是 "mac"（来自 audio_capture 私有麦），
-    # 其他源（如 "reachy_mini" 板载麦）是 ambient。
+    # primary 源是 "mac"（来自 audio_capture 私有麦），其他源是 ambient。
     # 仅当多源并存时，ambient 源才强制 non-deliberate；单源时它自己就是主源，正常读 gate。
-    _primary_source = _SOURCE_CACHE_KEYS.get("apps/sensors/audio_capture/online", "mac")
-    _multi_source = len(sources) > 1
+    _PRIMARY_SOURCE = "mac"
+    _POLL_INTERVAL = 2.0
 
-    pipelines: list[HearingPipeline] = []
-    for source in sources:
-        logger = _SourcePrefixLogger(base_logger, {"source": source})
+    cache = matrix.session.cache
+    pipelines: dict[str, HearingPipeline] = {}
+    tasks: dict[str, asyncio.Task] = {}
+
+    def _detect_sources() -> set[str]:
+        sources: set[str] = set()
+        for cache_key, source_name in _SOURCE_CACHE_KEYS.items():
+            if cache.get(cache_key) is not None:
+                sources.add(source_name)
+        return sources
+
+    def _update_nondeliberate() -> None:
+        multi = len(pipelines) > 1
+        for src, p in pipelines.items():
+            p.force_nondeliberate = (multi and src != _PRIMARY_SOURCE)
+
+    async def _add_source(source: str) -> None:
+        base_logger.info("Audio source coming online: %s", source)
+        p_logger = _SourcePrefixLogger(base_logger, {"source": source})
         asr = _create_asr_backend(
             backend=listener_cfg.asr_backend.strip().lower(),
             cfg_store=cfg_store,
             hotwords=hotwords,
-            logger=logger,
+            logger=p_logger,
         )
         pipeline = HearingPipeline(
             asr=asr,
@@ -197,18 +203,65 @@ async def main(matrix: Matrix) -> None:
             transport=SourceAudioTransport(matrix=matrix, source_name=source),
             session=matrix.session,
             gate=gate,
-            force_nondeliberate=(_multi_source and source != _primary_source),
-            logger=logger,
+            force_nondeliberate=False,
+            logger=p_logger,
         )
         await pipeline.start()
-        pipelines.append(pipeline)
+        pipelines[source] = pipeline
+        tasks[source] = asyncio.create_task(_run_pipeline(source, pipeline))
+        _update_nondeliberate()
+        base_logger.info("Audio source online: %s (total: %d)", source, len(pipelines))
 
-    # -- 运行: 所有 pipeline 并发 run --
+    async def _remove_source(source: str) -> None:
+        base_logger.info("Audio source going offline: %s", source)
+        task = tasks.pop(source, None)
+        pipeline = pipelines.pop(source, None)
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        if pipeline is not None:
+            await pipeline.stop()
+        _update_nondeliberate()
+        base_logger.info("Audio source offline: %s (total: %d)", source, len(pipelines))
+
+    async def _run_pipeline(source: str, pipeline: HearingPipeline) -> None:
+        try:
+            await pipeline.run()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            base_logger.exception("Pipeline %s exited unexpectedly", source)
+
+    async def _watch_sources() -> None:
+        while True:
+            current = _detect_sources()
+            active = set(pipelines.keys())
+
+            for src in current - active:
+                await _add_source(src)
+
+            for src in active - current:
+                await _remove_source(src)
+
+            # 清理崩溃的 pipeline task
+            for src in list(tasks):
+                task = tasks[src]
+                if task.done():
+                    exc = task.exception()
+                    if exc is not None:
+                        base_logger.error("Pipeline %s crashed: %s", src, exc)
+                    await _remove_source(src)
+
+            await asyncio.sleep(_POLL_INTERVAL)
+
     try:
-        await asyncio.gather(*(p.run() for p in pipelines))
+        await _watch_sources()
     finally:
-        for p in pipelines:
-            await p.stop()
+        for src in list(pipelines):
+            await _remove_source(src)
         gate.stop()
     base_logger.info("Listener app stopped")
 
