@@ -29,7 +29,7 @@ import dotenv
 
 from ghoshell_moss.contracts.asr import ASR
 from ghoshell_moss.contracts.configs import YamlConfigStore
-from ghoshell_moss.core.blueprint.matrix import Matrix
+from ghoshell_moss.core.blueprint.matrix import CellType, Matrix
 
 from recognize.backends import (
     ContextualVolcengineASR,
@@ -120,14 +120,24 @@ async def main(matrix: Matrix) -> None:
     identity_service = IdentityService(profile_store, registry=person_registry)
 
     # -- hotwords --
-    hotwords: list[str] = []
+    person_names: list[str] = []
     for ref in person_registry.list(enabled_only=True):
         name = identity_service.resolve_name(ref.person_id)
         if name:
-            hotwords.append(name)
-    hotwords.extend(cfg_store.get(AsrHotwordsConfig).words)
-    hotwords = list(dict.fromkeys(hotwords))
-    base_logger.info("Hotwords (%d): %s", len(hotwords), ", ".join(hotwords))
+            person_names.append(name)
+    config_words = cfg_store.get(AsrHotwordsConfig).words
+    app_names: list[str] = []
+    for cell in matrix.list_cells().values():
+        if cell.type == CellType.app:
+            app_names.append(cell.name.split("/")[-1])
+    hotwords = list(dict.fromkeys(person_names + config_words + app_names))
+    base_logger.info(
+        "Hotwords: %d total (persons=%d, config=%d, apps=%d)",
+        len(hotwords), len(person_names), len(config_words), len(app_names),
+    )
+    base_logger.info("  persons: %s", ", ".join(person_names))
+    base_logger.info("  config:  %s", ", ".join(config_words))
+    base_logger.info("  apps:    %s", ", ".join(app_names))
 
     # -- ECAPA --
     speaker_model_dir = (
