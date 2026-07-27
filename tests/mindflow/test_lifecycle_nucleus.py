@@ -1,4 +1,4 @@
-"""LifecycleNucleus 单测: woke → impulse + 事件情境注入 / config 热改 / 未知 kind。"""
+"""LifecycleNucleus tests: woke signal construction / pure translation / event facts / queue."""
 import asyncio
 from pathlib import Path
 
@@ -10,15 +10,15 @@ from framework.mindflow.lifecycle_nucleus import (
     _fact_boot_anomaly,
     _fact_sleep_gap,
     _write_last_alive,
-    LifecycleConfig,
     LifecycleNucleus,
     LifecycleSignal,
+    WokeConfig,
 )
 from ghoshell_moss.core.blueprint.mindflow import ChallengeMode, Signal
 
 
 class _FakeBus:
-    """记录 signal_broadcast / impulse_notify 调用的假总线。"""
+    """Records signal_broadcast / impulse_notify calls."""
 
     def __init__(self):
         self.signals: list = []
@@ -31,20 +31,17 @@ class _FakeBus:
         self.impulses.append(impulse)
 
 
-def _nucleus(
-    config: LifecycleConfig | None = None,
-    last_alive_file: Path | None = None,
-):
-    """创建接线好的 LifecycleNucleus,用假总线收集 impulse。"""
+def _nucleus(config=None, last_alive_file=None):
+    """Create a wired LifecycleNucleus with a fake bus collecting impulses."""
     if config is None:
-        config = LifecycleConfig()
+        config = WokeConfig()
     notified: list = []
     n = LifecycleNucleus(config=config, last_alive_file=last_alive_file)
     n.with_bus(signal_broadcast=lambda s: None, impulse_notify=notified.append)
     return n, notified
 
 
-async def _enter(n: LifecycleNucleus, bus: _FakeBus | None = None):
+async def _enter(n, bus=None):
     if bus is None:
         bus = _FakeBus()
     n.with_bus(bus.broadcast, bus.notify)
@@ -53,30 +50,110 @@ async def _enter(n: LifecycleNucleus, bus: _FakeBus | None = None):
 
 
 # =====================================================================
-# woke → impulse(含事件情境注入)
+# Signal → Impulse (pure translation)
 # =====================================================================
 
 
 @pytest.mark.asyncio
-async def test_woke_produces_thinking_impulse():
-    """woke 信号 → complete 思考 impulse,带 hint,不走 logos。messages 可为空(动态事实全空时 hint 已说明苏醒)。"""
+async def test_signal_produces_impulse():
+    """Any lifecycle signal — with hint, messages, description — produces an impulse."""
     n, notified = _nucleus()
     n._is_running = True
-    n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
+    n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal(
+        "醒了。",
+        hint="自然地打个招呼",
+        description="test woke",
+    ))
     assert len(notified) == 1
     imp = notified[0]
     assert imp.complete
-    assert imp.hint
-    assert "苏醒" in imp.hint if isinstance(imp.hint, str) else any("苏醒" in h for h in imp.hint)
-    assert imp.logos == "", "生命周期核不发固定词池 logos"
-    assert imp.mode in ("", ChallengeMode.default.value)
+    assert imp.hint == "自然地打个招呼"
     assert imp.source == LifecycleNucleus.NAME
+    assert imp.description == "test woke"
+    assert imp.mode in ("", ChallengeMode.default.value)
     assert n.peek() is imp
 
 
 @pytest.mark.asyncio
-async def test_fact_includes_event_context(tmp_path):
-    """impulse 的 fact 包含事件事实(sleep_gap),不含稳态环境事实(时间/日期已拆入 environment_channel)。"""
+async def test_unknown_kind_passes_through():
+    """Kinds not known to the nucleus (e.g. 'bored') pass through unchanged."""
+    n, notified = _nucleus()
+    n._is_running = True
+    n.add_signal(LifecycleSignal(kind="bored").to_signal(
+        "有点无聊。",
+        hint="随便说点什么",
+        description="ghost is bored",
+    ))
+    assert len(notified) == 1
+    assert notified[0].description == "ghost is bored"
+    assert notified[0].hint == "随便说点什么"
+
+
+@pytest.mark.asyncio
+async def test_signal_without_hint_still_produces_impulse():
+    """Signal with no hint/messages still translates to an impulse (sender chose not to)."""
+    n, notified = _nucleus()
+    n._is_running = True
+    n.add_signal(LifecycleSignal(kind="custom").to_signal())
+    assert len(notified) == 1
+    assert notified[0].hint == ""
+    assert notified[0].messages == []
+
+
+@pytest.mark.asyncio
+async def test_signal_stale_timeout_respected():
+    """Signal's stale_timeout is passed through to the impulse."""
+    n, notified = _nucleus()
+    n._is_running = True
+    n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal(
+        stale_timeout=30.0,
+    ))
+    assert notified[0].stale_timeout == 30.0
+
+
+# =====================================================================
+# Woke signal construction
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_woke_signal_from_config_hints():
+    """_build_woke_signal picks randomly from config.hints."""
+    cfg = WokeConfig()
+    cfg.hints = ["hint-a", "hint-b", "hint-c"]
+    n, notified = _nucleus(config=cfg)
+    async with n:
+        assert len(notified) == 1
+        assert notified[0].hint in ["hint-a", "hint-b", "hint-c"]
+
+
+@pytest.mark.asyncio
+async def test_woke_signal_empty_hints():
+    """Empty hints → woke hint is empty string."""
+    cfg = WokeConfig()
+    cfg.hints = []
+    n, notified = _nucleus(config=cfg)
+    async with n:
+        assert len(notified) == 1
+        assert notified[0].hint == ""
+
+
+@pytest.mark.asyncio
+async def test_woke_signal_includes_config_fact():
+    """Config.fact is injected as a lifecycle message."""
+    cfg = WokeConfig()
+    cfg.fact = "你刚苏醒。身体、应用还在启动中。"
+    n, notified = _nucleus(config=cfg)
+    async with n:
+        imp = notified[0]
+        assert len(imp.messages) >= 1
+        fact_text = imp.messages[0].contents[0]["text"]
+        assert "身体" in fact_text
+
+
+@pytest.mark.asyncio
+async def test_woke_signal_includes_event_context(tmp_path):
+    """Woke impulse includes dynamic event facts (sleep_gap), not steady-state facts."""
     from datetime import datetime, timedelta
     f = tmp_path / "last_alive.txt"
     last = datetime.now() - timedelta(hours=7)
@@ -85,61 +162,46 @@ async def test_fact_includes_event_context(tmp_path):
 
     n, notified = _nucleus(last_alive_file=f)
     async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
-        fact_text = notified[0].messages[0].contents[0]["text"]
-        assert "睡了" in fact_text
-        # 稳态环境事实不应在 woke impulse 里
-        assert "现在是" not in fact_text
-        assert "今天是周" not in fact_text
-
-
-# =====================================================================
-# 未知 kind / 空 config
-# =====================================================================
+        imp = notified[0]
+        # event facts are injected by _build_woke_signal
+        assert any("睡了" in m.contents[0]["text"] for m in imp.messages)
+        # steady-state facts (time/date) are NOT in woke impulse
+        for m in imp.messages:
+            text = m.contents[0]["text"] if m.contents else ""
+            assert "现在是" not in text
+            assert "今天是周" not in text
 
 
 @pytest.mark.asyncio
-async def test_unknown_kind_ignored():
-    """表里没有的 kind 静默忽略,不产 impulse。"""
+async def test_woke_signal_no_event_facts_when_none():
+    """No last_alive file → no event facts in impulse (still has config fact if any)."""
+    from pathlib import Path as _Path
+    n, notified = _nucleus(last_alive_file=_Path("/nonexistent/path"))
+    async with n:
+        imp = notified[0]
+        assert not any("睡了" in m.contents[0]["text"] for m in imp.messages)
+
+
+@pytest.mark.asyncio
+async def test_external_kind_no_event_facts():
+    """app_ready (or any non-woke kind) does NOT get event facts. Only woke injects them."""
     n, notified = _nucleus()
     n._is_running = True
-    n.add_signal(LifecycleSignal(kind="bored").to_signal())
-    assert notified == []
-    assert n.peek() is None
-
-
-@pytest.mark.asyncio
-async def test_missing_woke_entry_no_broadcast():
-    """config 里没有 woke entry → __aenter__ 不调度 woke 任务。"""
-    cfg = LifecycleConfig()
-    cfg.entries = {}  # 清空
-    n = LifecycleNucleus(config=cfg)
-    bus = _FakeBus()
-    await _enter(n, bus)
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-
-    assert bus.signals == []
-    assert n.peek(no_stale=False) is None
+    n.add_signal(LifecycleSignal(kind="app_ready").to_signal(
+        "MOSHI 已就绪。",
+        hint="介绍系统能力",
+        description="moshi:ready",
+    ))
+    assert len(notified) == 1
+    # messages are just what the sender passed; no sleep_gap or boot_anomaly injected
+    for m in notified[0].messages:
+        text = m.contents[0]["text"] if m.contents else ""
+        assert "睡了" not in text
+        assert "深夜开机" not in text
 
 
 # =====================================================================
-# effort 来自 config
-# =====================================================================
-
-
-@pytest.mark.asyncio
-async def test_effort_from_config():
-    cfg = LifecycleConfig()
-    cfg.entries[KIND_WOKE].effort = "low"
-    n, notified = _nucleus(config=cfg)
-    async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
-        assert notified[0].thinking_effort == "low"
-
-
-# =====================================================================
-# Impulse 队列(单槽)
+# Impulse queue (single-slot)
 # =====================================================================
 
 
@@ -147,7 +209,7 @@ async def test_effort_from_config():
 async def test_pop_clears_pending():
     n, notified = _nucleus()
     async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
+        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal(hint="test"))
         imp = n.peek(no_stale=False)
         assert imp is not None
         n.pop_impulse(imp)
@@ -158,7 +220,7 @@ async def test_pop_clears_pending():
 async def test_suppress_clears_pending():
     n, notified = _nucleus()
     async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
+        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal(hint="test"))
         imp = n.peek(no_stale=False)
         n.suppress(imp)
         assert n.peek(no_stale=False) is None
@@ -168,28 +230,28 @@ async def test_suppress_clears_pending():
 async def test_clear_clears_pending():
     n, notified = _nucleus()
     async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
+        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal(hint="test"))
         assert n.peek(no_stale=False) is not None
         n.clear()
         assert n.peek(no_stale=False) is None
 
 
 # =====================================================================
-# 生命周期
+# Lifecycle
 # =====================================================================
 
 
 @pytest.mark.asyncio
 async def test_not_running_ignores_signal():
     n, notified = _nucleus()
-    n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
+    n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal(hint="test"))
     assert notified == []
     assert n.peek(no_stale=False) is None
 
 
 @pytest.mark.asyncio
-async def test_exit_cancels_wake_task():
-    n = LifecycleNucleus(config=LifecycleConfig())
+async def test_exit_stops_and_clears():
+    n = LifecycleNucleus(config=WokeConfig())
     bus = _FakeBus()
     await _enter(n, bus)
     assert n.is_running()
@@ -198,28 +260,23 @@ async def test_exit_cancels_wake_task():
     assert not n.is_running()
 
     await asyncio.sleep(0)
-    assert bus.signals == []  # woke 任务被取消，未广播
+    assert bus.signals == []
 
 
 @pytest.mark.asyncio
 async def test_exit_clears_pending_impulse():
     n, notified = _nucleus()
     async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
+        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal(hint="test"))
         assert n.peek(no_stale=False) is not None
-    # __aexit__ 清空
+    # __aexit__ cleared
     assert n.peek(no_stale=False) is None
-
-
-# =====================================================================
-# 自广播(WakeSignal)
-# =====================================================================
 
 
 @pytest.mark.asyncio
 async def test_self_broadcast_on_start():
-    """__aenter__ 内直接 add_signal 自触发 woke → impulse。"""
-    n = LifecycleNucleus(config=LifecycleConfig())
+    """__aenter__ self-triggers woke via _build_woke_signal → impulse."""
+    n = LifecycleNucleus(config=WokeConfig())
     bus = _FakeBus()
     await _enter(n, bus)
 
@@ -258,7 +315,104 @@ def test_signal_from_signal_match():
 
 
 # =====================================================================
-# 事件情境函数
+# WokeConfig
+# =====================================================================
+
+
+def test_woke_config_defaults():
+    cfg = WokeConfig()
+    assert cfg.hints == []
+    assert cfg.fact == ""
+    assert cfg.conf_name() == "lifecycle"
+
+
+# =====================================================================
+# Event fact functions
+# =====================================================================
+
+
+def test_fact_sleep_gap_no_file_returns_none(tmp_path):
+    from datetime import datetime
+    assert _fact_sleep_gap(
+        datetime(2026, 7, 21, 8, 30),
+        last_alive_file=tmp_path / "nonexistent.txt",
+    ) is None
+
+
+def test_fact_sleep_gap_short_gap(tmp_path):
+    from datetime import datetime
+    f = tmp_path / "last_alive.txt"
+    f.write_text("2026-07-21T08:29:30")
+    assert _fact_sleep_gap(
+        datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f
+    ) is None
+
+
+def test_fact_sleep_gap_minutes(tmp_path):
+    from datetime import datetime
+    f = tmp_path / "last_alive.txt"
+    f.write_text("2026-07-21T08:20:00")
+    result = _fact_sleep_gap(datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f)
+    assert "不到" in result
+    assert "分钟" in result
+
+
+def test_fact_sleep_gap_hours(tmp_path):
+    from datetime import datetime
+    f = tmp_path / "last_alive.txt"
+    f.write_text("2026-07-21T01:00:00")
+    result = _fact_sleep_gap(datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f)
+    assert "睡了大约" in result
+    assert "小时" in result
+
+
+def test_write_last_alive_creates_file(tmp_path):
+    from datetime import datetime
+    f = tmp_path / "last_alive.txt"
+    _write_last_alive(f)
+    assert f.exists()
+    parsed = datetime.fromisoformat(f.read_text().strip())
+    assert isinstance(parsed, datetime)
+
+
+def test_fact_boot_anomaly_deep_night():
+    from datetime import datetime
+    result = _fact_boot_anomaly(datetime(2026, 7, 21, 3, 0))
+    assert result is not None
+    assert "深夜" in result
+
+
+def test_fact_boot_anomaly_morning():
+    from datetime import datetime
+    assert _fact_boot_anomaly(datetime(2026, 7, 21, 8, 30)) is None
+
+
+def test_fact_boot_anomaly_boundary():
+    from datetime import datetime
+    assert _fact_boot_anomaly(datetime(2026, 7, 21, 4, 59)) is not None
+    assert _fact_boot_anomaly(datetime(2026, 7, 21, 5, 0)) is None
+
+
+def test_assemble_event_facts_includes_both():
+    """_assemble_event_facts returns only event facts (sleep/boot), not time/date."""
+    from datetime import datetime
+    import tempfile
+
+    p = Path(tempfile.mkdtemp()) / "last_alive.txt"
+    p.write_text("2026-07-21T05:00:00")
+    try:
+        results = _assemble_event_facts(
+            datetime(2026, 7, 21, 8, 30), last_alive_file=p
+        )
+        assert not any("现在是" in r for r in results), f"should not contain time: {results}"
+        assert not any("今天是周" in r for r in results), f"should not contain date: {results}"
+        assert any("睡了" in r for r in results), f"should contain sleep gap: {results}"
+    finally:
+        p.unlink(missing_ok=True)
+
+
+# =====================================================================
+# Environment channel tests (cross-module, unchanged)
 # =====================================================================
 
 
@@ -288,7 +442,6 @@ def test_fact_time_of_day_midnight():
 def test_fact_date_semantic_weekday():
     from datetime import datetime
     from framework.channels.environment import _fetch_date_semantic
-    # 2026-07-21 是周二(weekday=1),工作日
     phrase = _fetch_date_semantic(datetime(2026, 7, 21, 12, 0))
     assert "周二" in phrase
     assert "工作日" in phrase
@@ -297,174 +450,6 @@ def test_fact_date_semantic_weekday():
 def test_fact_date_semantic_weekend():
     from datetime import datetime
     from framework.channels.environment import _fetch_date_semantic
-    # 2026-07-25 是周六(weekday=5),周末
     phrase = _fetch_date_semantic(datetime(2026, 7, 25, 12, 0))
     assert "周六" in phrase
     assert "周末" in phrase
-
-
-def test_assemble_event_facts_includes_both():
-    """_assemble_event_facts 只返回事件事实(睡眠/异常),不含时段/日期(已拆到 environment_channel)。"""
-    from datetime import datetime
-    import tempfile
-
-    # 设一个 last_alive 让 sleep_gap 有产出
-    p = Path(tempfile.mkdtemp()) / "last_alive.txt"
-    p.write_text("2026-07-21T05:00:00")
-    try:
-        results = _assemble_event_facts(
-            datetime(2026, 7, 21, 8, 30), last_alive_file=p
-        )
-        # 只含事件事实,不含时间/日期
-        assert not any("现在是" in r for r in results), f"should not contain time: {results}"
-        assert not any("今天是周" in r for r in results), f"should not contain date: {results}"
-        # sleep_gap 应该产出
-        assert any("睡了" in r for r in results), f"should contain sleep gap: {results}"
-    finally:
-        p.unlink(missing_ok=True)
-
-
-def test_fact_sleep_gap_no_file_returns_none(tmp_path):
-    """无 last_alive 文件 → 返回 None。"""
-    from datetime import datetime
-    assert _fact_sleep_gap(
-        datetime(2026, 7, 21, 8, 30),
-        last_alive_file=tmp_path / "nonexistent.txt",
-    ) is None
-
-
-def test_fact_sleep_gap_short_gap(tmp_path):
-    """间隔小于 1 分钟 → 返回 None(可能是重启,不用提)。"""
-    from datetime import datetime
-    f = tmp_path / "last_alive.txt"
-    f.write_text("2026-07-21T08:29:30")
-    assert _fact_sleep_gap(
-        datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f
-    ) is None
-
-
-def test_fact_sleep_gap_minutes(tmp_path):
-    """间隔几分钟 → 「你只睡了不到X分钟」。"""
-    from datetime import datetime
-    f = tmp_path / "last_alive.txt"
-    f.write_text("2026-07-21T08:20:00")
-    result = _fact_sleep_gap(
-        datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f
-    )
-    assert "不到" in result
-    assert "分钟" in result
-
-
-def test_fact_sleep_gap_hours(tmp_path):
-    """间隔几小时 → 「你睡了大约X小时」。"""
-    from datetime import datetime
-    f = tmp_path / "last_alive.txt"
-    f.write_text("2026-07-21T01:00:00")
-    result = _fact_sleep_gap(
-        datetime(2026, 7, 21, 8, 30, 0), last_alive_file=f
-    )
-    assert "睡了大约" in result
-    assert "小时" in result
-
-
-def test_write_last_alive_creates_file(tmp_path):
-    """_write_last_alive 落盘时间戳文件。"""
-    from datetime import datetime
-    f = tmp_path / "last_alive.txt"
-    _write_last_alive(f)
-    assert f.exists()
-    # 能 roundtrip 解析
-    parsed = datetime.fromisoformat(f.read_text().strip())
-    assert isinstance(parsed, datetime)
-
-
-@pytest.mark.asyncio
-async def test_fact_includes_sleep_gap_when_present(tmp_path):
-    """有 last_alive 记录时,woke impulse 的 fact 包含 sleep gap。"""
-    from datetime import datetime, timedelta
-    f = tmp_path / "last_alive.txt"
-    last = datetime.now() - timedelta(hours=7)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(last.isoformat())
-
-    n, notified = _nucleus(last_alive_file=f)
-    async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
-        fact_text = notified[0].messages[0].contents[0]["text"]
-        assert "睡了大约" in fact_text
-
-
-def test_fact_boot_anomaly_deep_night():
-    """凌晨 0-5 点 → 标注异常开机。"""
-    from datetime import datetime
-    result = _fact_boot_anomaly(datetime(2026, 7, 21, 3, 0))
-    assert result is not None
-    assert "深夜" in result
-
-
-def test_fact_boot_anomaly_morning():
-    """早晨 6 点后 → 不标注。"""
-    from datetime import datetime
-    assert _fact_boot_anomaly(datetime(2026, 7, 21, 8, 30)) is None
-
-
-def test_fact_boot_anomaly_boundary():
-    """凌晨 4:59 标注,5:00 不标注。"""
-    from datetime import datetime
-    assert _fact_boot_anomaly(datetime(2026, 7, 21, 4, 59)) is not None
-    assert _fact_boot_anomaly(datetime(2026, 7, 21, 5, 0)) is None
-
-
-def test_config_default_has_only_woke():
-    cfg = LifecycleConfig()
-    assert list(cfg.entries) == [KIND_WOKE]
-    assert cfg.entries[KIND_WOKE].hint
-
-
-# =====================================================================
-# _pick_random
-# =====================================================================
-
-
-def test_pick_random_single_string():
-    from framework.mindflow.lifecycle_nucleus import _pick_random
-    assert _pick_random("hello") == "hello"
-
-
-def test_pick_random_from_list():
-    from framework.mindflow.lifecycle_nucleus import _pick_random
-    items = ["a", "b", "c"]
-    for _ in range(20):
-        assert _pick_random(items) in items
-
-
-# =====================================================================
-# =====================================================================
-# hint / fact 列表随机抽取(集成)
-# =====================================================================
-
-
-@pytest.mark.asyncio
-async def test_hint_list_random_pick():
-    """hint 为列表时,impulse 的 hint 应为其中一句。"""
-    n, notified = _nucleus()
-    cfg = LifecycleConfig()
-    cfg.entries[KIND_WOKE].hint = ["hint-a", "hint-b", "hint-c"]
-    n2, notified2 = _nucleus(config=cfg)
-    async with n2:
-        n2.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
-        assert notified2[0].hint in ["hint-a", "hint-b", "hint-c"]
-
-
-@pytest.mark.asyncio
-async def test_fact_list_random_pick():
-    """fact 为列表时,impulse 的 fact 应包含其中一句。"""
-    cfg = LifecycleConfig()
-    cfg.entries[KIND_WOKE].fact = ["醒来了。", "苏醒。", "刚醒。"]
-    n, notified = _nucleus(config=cfg)
-    async with n:
-        n.add_signal(LifecycleSignal(kind=KIND_WOKE).to_signal())
-        fact_text = notified[0].messages[0].contents[0]["text"]
-        assert any(variant.rstrip("。") in fact_text for variant in ["醒来了", "苏醒", "刚醒"])
-
-

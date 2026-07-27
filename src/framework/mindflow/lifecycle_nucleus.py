@@ -1,18 +1,23 @@
-"""LifecycleNucleus — 自身生命状态变化 → 正常仲裁 → LLM 自由回应。
+"""LifecycleNucleus — ghost self-lifecycle state changes → impulse → normal arbitration → LLM free response.
 
-设计定稿: .ai_partners/features/workstreams/2026/07/hearing-architecture/design/lifecycle-nucleus.md 议题9。
+Design: .ai_partners/features/workstreams/2026/07/hearing-architecture/design/lifecycle-nucleus.md issue 9.
 
-与 GreetingNucleus 的关键区别:
-- 过大脑(LLM 自己想说什么),不用固定词池
-- 走正常仲裁(竞争失败就闭嘴),不直发 shell
-- 事件情境注入 fact:核在产 impulse 时拼睡了多久/开机异常等一次性事件事实。
-  稳态环境事实(时间/日期/运行时长)已拆入 EnvironmentChannel(context_messages),
-  经 Shell → moss_dynamic 每帧注入,不混在 woke impulse 里。
+Key differences from the retired GreetingNucleus:
+- Goes through the brain (LLM decides what to say), no fixed phrase pool.
+- Goes through normal arbitration (loses competition = stays silent), no direct shell push.
 
-v1: 仅 woke kind。__aenter__ 内直接 add_signal 自触发,走正常 signal→impulse 通路。其余 kind(bored/sleeping/shutting_down)是
-枚举扩展,加一行 LifecycleConfig 表项即可。
-
-hint / effort 走 ConfigStore(configs/lifecycle.yml)按 kind 索引,热改生效。fact 可选(ConfigStore),事件事实由 _assemble_event_facts 动态注入。
+Architecture:
+- LifecycleSignal: kind-only marker. All semantics (hint/messages/priority) carried via to_signal().
+  Whoever produces the signal owns its semantics. Adding a new kind = sender writes one to_signal()
+  call; the nucleus needs zero changes.
+- Nucleus: pure signal → impulse translation. One rule for all kinds — no kind-specific logic,
+  no dynamic event-fact injection (that's the sender's job).
+- WokeConfig(ConfigType): hot-editable persona config for the woke event only.
+  The nucleus __aenter__ self-triggers woke via _build_woke_signal(), which resolves hints
+  from config, injects static fact + dynamic event facts (sleep gap, boot anomaly), then sends
+  through the normal add_signal → _build_impulse path.
+- Steady-state environment facts (time/date/uptime) live in EnvironmentChannel(context_messages),
+  fed per-frame via Shell → moss_dynamic. They do not belong in the woke impulse.
 """
 from __future__ import annotations
 
@@ -21,12 +26,12 @@ from pathlib import Path
 from random import choice
 from typing import Callable, Iterable
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing_extensions import Self
 
 from ghoshell_container import IoCContainer
 from ghoshell_common.contracts import LoggerItf
-from ghoshell_moss.contracts import ConfigType, ConfigStore
+from ghoshell_moss.contracts.configs import ConfigStore, ConfigType
 from ghoshell_moss.contracts.logger import get_moss_logger
 from ghoshell_moss.core.blueprint.mindflow import (
     Impulse,
@@ -36,29 +41,31 @@ from ghoshell_moss.core.blueprint.mindflow import (
     Signal,
     SignalMeta,
     SignalName,
-    ThinkingEffort,
 )
 from ghoshell_moss.message import Message
 
 __all__ = [
-    "LifecycleConfig",
+    "KIND_APP_READY",
+    "KIND_WOKE",
     "LifecycleNucleus",
     "LifecycleNucleusMeta",
     "LifecycleSignal",
+    "WokeConfig",
 ]
 
 KIND_WOKE = "woke"
+KIND_APP_READY = "app_ready"
 
 
 # ---------------------------------------------------------------------------
-# 事件情境函数 — 零依赖、同步、确定,逐个产出 fact 片段
+# Event fact functions — zero-dependency, synchronous, deterministic
 # ---------------------------------------------------------------------------
 
 
 def _fact_sleep_gap(
-    now: datetime | None = None, last_alive_file: Path | None = None
+    now: datetime | None = None, last_alive_file: Path | None = None,
 ) -> str | None:
-    """睡了多久:读 last_alive 时间戳,算 gap。无记录 / <5min 返回 None。"""
+    """Compute sleep duration from last_alive timestamp. No record or <5min → None."""
     now = now or datetime.now()
     try:
         if last_alive_file is None or not last_alive_file.exists():
@@ -77,17 +84,17 @@ def _fact_sleep_gap(
 
 
 def _fact_boot_anomaly(now: datetime | None = None) -> str | None:
-    """深夜/凌晨开机标注:时段已说明具体时间,这里只显式标注异常性。"""
+    """Flag deep-night boot as anomalous."""
     now = now or datetime.now()
     if now.hour < 5:
-        return "深夜开机,这个点被唤醒挺意外的"
+        return "深夜开机，这个点被唤醒挺意外的"
     return None
 
 
 def _assemble_event_facts(
-    now: datetime | None = None, last_alive_file: Path | None = None
+    now: datetime | None = None, last_alive_file: Path | None = None,
 ) -> list[str]:
-    """调用所有事件情境函数,收集结果。稳态环境事实(时间/日期/运行时长)已拆入 EnvironmentChannel。"""
+    """Collect dynamic event facts. Called only for woke signal construction."""
     now = now or datetime.now()
     results: list[str] = []
     for fn, kwargs in [
@@ -104,7 +111,7 @@ def _assemble_event_facts(
 
 
 def _write_last_alive(last_alive_file: Path) -> None:
-    """落盘当前时间戳,供下次 woke 算 sleep gap。"""
+    """Persist current timestamp for next woke's sleep-gap computation."""
     try:
         last_alive_file.parent.mkdir(parents=True, exist_ok=True)
         last_alive_file.write_text(datetime.now().isoformat())
@@ -112,44 +119,25 @@ def _write_last_alive(last_alive_file: Path) -> None:
         pass
 
 
-def _pick_random(item: str | list[str]) -> str:
-    """hint / fact 支持单字符串或列表。列表则随机抽一句。"""
-    if isinstance(item, list):
-        return choice(item)
-    return item
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
 
 
+class WokeConfig(ConfigType):
+    """Persona config for the woke event. Hot-editable via lifecycle.yml.
 
-
-class _LifecycleEntry(BaseModel):
-    """一个 kind 对应的反应配置:方向(hint) + 思考强度(effort) + 事实(fact)。
-
-    hint / fact 可以是单字符串或列表——列表则每次随机抽一句,增加灵动感。
+    Other lifecycle kinds (app_ready, etc.) do not need config entries — their
+    senders own the semantics and pass everything through to_signal().
     """
 
-    hint: str | list[str] = Field(description="给大脑的方向提示,不是固定文案;列表则随机抽")
-    effort: ThinkingEffort = Field(
-        default="", description="思考强度建议;空串=默认"
+    hints: list[str] = Field(
+        default_factory=list,
+        description="behavior hints for the LLM; one randomly picked per woke",
     )
-    fact: str | list[str] = Field(
+    fact: str = Field(
         default="",
-        description="作为 percept 灌给大脑的事实陈述。列表则随机抽。事件事实(睡眠/异常)由核动态追加。",
-    )
-
-
-class LifecycleConfig(ConfigType):
-    """生命周期反应表 — kind → {hint, effort, fact}。人格内容,热改生效。"""
-
-    entries: dict[str, _LifecycleEntry] = Field(
-        default_factory=lambda: {
-            KIND_WOKE: _LifecycleEntry(
-                hint=(
-                    "你刚苏醒,自然地打个招呼,一两句就好。"
-                    "如果记得之前聊过什么,可以自然接上。"
-                ),
-                fact="",
-            ),
-        }
+        description="static fact injected as percept (e.g. system readiness state)",
     )
 
     @classmethod
@@ -157,10 +145,27 @@ class LifecycleConfig(ConfigType):
         return "lifecycle"
 
 
-class LifecycleSignal(SignalMeta):
-    """自身生命状态变化信号 — kind 标识哪一族事实(苏醒/无聊/入睡/关机…)。"""
+# ---------------------------------------------------------------------------
+# Signal
+# ---------------------------------------------------------------------------
 
-    kind: str = Field(description="lifecycle event kind, e.g. 'woke'")
+
+class LifecycleSignal(SignalMeta):
+    """Self-lifecycle state change signal. Kind-only marker; semantics via to_signal().
+
+    Adding a new kind requires nothing more than::
+
+        LifecycleSignal(kind="my_event").to_signal(
+            "some context message",
+            hint="how the ghost should react",
+            description="short summary",
+            priority=Priority.NOTICE,
+        )
+
+    The nucleus does pure translation — no kind-specific branching, no config lookups.
+    """
+
+    kind: str = Field(description="lifecycle event kind, e.g. 'woke', 'app_ready'")
 
     @classmethod
     def signal_name(cls) -> str:
@@ -171,33 +176,43 @@ class LifecycleSignal(SignalMeta):
         return Priority.INFO
 
 
-class LifecycleNucleus(Nucleus):
-    """生命周期核——收 LifecycleSignal → 查表 → 产 complete 思考 impulse → 走仲裁。
+# ---------------------------------------------------------------------------
+# Nucleus
+# ---------------------------------------------------------------------------
 
-    __aenter__ 内直接 add_signal 自触发 woke,走正常 signal→impulse 通路。
+
+class LifecycleNucleus(Nucleus):
+    """Pure signal → impulse translation for lifecycle events.
+
+    __aenter__ self-triggers woke via _build_woke_signal(), which resolves
+    hints from WokeConfig + static fact + dynamic event facts, then sends
+    through the normal add_signal → _build_impulse path.
+
+    External events (app_ready, etc.) carry their own semantics via to_signal() —
+    the nucleus translates them without any kind-specific logic.
     """
 
     NAME = "lifecycle_nucleus"
 
     def __init__(
         self,
-        config: LifecycleConfig,
+        config: WokeConfig | None = None,
         *,
         name: str = NAME,
         logger: LoggerItf | None = None,
         last_alive_file: Path | None = None,
     ):
-        self._config = config
+        self._config = config or WokeConfig()
         self._name = name
         self._logger = logger or get_moss_logger()
         self._is_running = False
         self._last_alive_file = last_alive_file
 
-        # -- 总线 --
+        # -- bus --
         self._signal_broadcast: Callable[[Signal], None] | None = None
         self._impulse_notify: Callable[[Impulse], None] | None = None
 
-        # -- 待发 impulse(单槽,生命周期同时最多一个在进行) --
+        # -- pending impulse (single-slot; at most one lifecycle impulse at a time) --
         self._impulse: Impulse | None = None
 
     # =====================================================================
@@ -228,7 +243,7 @@ class LifecycleNucleus(Nucleus):
         self._impulse_notify = impulse_notify
 
     # =====================================================================
-    # Signal → Impulse
+    # Signal → Impulse (pure translation)
     # =====================================================================
 
     def add_signal(self, signal: Signal) -> None:
@@ -245,42 +260,42 @@ class LifecycleNucleus(Nucleus):
         meta = LifecycleSignal.from_signal(signal)
         if meta is None:
             return None
-        entry = self._config.entries.get(meta.kind)
-        if entry is None:
-            self._logger.info("Lifecycle: unmapped kind %r, ignored", meta.kind)
-            return None
-
-        # 事实 percept 驱动思考 + hint 塑形语气 + effort 建议强度。
-        # 事件事实(睡眠/异常)由核动态注入,稳态环境事实由 Environment perspective 每帧提供。
-        hint = _pick_random(entry.hint)
-        parts: list[str] = []
-        if entry.fact:
-            base = _pick_random(entry.fact).rstrip("。")
-            if base:
-                parts.append(base)
-        parts.extend(_assemble_event_facts(last_alive_file=self._last_alive_file))
-        fact_msg = None
-        if parts:
-            fact = "。".join(parts) + "。"
-            fact_msg = Message.new(tag="lifecycle").with_content(fact)
-
         impulse = Impulse(
             source=self._name,
-            priority=Priority.INFO,
+            priority=signal.priority,
             complete=True,
-            hint=hint,
-            thinking_effort=entry.effort,
-            messages=[fact_msg] if fact_msg else [],
-            description="Ghost woke up",
-            stale_timeout=10.0,
+            hint=signal.hint,
+            messages=list(signal.messages),
+            description=signal.description or f"Lifecycle: {meta.kind}",
+            stale_timeout=signal.stale_timeout or 10.0,
         )
-        self._logger.info(
-            "Lifecycle: kind=%s → impulse (effort=%r)", meta.kind, entry.effort
-        )
+        self._logger.info("Lifecycle: kind=%s → impulse", meta.kind)
         return impulse
 
     # =====================================================================
-    # Impulse 队列(单槽)
+    # Woke signal construction
+    # =====================================================================
+
+    def _build_woke_signal(self) -> Signal:
+        """Construct woke signal from config hints/fact + dynamic event facts."""
+        hint = choice(self._config.hints) if self._config.hints else ""
+        parts: list[str] = []
+        if self._config.fact:
+            parts.append(self._config.fact.rstrip("。"))
+        event_facts = _assemble_event_facts(last_alive_file=self._last_alive_file)
+        parts.extend(event_facts)
+        messages: list[Message] = []
+        if parts:
+            fact_text = "。".join(parts) + "。"
+            messages.append(Message.new(tag="lifecycle").with_content(fact_text))
+        return LifecycleSignal(kind=KIND_WOKE).to_signal(
+            *messages,
+            hint=hint,
+            description="Ghost woke up",
+        )
+
+    # =====================================================================
+    # Impulse queue (single-slot)
     # =====================================================================
 
     def peek(self, no_stale: bool = True) -> Impulse | None:
@@ -304,14 +319,12 @@ class LifecycleNucleus(Nucleus):
         self._impulse = None
 
     # =====================================================================
-    # 生命周期
+    # Lifecycle
     # =====================================================================
 
     async def __aenter__(self) -> Self:
         self._is_running = True
-        if self._config.entries.get(KIND_WOKE):
-            signal = LifecycleSignal(kind=KIND_WOKE).to_signal()
-            self.add_signal(signal)
+        self.add_signal(self._build_woke_signal())
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
@@ -322,8 +335,13 @@ class LifecycleNucleus(Nucleus):
         return None
 
 
+# ---------------------------------------------------------------------------
+# Meta
+# ---------------------------------------------------------------------------
+
+
 class LifecycleNucleusMeta(NucleusMeta):
-    """生产 LifecycleNucleus — 从 ConfigStore 读 LifecycleConfig(热改)。"""
+    """Factory for LifecycleNucleus — loads WokeConfig from ConfigStore."""
 
     def name(self) -> str:
         return LifecycleNucleus.NAME
@@ -349,7 +367,7 @@ class LifecycleNucleusMeta(NucleusMeta):
         )
 
         store = container.force_fetch(ConfigStore)
-        config = store.get_or_create(LifecycleConfig())
+        config = store.get_or_create(WokeConfig())
         return LifecycleNucleus(
             config=config,
             logger=container.get(LoggerItf),
