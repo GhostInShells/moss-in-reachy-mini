@@ -331,8 +331,11 @@ async def moss():
                         if topic.running:
                             return "speaking"
                         break
-                # listening: started|partial=话语进行中，final|aborted=话语结束
+                # listening: 仅 deliberate=True 的事件驱动心核进入聆听态；
+                # ambient/垫话(non-deliberate)不改变 orb_mood，避免打断 speak 或伪触发聆听
                 for topic in reversed(_hearing_window.values()):
+                    if not topic.deliberate:
+                        continue
                     if topic.kind in ("started", "partial"):
                         return "listening"
                     elif topic.kind in ("final", "aborted"):
