@@ -5,6 +5,7 @@ Panel: 生成任务进度页 + SSE at http://127.0.0.1:20884/ (see panel.html),
 端口纪律:20880 resource_server、20881 reminder、20882 email、20883 genimg、20884 genvideo 已占。
 """
 
+import asyncio
 import os
 import sys
 import time
@@ -60,32 +61,26 @@ def prompt_guide() -> str:
     return (Path(__file__).parent / "prompt_guide.md").read_text(encoding="utf-8")
 
 
-async def emit_generation_signal(result: VideoGenerationResult) -> None:
-    """根据 GenerationResult 统一构造并发送 Signal。"""
+def _build_generation_signal(result: VideoGenerationResult) -> Signal:
+    """根据 GenerationResult 构造 Signal（无 ChannelCtx 依赖）。"""
     if result.status == VideoGenerationStatus.COMPLETED:
-        priority = Priority.NOTICE
-        description = f"视频已生成: {result.prompt[:50]}"
-        hint = (
-            f"tag={result.tag or 'N/A'}, locator={result.locator}\n"
-            f"{result.duration}s {result.resolution} {result.ratio}"
-            f"{' (含音频)' if result.generate_audio else ''}"
+        return InputSignal().to_signal(
+            priority=Priority.NOTICE,
+            description=f"视频已生成: {result.prompt[:50]}",
+            hint=(
+                f"tag={result.tag or 'N/A'}, locator={result.locator}\n"
+                f"{result.duration}s {result.resolution} {result.ratio}"
+                f"{' (含音频)' if result.generate_audio else ''}"
+            ),
         )
-    else:
-        priority = Priority.ERROR
-        description = f"视频生成失败: {result.prompt[:50]}"
-        hint = (
+    return InputSignal().to_signal(
+        priority=Priority.ERROR,
+        description=f"视频生成失败: {result.prompt[:50]}",
+        hint=(
             f"视频生成失败（{result.error}）。"
             f"tag={result.tag or 'N/A'}，请检查后重试。"
-        )
-
-    async def _closure() -> Signal:
-        return InputSignal().to_signal(
-            priority=priority,
-            description=description,
-            hint=hint,
-        )
-
-    await CommandUtil.create_signal_task(closure=_closure)
+        ),
+    )
 
 
 @chan.build.command(
@@ -132,6 +127,7 @@ async def generate(
     )
     _log("generate: fetching VideoGenerator...")
     generator = CommandUtil.force_get_contract(VideoGenerator)
+    session = CommandUtil.force_get_contract(Session)
     _log(f"generate: got generator type={type(generator).__name__}")
     _log("generate: calling generator.generate()...")
     task_id = await generator.generate(
@@ -147,11 +143,11 @@ async def generate(
     )
     _log(f"generate: generator returned task_id={task_id}")
 
-    # 注册轮询完成后的回调：发 Signal
+    # 注册轮询完成后的回调：发 Signal（用捕获的 session，不依赖 ChannelCtx）
     async def _watch_completion() -> None:
         """每隔一个 poll interval 检查状态，终态时发 Signal。"""
         while True:
-            await asyncio_sleep(3)
+            await asyncio.sleep(3)
             state = generator.get_state()
             if task_id not in state:
                 return
@@ -160,11 +156,10 @@ async def generate(
                 VideoGenerationStatus.COMPLETED,
                 VideoGenerationStatus.FAILED,
             ):
-                await emit_generation_signal(result)
-                # Publish AssetGenerated topic → resource_channel 自动入桶
+                signal = _build_generation_signal(result)
+                session.add_signal(signal)
                 if result.status == VideoGenerationStatus.COMPLETED and result.locator:
                     try:
-                        session = CommandUtil.force_get_contract(Session)
                         topic = Topic.from_data({
                             "locator": result.locator,
                             "scheme": "local-webm",
@@ -176,19 +171,13 @@ async def generate(
                         topic.meta.name = "resource/asset_generated"
                         session.topics.pub(topic, name="resource/asset_generated")
                     except Exception:
-                        pass  # TopicService 可能未就绪
+                        pass
                 return
 
-    import asyncio
     asyncio.create_task(_watch_completion())
     _log(f"generate: watcher created for task_id={task_id}")
 
     return task_id
-
-
-async def asyncio_sleep(seconds: float) -> None:
-    import asyncio
-    await asyncio.sleep(seconds)
 
 
 @chan.build.context_messages
