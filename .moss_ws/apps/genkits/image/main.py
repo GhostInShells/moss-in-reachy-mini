@@ -5,6 +5,7 @@ Panel: 生成任务进度页 + SSE at http://127.0.0.1:20883/ (see panel.html),
 端口纪律:20880 resource_server、20881 reminder、20882 email 已占。
 """
 
+import asyncio
 import os
 import time
 from pathlib import Path
@@ -47,73 +48,65 @@ def prompt_guide() -> str:
     return (Path(__file__).parent / "prompt_guide.md").read_text(encoding="utf-8")
 
 
-async def emit_generation_signal(result: GenerationResult) -> None:
-    """根据 GenerationResult 统一构造并发送 Signal。"""
+def _build_generation_signal(result: GenerationResult) -> Signal:
+    """根据 GenerationResult 构造 Signal（无 ChannelCtx 依赖）。"""
     if result.status == GenerationStatus.COMPLETED:
-        priority = Priority.NOTICE
-        description = f"图片已生成: {result.prompt[:50]}"
-        prompt_text = (
-            f"tag={result.tag or 'N/A'}, locator={result.locator}"
-        )
-    else:
-        priority = Priority.ERROR
-        description = f"图片生成失败: {result.prompt[:50]}"
-        prompt_text = (
-            f"图片生成失败（{result.error}）。"
-            f"tag={result.tag or 'N/A'}，请检查后重试。"
-        )
-
-    async def _closure() -> Signal:
         return InputSignal().to_signal(
-            priority=priority,
-            description=description,
-            hint=prompt_text,
+            priority=Priority.NOTICE,
+            description=f"图片已生成: {result.prompt[:50]}",
+            hint=f"tag={result.tag or 'N/A'}, locator={result.locator}",
         )
-
-    await CommandUtil.create_signal_task(closure=_closure)
+    return InputSignal().to_signal(
+        priority=Priority.ERROR,
+        description=f"图片生成失败: {result.prompt[:50]}",
+        hint=f"图片生成失败（{result.error}）。tag={result.tag or 'N/A'}，请检查后重试。",
+    )
 
 
 @chan.build.command(
     name="generate",
-    doc="Generate an image from a text prompt. Returns a locator (pil-image://...) "
-    "that can be used to view or download the image. "
-    "tag is an opaque identifier returned as-is in the channel status, "
-    "not interpreted by the generator.",
+    doc="Generate an image from a text prompt asynchronously. "
+    "Returns immediately with a status message; the result is delivered via Signal when ready. "
+    "tag is an opaque identifier returned as-is, not interpreted by the generator.",
     timeout=180.0,
     blocking=False,
 )
 async def generate(
     prompt: str,
     tag: str = "",
-) -> str | None:
-    """Generate image and return its locator.
+) -> str:
+    """异步生成图片，立即返回状态信息。
 
     :param prompt: Text description of the image.
     :param tag: Opaque identifier, stored and reported back without interpretation.
-    :return: locator string (pil-image://...)，失败时返回 None（错误信息通过 Signal 传递）。
+    :return: 状态信息字符串。
     """
+    label = tag or prompt[:30]
     generator = CommandUtil.force_get_contract(ImageGenerator)
-    result = await generator.generate(prompt=prompt, tag=tag)
-    await emit_generation_signal(result)
+    session = CommandUtil.force_get_contract(Session)
 
-    # Publish AssetGenerated topic → resource_channel 自动入桶
-    if result.status == GenerationStatus.COMPLETED and result.locator:
-        try:
-            session = CommandUtil.force_get_contract(Session)
-            topic = Topic.from_data({
-                "locator": result.locator,
-                "scheme": "pil-image",
-                "prompt": prompt,
-                "tag": tag,
-                "source_app": "genkits/image",
-            })
-            topic.meta.type = "resource/asset_generated"
-            topic.meta.name = "resource/asset_generated"
-            session.topics.pub(topic, name="resource/asset_generated")
-        except Exception:
-            pass  # TopicService 可能未就绪
+    async def _background_generate() -> None:
+        result = await generator.generate(prompt=prompt, tag=tag)
+        signal = _build_generation_signal(result)
+        session.add_signal(signal)
 
-    return result.locator
+        if result.status == GenerationStatus.COMPLETED and result.locator:
+            try:
+                topic = Topic.from_data({
+                    "locator": result.locator,
+                    "scheme": "pil-image",
+                    "prompt": prompt,
+                    "tag": tag,
+                    "source_app": "genkits/image",
+                })
+                topic.meta.type = "resource/asset_generated"
+                topic.meta.name = "resource/asset_generated"
+                session.topics.pub(topic, name="resource/asset_generated")
+            except Exception:
+                pass
+
+    asyncio.create_task(_background_generate())
+    return f"{label} 的图片正在生成中"
 
 
 @chan.build.context_messages
@@ -124,8 +117,8 @@ async def channel_context() -> list[Message]:
     # ── 能力描述（静态）──
     messages.append(
         Message.new().with_content(
-            "text_to_image channel(文生图):使用 generate(prompt, tag) 生成图片。\n"
-            "返回值:pil-image://workspace-assets/{id} 格式的 locator 字符串。\n"
+            "text_to_image channel(文生图):使用 generate(prompt, tag) 异步生成图片，"
+            "命令立即返回状态信息，结果通过 Signal 通知。\n"
         )
     )
 
