@@ -290,6 +290,8 @@ class StageContainer(QWidget):
 class MoshiWindow(QMainWindow):
     """全屏舞台壳窗口，内嵌 Chromium webview，带启动加载检测。"""
 
+    stage_entered = Signal()
+
     def __init__(
         self,
         url: str = "http://localhost:3000",
@@ -395,6 +397,7 @@ class MoshiWindow(QMainWindow):
     def _maybe_enter_stage(self) -> None:
         if self._server_ready and self._page_loaded and self.stage.stack.currentIndex() == 0:
             self.stage.stack.setCurrentIndex(1)
+            self.stage_entered.emit()
             kick = "window.__mossHomeOrbKick && window.__mossHomeOrbKick()"
             self.eval_js(kick)
             QTimer.singleShot(600, lambda: self.eval_js(kick))

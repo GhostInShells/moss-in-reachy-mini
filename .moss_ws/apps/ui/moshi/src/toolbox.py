@@ -19,9 +19,9 @@ from PySide6.QtCore import (
     QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QTimer, Signal,
 )
 from PySide6.QtWidgets import (
-    QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QProgressBar, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout,
-    QWidget,
+    QButtonGroup, QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from framework.resources.local_audio import (
@@ -234,6 +234,27 @@ class _DeleteWorker(QObject):
         try:
             found = asyncio.run(self._storage.delete(self._path))
             self.done.emit(self._path, found)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _BundleWorker(QObject):
+    """后台线程跑 course_bundle 导出/导入，结果经 signal 回主线程。"""
+
+    done = Signal(str)   # 成功消息
+    failed = Signal(str) # 错误消息
+
+    def __init__(self, coro, parent: QObject | None = None):
+        super().__init__(parent)
+        self._coro = coro
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            result = asyncio.run(self._coro)
+            self.done.emit(str(result))
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -541,6 +562,319 @@ class ImporterPane(QWidget):
         self._status.setText(f"导入失败：{message}")
 
 
+class BundlePane(QWidget):
+    """课程打包面板：导出课程为 .moss-course.zip / 导入 zip 到本地。
+
+    依赖通过 set_deps() 注入（CourseResourceStorage + ResourceRegistry + assets_dir），
+    与 ImporterPane.set_assets_root() 同模式。
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._storage = None
+        self._registry = None
+        self._assets_dir: Path | None = None
+        self._courses: dict[str, str] = {}  # name → description
+        self._selected_course: str = ""
+        self._worker: _BundleWorker | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        # ── 导出区 ──
+        self._export_header = QLabel("导出课程")
+        self._export_header.setStyleSheet(theme.mono_qss(size=10, color=theme.TEXT_LO))
+        layout.addWidget(self._export_header)
+
+        self._course_scroll = QScrollArea()
+        self._course_scroll.setWidgetResizable(True)
+        self._course_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._course_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._course_scroll.setStyleSheet(_SCROLL_QSS)
+        self._course_scroll.setMaximumHeight(120)
+        course_container = QWidget()
+        course_container.setStyleSheet("background: transparent;")
+        self._course_col = QVBoxLayout(course_container)
+        self._course_col.setContentsMargins(0, 0, 4, 0)
+        self._course_col.setSpacing(4)
+        self._course_col.addStretch()
+        self._course_scroll.setWidget(course_container)
+        layout.addWidget(self._course_scroll)
+
+        self._export_dir_edit = QLineEdit()
+        self._export_dir_edit.setPlaceholderText("选择导出目录…")
+        self._export_dir_edit.setReadOnly(True)
+        self._export_dir_edit.setStyleSheet(_INPUT_QSS)
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        dir_row.addWidget(self._export_dir_edit, stretch=1)
+        export_browse = QPushButton("浏览")
+        export_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        export_browse.setStyleSheet(_GHOST_BTN_QSS)
+        export_browse.clicked.connect(self._browse_export_dir)
+        dir_row.addWidget(export_browse)
+        layout.addLayout(dir_row)
+
+        self._export_btn = QPushButton("导出")
+        self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._export_btn.setEnabled(False)
+        self._export_btn.setStyleSheet(
+            f"QPushButton {{ background: {theme.ACCENT_BLUE}; border: none;"
+            "  border-radius: 6px; padding: 7px 0; color: white;"
+            "  font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background: #2795FF; }"
+            "QPushButton:disabled { background: rgba(255, 255, 255, 0.08);"
+            f"  color: {theme.TEXT_LO}; }}"
+        )
+        self._export_btn.clicked.connect(self._start_export)
+        layout.addWidget(self._export_btn)
+
+        self._export_status = QLabel("")
+        self._export_status.setWordWrap(True)
+        self._export_status.setStyleSheet(theme.body_qss(size=11, color=theme.TEXT_MID))
+        layout.addWidget(self._export_status)
+
+        # ── 分隔 ──
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet(f"QFrame {{ border: none; background: {theme.HAIRLINE}; max-height: 1px; }}")
+        layout.addWidget(sep)
+
+        # ── 导入区 ──
+        self._import_header = QLabel("导入课程")
+        self._import_header.setStyleSheet(theme.mono_qss(size=10, color=theme.TEXT_LO))
+        layout.addWidget(self._import_header)
+
+        zip_row = QHBoxLayout()
+        zip_row.setSpacing(8)
+        self._zip_edit = QLineEdit()
+        self._zip_edit.setPlaceholderText("选择 .moss-course.zip 文件…")
+        self._zip_edit.setReadOnly(True)
+        self._zip_edit.setStyleSheet(_INPUT_QSS)
+        zip_row.addWidget(self._zip_edit, stretch=1)
+        import_browse = QPushButton("浏览")
+        import_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        import_browse.setStyleSheet(_GHOST_BTN_QSS)
+        import_browse.clicked.connect(self._browse_zip)
+        zip_row.addWidget(import_browse)
+        layout.addLayout(zip_row)
+
+        self._force_cb = QCheckBox("覆盖已有课程（force）")
+        self._force_cb.setStyleSheet(
+            f"color: {theme.TEXT_MID}; font-size: 11px;"
+            "background: transparent; spacing: 6px;"
+        )
+        layout.addWidget(self._force_cb)
+
+        self._import_btn = QPushButton("导入")
+        self._import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._import_btn.setEnabled(False)
+        self._import_btn.setStyleSheet(
+            f"QPushButton {{ background: {theme.ACCENT_BLUE}; border: none;"
+            "  border-radius: 6px; padding: 7px 0; color: white;"
+            "  font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background: #2795FF; }"
+            "QPushButton:disabled { background: rgba(255, 255, 255, 0.08);"
+            f"  color: {theme.TEXT_LO}; }}"
+        )
+        self._import_btn.clicked.connect(self._start_import)
+        layout.addWidget(self._import_btn)
+
+        self._import_status = QLabel("")
+        self._import_status.setWordWrap(True)
+        self._import_status.setStyleSheet(theme.body_qss(size=11, color=theme.TEXT_MID))
+        layout.addWidget(self._import_status)
+
+        layout.addStretch()
+
+    # ── 依赖注入 ──
+
+    def set_deps(self, course_storage, registry, assets_dir: Path) -> None:
+        self._storage = course_storage
+        self._registry = registry
+        self._assets_dir = assets_dir
+        self._refresh_courses()
+
+    def _refresh_courses(self) -> None:
+        if self._storage is None:
+            return
+        storage = self._storage
+
+        class _ListWorker(QObject):
+            done = Signal(list)
+            failed = Signal(str)
+
+            def start(inner_self) -> None:
+                threading.Thread(target=inner_self._run, daemon=True).start()
+
+            def _run(inner_self) -> None:
+                try:
+                    infos = asyncio.run(storage.list_infos())
+                    inner_self.done.emit(infos)
+                except Exception as exc:
+                    inner_self.failed.emit(str(exc))
+
+        worker = _ListWorker(parent=self)
+        worker.done.connect(self._on_courses_loaded)
+        worker.failed.connect(self._on_courses_failed)
+        worker.start()
+
+    # ── 课程列表 ──
+
+    def _clear_course_rows(self) -> None:
+        while self._course_col.count() > 1:
+            item = self._course_col.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    def _on_courses_loaded(self, infos: list) -> None:
+        self._courses.clear()
+        self._clear_course_rows()
+
+        course_metas = [
+            m for m in infos
+            if m.course_name and not m.chapter_id
+        ]
+        course_metas.sort(key=lambda m: m.course_name)
+
+        if not course_metas:
+            placeholder = QLabel("还没有课程")
+            placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            placeholder.setStyleSheet(theme.body_qss(size=11, color=theme.TEXT_LO))
+            self._course_col.insertWidget(0, placeholder)
+            return
+
+        for i, meta in enumerate(course_metas):
+            self._courses[meta.course_name] = meta.description or ""
+            btn = QPushButton(meta.course_name)
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                "QPushButton { background: rgba(255, 255, 255, 0.03); border: none;"
+                f"  border-radius: {theme.RADIUS_SM}px; padding: 8px 10px;"
+                f"  color: {theme.TEXT_MID}; font-size: 12px; text-align: left; }}"
+                "QPushButton:hover { background: rgba(255, 255, 255, 0.07);"
+                f"  color: {theme.TEXT_HI}; }}"
+                "QPushButton:checked { background: rgba(10, 132, 255, 0.12);"
+                f"  color: {theme.ACCENT_BLUE}; }}"
+            )
+            btn.clicked.connect(
+                lambda checked, n=meta.course_name: self._select_course(n)
+            )
+            self._course_col.insertWidget(i, btn)
+
+    def _on_courses_failed(self, message: str) -> None:
+        self._courses.clear()
+        self._clear_course_rows()
+        placeholder = QLabel(f"加载失败：{message}")
+        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        placeholder.setStyleSheet(theme.body_qss(size=11, color=theme.TEXT_LO))
+        self._course_col.insertWidget(0, placeholder)
+
+    def _select_course(self, name: str) -> None:
+        if self._selected_course == name:
+            return
+        self._selected_course = name
+        self._export_btn.setEnabled(True)
+        # 取消其他按钮的 checked 状态
+        for i in range(self._course_col.count() - 1):
+            widget = self._course_col.itemAt(i).widget()
+            if isinstance(widget, QPushButton):
+                widget.setChecked(widget.text() == name)
+
+    # ── 导出 ──
+
+    def _browse_export_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "选择导出目录")
+        if path:
+            self._export_dir_edit.setText(path)
+
+    def _start_export(self) -> None:
+        if self._storage is None or self._registry is None:
+            self._export_status.setText("依赖未就绪，稍后再试")
+            return
+        if not self._selected_course:
+            self._export_status.setText("先选择一个课程")
+            return
+        target_dir = self._export_dir_edit.text().strip()
+        if not target_dir:
+            self._export_status.setText("先选择导出目录")
+            return
+        target = Path(target_dir).expanduser() / f"{self._selected_course}.moss-course.zip"
+        self._export_btn.setEnabled(False)
+        self._export_status.setText("导出中…")
+
+        async def _export():
+            from framework.resources.course_bundle import export_course
+            result = await export_course(
+                self._storage, self._registry,
+                self._selected_course, target,
+            )
+            return f"导出完成：{result}"
+
+        self._worker = _BundleWorker(_export(), parent=self)
+        self._worker.done.connect(self._on_export_done)
+        self._worker.failed.connect(self._on_export_failed)
+        self._worker.start()
+
+    def _on_export_done(self, message: str) -> None:
+        self._export_btn.setEnabled(True)
+        self._export_status.setText(message)
+
+    def _on_export_failed(self, message: str) -> None:
+        self._export_btn.setEnabled(True)
+        self._export_status.setText(f"导出失败：{message}")
+
+    # ── 导入 ──
+
+    def _browse_zip(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择课程包", "",
+            "Course Bundle (*.moss-course.zip);;All Files (*)",
+        )
+        if path:
+            self._zip_edit.setText(path)
+            self._import_btn.setEnabled(True)
+
+    def _start_import(self) -> None:
+        if self._storage is None or self._assets_dir is None:
+            self._import_status.setText("依赖未就绪，稍后再试")
+            return
+        zip_path = Path(self._zip_edit.text().strip()).expanduser()
+        if not zip_path.is_file():
+            self._import_status.setText("先选择一个有效的 zip 文件")
+            return
+        force = self._force_cb.isChecked()
+        self._import_btn.setEnabled(False)
+        self._import_status.setText("导入中…")
+
+        async def _import():
+            from framework.resources.course_bundle import import_course
+            name = await import_course(
+                self._storage, self._assets_dir,
+                zip_path, force=force,
+            )
+            return f"导入完成：{name}"
+
+        self._worker = _BundleWorker(_import(), parent=self)
+        self._worker.done.connect(self._on_import_done)
+        self._worker.failed.connect(self._on_import_failed)
+        self._worker.start()
+
+    def _on_import_done(self, message: str) -> None:
+        self._import_btn.setEnabled(True)
+        self._import_status.setText(message)
+        self._refresh_courses()
+
+    def _on_import_failed(self, message: str) -> None:
+        self._import_btn.setEnabled(True)
+        self._import_status.setText(f"导入失败：{message}")
+
+
 class ToolboxDrawer(QFrame):
     """右侧滑出的工具箱抽屉。默认收起（停在舞台右缘外）。
 
@@ -592,6 +926,23 @@ class ToolboxDrawer(QFrame):
         seg.setSpacing(6)
         self._seg_group = QButtonGroup(self)
         self._stack = QStackedWidget()
+
+        # 课程打包 (index 0)
+        self._bundle_pane = BundlePane()
+        self._stack.addWidget(self._bundle_pane)
+        bundle_btn = QPushButton("课程")
+        bundle_btn.setCheckable(True)
+        bundle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        bundle_btn.setStyleSheet(
+            "QPushButton { background: transparent; border: none;"
+            f"  border-radius: 6px; padding: 5px 0; color: {theme.TEXT_MID};"
+            "  font-size: 12px; }"
+            "QPushButton:checked { background: rgba(255, 255, 255, 0.10);"
+            f"  color: {theme.TEXT_HI}; }}"
+        )
+        self._seg_group.addButton(bundle_btn, 0)
+        seg.addWidget(bundle_btn, stretch=1)
+
         for i, spec in enumerate(TOOLS):
             btn = QPushButton(spec.title)
             btn.setCheckable(True)
@@ -603,7 +954,7 @@ class ToolboxDrawer(QFrame):
                 "QPushButton:checked { background: rgba(255, 255, 255, 0.10);"
                 f"  color: {theme.TEXT_HI}; }}"
             )
-            self._seg_group.addButton(btn, i)
+            self._seg_group.addButton(btn, i + 1)
             seg.addWidget(btn, stretch=1)
             self._stack.addWidget(ImporterPane(spec))
         self._seg_group.idClicked.connect(self._on_tab_clicked)
@@ -620,6 +971,10 @@ class ToolboxDrawer(QFrame):
         if self._open:
             self._refresh_current_pane()
 
+    def set_bundle_deps(self, course_storage, registry, assets_dir: Path) -> None:
+        """注入课程打包依赖。"""
+        self._bundle_pane.set_deps(course_storage, registry, assets_dir)
+
     def _on_tab_clicked(self, index: int) -> None:
         self._stack.setCurrentIndex(index)
         self._refresh_current_pane()
@@ -628,6 +983,8 @@ class ToolboxDrawer(QFrame):
         pane = self._stack.currentWidget()
         if isinstance(pane, ImporterPane):
             pane.refresh_resources()
+        elif isinstance(pane, BundlePane):
+            pane._refresh_courses()
 
     # ---- 开合 ----
 

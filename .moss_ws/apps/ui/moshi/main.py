@@ -28,6 +28,7 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.states_channel import new_channel_state
 from ghoshell_moss.core.blueprint.mindflow import Priority
+from framework.mindflow.lifecycle_nucleus import LifecycleSignal, KIND_APP_READY
 from ghoshell_moss.core.concepts.channel import Channel
 from ghoshell_moss.core.concepts.command import Observe, PyCommand
 from ghoshell_moss.contracts import Storage
@@ -427,7 +428,7 @@ def build_moshi_channel(
     # 命令归属下放各状态——状态激活时其命令并入 channel 命令表，退场即移出。
     # 用途约束（如 authoring 态 load 仅翻参照）归状态 md 纪律管。
 
-    @default_state.command()
+    @channel.build.command()
     async def load_course(name: str) -> Observe:
         """加载指定课程到剧情槽。
 
@@ -453,9 +454,6 @@ def build_moshi_channel(
         return Observe.new(
             f"已加载「{course.name}」（{len(course.ordered_ids)}章：{chaps}）。"
         )
-
-    # authoring 态同样可 load（翻参照）——二次注册同一函数
-    authoring_state.command()(load_course)
 
     async def create_course(name: str, description: str = "") -> Observe:
         """新建课程（脚手架建课：目录 + COURSE.md + 01-all.md），落盘即自动加载。
@@ -786,6 +784,30 @@ async def _run():
     matrix = Matrix.discover()
     app.aboutToQuit.connect(matrix.close)
     window.stage.toolbox.set_assets_root(matrix.workspace.assets().abspath())
+
+    # 课程打包依赖：CourseResourceStorage + ResourceRegistry + assets_dir
+    course_storage = await _get_course_storage(matrix)
+    registry = matrix.resources()
+    window.stage.toolbox.set_bundle_deps(
+        course_storage, registry, matrix.workspace.assets().abspath()
+    )
+
+    def _on_stage_entered() -> None:
+        signal = LifecycleSignal(kind=KIND_APP_READY).to_signal(
+            "MOSHI app 已就绪。",
+            hint=(
+                "MOSHI 五态课堂导演系统已就绪，向用户介绍它的能力和使用方法。\n\n"
+                "舞台主窗：在屏幕上展示五态（默认态/创作/AI讲/跟随讲/讨论）和各态用途，"
+                "以及操作方式——对 Ghost 说话即可切换（\"备课\"/\"开始讲\"/\"讨论一下\"/\"继续讲\"）。\n"
+                "周边辅点卡：铺当前可加载的剧本（见 context 中的【可加载剧本】列表），"
+                "引导用户说\"加载 XX 课\"或\"开始上课\"。"
+            ),
+            description="moshi:ready",
+            priority=Priority.NOTICE,
+        )
+        matrix.session.add_signal(signal)
+
+    window.stage_entered.connect(_on_stage_entered)
 
     def _on_text_input(text: str) -> None:
         matrix.session.add_input_signal(

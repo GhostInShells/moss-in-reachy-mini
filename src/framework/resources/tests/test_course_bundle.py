@@ -1,0 +1,558 @@
+"""course_bundle 真链路测试：真组件 + 真磁盘 + 真 JSONL。
+
+export → zip → import 往返，验证课程文件和素材 JSONL 索引一致性。
+"""
+
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from ghoshell_moss.contracts.workspace import LocalStorage
+from ghoshell_moss.core.resources.local_image import LocalImageStorage
+from ghoshell_moss.core.resources.memory_registry import InMemoryResourcesRegistry
+
+from framework.resources.course import CourseResourceStorage
+from framework.resources.course_bundle import (
+    BUNDLE_FORMAT,
+    _extract_locators,
+    export_course,
+    import_course,
+)
+
+
+# ── locator 提取 ─────────────────────────────────────────────────────────────
+
+
+def test_extract_locators_basic():
+    """基本格式。"""
+    text = "pil-image://workspace-assets/test.png"
+    assert _extract_locators(text) == {"pil-image://workspace-assets/test.png"}
+
+
+def test_extract_locators_markdown_image():
+    """Markdown 图片语法中的 locator 正确提取，不含尾部 )。"""
+    text = "![alt](pil-image://workspace-assets/img.png)"
+    assert _extract_locators(text) == {"pil-image://workspace-assets/img.png"}
+
+
+def test_extract_locators_mixed_schemes():
+    """多种 scheme 混合 + 去重。"""
+    text = """
+    image: pil-image://workspace-assets/a.png
+    video: local-webm://workspace-assets/b.webm
+    audio: local-audio://workspace-assets/c.m4a
+    dup:  pil-image://workspace-assets/a.png
+    """
+    result = _extract_locators(text)
+    assert "pil-image://workspace-assets/a.png" in result
+    assert "local-webm://workspace-assets/b.webm" in result
+    assert "local-audio://workspace-assets/c.m4a" in result
+    assert len(result) == 3
+
+
+def test_extract_locators_excludes_moshi_course():
+    """moshi-course 不在 asset scheme 列表，不被提取。"""
+    text = "ref: moshi-course://workspace-courses/other/_meta"
+    assert _extract_locators(text) == set()
+
+
+def test_extract_locators_chinese_path():
+    """中文路径名。"""
+    text = "pil-image://workspace-assets/溪流.png"
+    assert _extract_locators(text) == {"pil-image://workspace-assets/溪流.png"}
+
+
+# ── 真链路往返 ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_export_import_roundtrip(tmp_path):
+    """建课+素材 → export zip → import 新位置 → 验证文件与 JSONL。"""
+
+    # === 素材 ===
+    assets_root = tmp_path / "assets"
+    pil_files = assets_root / "pil-images" / "pil-image"
+    pil_files.mkdir(parents=True)
+
+    img = Image.new("RGB", (100, 100), color="red")
+    img.save(pil_files / "test.png")
+
+    pil_entry = {
+        "host": "workspace-assets",
+        "path": "test",
+        "description": "",
+        "file_name": "test.png",
+        "width": 100,
+        "height": 100,
+        "format": "PNG",
+        "file_size": (pil_files / "test.png").stat().st_size,
+        "tags": [],
+        "created_at": "2026-07-27T00:00:00+00:00",
+    }
+    (assets_root / "pil-images" / "pil-image.jsonl").write_text(
+        json.dumps(pil_entry, ensure_ascii=False) + "\n"
+    )
+
+    # === 课程 ===
+    course_root = tmp_path / "moshi_courses"
+    course_dir = course_root / "test_course"
+    course_dir.mkdir(parents=True)
+
+    (course_dir / "COURSE.md").write_text("""---
+description: 测试课程
+---
+
+## 知识背景
+""")
+    (course_dir / "01-ch1.md").write_text("""---
+id: ch1
+title: 第一章
+order: 1
+---
+
+# 第一章
+
+图片引用: ![test](pil-image://workspace-assets/test)
+""")
+
+    # === Storage + Registry ===
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+
+    registry = InMemoryResourcesRegistry()
+    registry.register(
+        LocalImageStorage(assets_root / "pil-images", host="workspace-assets")
+    )
+
+    # === Export ===
+    zip_path = tmp_path / "test_course.moss-course.zip"
+    result = await export_course(storage, registry, "test_course", zip_path)
+    assert result == zip_path
+    assert zip_path.exists()
+
+    # 检查 zip 内容
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = zf.namelist()
+        assert "manifest.json" in names
+        assert "COURSE.md" in names
+        assert "01-ch1.md" in names
+        assert "assets/test.png" in names
+        manifest = json.loads(zf.read("manifest.json"))
+        assert manifest["format"] == BUNDLE_FORMAT
+        assert manifest["course"]["name"] == "test_course"
+        assert len(manifest["chapters"]) == 1
+        assert manifest["chapters"][0]["id"] == "ch1"
+        assert len(manifest["assets"]) == 1
+        assert manifest["assets"][0]["scheme"] == "pil-image"
+
+    # === Import to new location ===
+    new_assets = tmp_path / "new_assets"
+    new_course_root = tmp_path / "new_moshi_courses"
+    new_course_root.mkdir(parents=True)
+    new_storage = CourseResourceStorage(LocalStorage(new_course_root))
+
+    imported_name = await import_course(new_storage, new_assets, zip_path)
+    assert imported_name == "test_course"
+
+    # === Verify: 课程文件 ===
+    new_storage.scan()
+    assert (new_course_root / "test_course" / "COURSE.md").exists()
+    assert (new_course_root / "test_course" / "01-ch1.md").exists()
+    assert (new_course_root / "test_course" / "COURSE.md").read_text() == (
+        course_dir / "COURSE.md"
+    ).read_text()
+
+    # === Verify: 素材文件 + JSONL ===
+    assert (new_assets / "pil-images" / "pil-image" / "test.png").exists()
+
+    new_jsonl = new_assets / "pil-images" / "pil-image.jsonl"
+    assert new_jsonl.exists()
+    new_entries = [
+        json.loads(l) for l in new_jsonl.read_text().splitlines() if l.strip()
+    ]
+    assert len(new_entries) == 1
+    e = new_entries[0]
+    assert e["path"] == "test"
+    assert e["file_name"] == "test.png"
+    assert e["host"] == "workspace-assets"
+    assert e["width"] == 100
+    assert e["height"] == 100
+
+
+# ── 导入冲突 ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_import_course_exists_error(tmp_path):
+    """已存在同名课程 + force=False → ValueError。"""
+    course_root = tmp_path / "moshi_courses"
+    (course_root / "existing").mkdir(parents=True)
+    (course_root / "existing" / "COURSE.md").write_text(
+        "---\ndescription: x\n---\nbody"
+    )
+
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+
+    zip_path = tmp_path / "existing.moss-course.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "format": BUNDLE_FORMAT,
+                    "course": {"name": "existing", "description": "x"},
+                    "chapters": [],
+                    "assets": [],
+                }
+            ),
+        )
+        zf.writestr("COURSE.md", "---\ndescription: x\n---\nbody")
+
+    with pytest.raises(ValueError, match="已存在"):
+        await import_course(storage, tmp_path / "assets", zip_path, force=False)
+
+
+@pytest.mark.asyncio
+async def test_import_course_force_overwrite(tmp_path):
+    """force=True 覆盖已有课程。"""
+    course_root = tmp_path / "moshi_courses"
+    (course_root / "overwrite_me").mkdir(parents=True)
+    (course_root / "overwrite_me" / "COURSE.md").write_text(
+        "---\ndescription: old\n---\nold body"
+    )
+
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+
+    zip_path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "format": BUNDLE_FORMAT,
+                    "course": {"name": "overwrite_me", "description": "new"},
+                    "chapters": [],
+                    "assets": [],
+                }
+            ),
+        )
+        zf.writestr("COURSE.md", "---\ndescription: new\n---\nnew body")
+
+    result = await import_course(storage, tmp_path / "assets", zip_path, force=True)
+    assert result == "overwrite_me"
+
+    storage.refresh()
+    content = (course_root / "overwrite_me" / "COURSE.md").read_text()
+    assert "new body" in content
+
+
+# ── 无素材课程 ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_export_import_no_assets(tmp_path):
+    """课程不含任何 asset locator — 正常导出，manifest.assets 为空。"""
+    course_root = tmp_path / "moshi_courses"
+    (course_root / "plain_course").mkdir(parents=True)
+    (course_root / "plain_course" / "COURSE.md").write_text(
+        "---\ndescription: 纯文本课\n---\n\n无素材\n"
+    )
+
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+
+    registry = InMemoryResourcesRegistry()
+
+    zip_path = tmp_path / "plain.moss-course.zip"
+    result = await export_course(storage, registry, "plain_course", zip_path)
+    assert result.exists()
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        assert manifest["assets"] == []
+
+    # 导入到新位置
+    new_root = tmp_path / "new_moshi_courses"
+    new_root.mkdir(parents=True)
+    new_storage = CourseResourceStorage(LocalStorage(new_root))
+
+    name = await import_course(new_storage, tmp_path / "new_assets", zip_path)
+    assert name == "plain_course"
+    new_storage.scan()
+    assert (new_root / "plain_course" / "COURSE.md").exists()
+
+
+# ── 课程不存在 ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_export_course_not_found(tmp_path):
+    """导出不存在的课程 → ValueError。"""
+    storage = CourseResourceStorage(LocalStorage(tmp_path / "moshi_courses"))
+    storage.scan()
+    registry = InMemoryResourcesRegistry()
+
+    with pytest.raises(ValueError, match="不存在"):
+        await export_course(storage, registry, "ghost", tmp_path / "out.zip")
+
+
+# ── audio + webm 素材往返 ──────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_export_import_with_audio_and_webm(tmp_path):
+    """课程引用 audio 和 webm 素材 — 导出后再导入，验证文件与 JSONL。"""
+
+    assets_root = tmp_path / "assets"
+
+    # audio
+    aud_files = assets_root / "audios" / "local-audio"
+    aud_files.mkdir(parents=True)
+    (aud_files / "bgm.m4a").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+    (assets_root / "audios" / "local-audio.jsonl").write_text(
+        json.dumps(
+            {
+                "host": "workspace-assets",
+                "path": "bgm",
+                "file_name": "bgm.m4a",
+                "file_size": 12,
+                "content_type": "audio/mp4",
+                "description": "",
+                "created_at": "2026-07-27T00:00:00+00:00",
+            },
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
+
+    # webm
+    webm_files = assets_root / "videos" / "local-webm"
+    webm_files.mkdir(parents=True)
+    (webm_files / "clip.webm").write_bytes(b"\x1a\x45\xdf\xa3")
+    (assets_root / "videos" / "local-webm.jsonl").write_text(
+        json.dumps(
+            {
+                "host": "workspace-assets",
+                "path": "clip",
+                "file_name": "clip.webm",
+                "file_size": 4,
+                "content_type": "video/webm",
+                "description": "",
+                "created_at": "2026-07-27T00:00:00+00:00",
+            },
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
+
+    # course
+    course_root = tmp_path / "moshi_courses"
+    course_dir = course_root / "av_course"
+    course_dir.mkdir(parents=True)
+    (course_dir / "COURSE.md").write_text("---\ndescription: 音视频课\n---\nk")
+    (course_dir / "01-main.md").write_text(
+        "---\nid: main\norder: 1\ntitle: 主章\n---\n"
+        "音频: local-audio://workspace-assets/bgm\n"
+        "视频: local-webm://workspace-assets/clip\n"
+    )
+
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+
+    registry = InMemoryResourcesRegistry()
+    from framework.resources.local_audio import LocalAudioStorage
+    from framework.resources.local_video import LocalWebmStorage
+
+    registry.register(LocalAudioStorage(assets_root / "audios", host="workspace-assets"))
+    registry.register(LocalWebmStorage(assets_root / "videos", host="workspace-assets"))
+
+    # export
+    zip_path = tmp_path / "av.moss-course.zip"
+    await export_course(storage, registry, "av_course", zip_path)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        assert len(manifest["assets"]) == 2
+        schemes = {a["scheme"] for a in manifest["assets"]}
+        assert schemes == {"local-audio", "local-webm"}
+
+    # import
+    new_assets = tmp_path / "new_assets"
+    new_root = tmp_path / "new_moshi_courses"
+    new_root.mkdir(parents=True)
+    new_storage = CourseResourceStorage(LocalStorage(new_root))
+
+    await import_course(new_storage, new_assets, zip_path)
+
+    # 文件落盘
+    assert (new_assets / "audios" / "local-audio" / "bgm.m4a").exists()
+    assert (new_assets / "videos" / "local-webm" / "clip.webm").exists()
+
+    # JSONL
+    audio_jsonl = new_assets / "audios" / "local-audio.jsonl"
+    entries = [json.loads(l) for l in audio_jsonl.read_text().splitlines() if l.strip()]
+    assert entries[0]["path"] == "bgm"
+    assert entries[0]["content_type"] == "audio/mp4"
+
+    webm_jsonl = new_assets / "videos" / "local-webm.jsonl"
+    entries = [json.loads(l) for l in webm_jsonl.read_text().splitlines() if l.strip()]
+    assert entries[0]["path"] == "clip"
+
+
+# ── JSONL 替换已有条目 ────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_import_jsonl_upsert_replaces(tmp_path):
+    """导入前 JSONL 已有同名 path → 旧条目被替换而非追加。"""
+    assets_dir = tmp_path / "assets"
+
+    # 预写一条 JSONL（模拟之前已导入过同一素材）
+    pil_dir = assets_dir / "pil-images"
+    pil_dir.mkdir(parents=True)
+    old_jsonl = pil_dir / "pil-image.jsonl"
+    old_jsonl.write_text(
+        json.dumps(
+            {
+                "host": "workspace-assets",
+                "path": "same_path",
+                "file_name": "old.png",
+                "width": 10,
+                "height": 10,
+                "format": "PNG",
+                "file_size": 99,
+                "tags": [],
+                "description": "",
+                "created_at": "2000-01-01T00:00:00+00:00",
+            },
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
+
+    # 造 zip（asset 指向同 path 但不同 file_name）
+    course_root = tmp_path / "moshi_courses"
+
+    zip_path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "format": BUNDLE_FORMAT,
+                    "course": {"name": "c", "description": "d"},
+                    "chapters": [],
+                    "assets": [
+                        {
+                            "scheme": "pil-image",
+                            "host": "workspace-assets",
+                            "path": "same_path",
+                            "file_name": "new.png",
+                            "file": "assets/new.png",
+                            "width": 200,
+                            "height": 100,
+                            "image_format": "PNG",
+                        }
+                    ],
+                }
+            ),
+        )
+        zf.writestr("COURSE.md", "---\ndescription: d\n---\nb")
+        # 1x1 PNG
+        import struct, zlib
+
+        def _png(width, height):
+            raw = b""
+            for y in range(height):
+                raw += b"\x00" + b"\x00\x00\xff" * width
+            c = zlib.compress(raw)
+            chunks = [
+                b"\x89PNG\r\n\x1a\n",
+                _chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)),
+                _chunk(b"IDAT", c),
+                _chunk(b"IEND", b""),
+            ]
+            return b"".join(chunks)
+
+        def _chunk(t, d):
+            return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+        zf.writestr("assets/new.png", _png(1, 1))
+
+    new_storage = CourseResourceStorage(LocalStorage(course_root))
+    await import_course(new_storage, assets_dir, zip_path)
+
+    # 验证：旧条目被替换，只有一条记录，且字段为新值
+    entries = [json.loads(l) for l in old_jsonl.read_text().splitlines() if l.strip()]
+    assert len(entries) == 1
+    assert entries[0]["path"] == "same_path"
+    assert entries[0]["file_name"] == "new.png"
+    assert entries[0]["width"] == 200
+
+
+# ── 素材未找到时跳过 ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_export_missing_asset_skipped(tmp_path, caplog):
+    """课程引用 registry 中不存在的 locator → 跳过并警告，不崩。"""
+    course_root = tmp_path / "moshi_courses"
+    course_dir = course_root / "broken_refs"
+    course_dir.mkdir(parents=True)
+    (course_dir / "COURSE.md").write_text("---\ndescription: x\n---\nk")
+    (course_dir / "01-ch.md").write_text(
+        "---\nid: c1\norder: 1\ntitle: t\n---\n"
+        "pil-image://workspace-assets/ghost.png\n"
+    )
+
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+
+    # registry 里只注册一个空 image storage，没有 ghost.png
+    registry = InMemoryResourcesRegistry()
+    (tmp_path / "assets" / "pil-images").mkdir(parents=True)
+    (tmp_path / "assets" / "pil-images" / "pil-image.jsonl").write_text("")
+    registry.register(
+        LocalImageStorage(tmp_path / "assets" / "pil-images", host="workspace-assets")
+    )
+
+    zip_path = tmp_path / "broken.moss-course.zip"
+    result = await export_course(storage, registry, "broken_refs", zip_path)
+
+    assert result.exists()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        assert manifest["assets"] == []
+
+    assert "无法解析" in caplog.text
+
+
+# ── bad format ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_import_bad_format(tmp_path):
+    """非法 format 值 → ValueError。"""
+    zip_path = tmp_path / "bad.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "format": "not-a-bundle",
+                    "course": {"name": "x", "description": ""},
+                    "chapters": [],
+                    "assets": [],
+                }
+            ),
+        )
+
+    storage = CourseResourceStorage(LocalStorage(tmp_path / "moshi_courses"))
+
+    with pytest.raises(ValueError, match="不是有效的 course bundle"):
+        await import_course(storage, tmp_path / "assets", zip_path)

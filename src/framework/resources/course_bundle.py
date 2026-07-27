@@ -1,0 +1,384 @@
+"""Course bundle export/import — offline .moss-course.zip packaging.
+
+导出：扫描课程 body 中的 locator 引用收集关联素材，打 zip 包。
+导入：解包 zip，课程写回 CourseResourceStorage，素材写回各 scheme 存储目录并更新 JSONL 索引。
+
+纯 Python，不依赖 Qt — moshi UI 和 CLI 都能复用。
+"""
+
+import io
+import json
+import logging
+import mimetypes
+import re
+import shutil
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from PIL import Image
+
+from ghoshell_moss.contracts.resource import ResourceRegistry
+from framework.resources.course import (
+    CourseResourceInfo,
+    CourseResourceStorage,
+    COURSE_META_FILENAME,
+    _split_frontmatter,
+)
+
+__all__ = ["export_course", "import_course", "BUNDLE_FORMAT"]
+
+_logger = logging.getLogger(__name__)
+
+BUNDLE_FORMAT = "moss-course-bundle"
+
+# Locator extraction — matches scheme://host/path in markdown bodies.
+# Excludes moshi-course (self-referential, not a bundleable asset).
+_SCHEME_PATTERN = "pil-image|local-webm|local-audio|local-video"
+_LOCATOR_RE = re.compile(rf"(?:{_SCHEME_PATTERN})://[^\s<>\"')]+")
+
+# Storage directory layout relative to workspace.assets().
+# Mirrors the ResourceMeta.__init__ defaults in manifests/resources.py
+# and the MOSS framework's local_image.py.
+_SCHEME_LAYOUT: dict[str, dict[str, str]] = {
+    "pil-image": {
+        "data_subdir": "pil-images",
+        "files_subdir": "pil-image",
+        "index_file": "pil-image.jsonl",
+    },
+    "local-audio": {
+        "data_subdir": "audios",
+        "files_subdir": "local-audio",
+        "index_file": "local-audio.jsonl",
+    },
+    "local-video": {
+        "data_subdir": "videos",
+        "files_subdir": "local-video",
+        "index_file": "local-video.jsonl",
+    },
+    "local-webm": {
+        "data_subdir": "videos",
+        "files_subdir": "local-webm",
+        "index_file": "local-webm.jsonl",
+    },
+}
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+
+def _extract_locators(text: str) -> set[str]:
+    """从文本中提取所有 asset locator，去重返回。"""
+    return set(_LOCATOR_RE.findall(text))
+
+
+def _guess_content_type(file_name: str) -> str:
+    ct, _ = mimetypes.guess_type(file_name)
+    return ct or "application/octet-stream"
+
+
+# ── export ───────────────────────────────────────────────────────────────────
+
+
+async def export_course(
+    storage: CourseResourceStorage,
+    registry: ResourceRegistry,
+    name: str,
+    target_path: Path,
+) -> Path:
+    """导出课程为 .moss-course.zip。
+
+    1. 从 storage 获取 COURSE.md + 所有章节 md
+    2. 对每份 md body 做正则提取 locator
+    3. 去重后通过 registry 收集素材二进制
+    4. 写 manifest.json + zip
+
+    Args:
+        storage: 课程存储
+        registry: 跨 scheme 素材寻址
+        name: 课程名
+        target_path: 输出 zip 路径（父目录不存在则自动创建）
+
+    Returns:
+        生成的 zip 文件 Path
+
+    Raises:
+        ValueError: 课程不存在
+    """
+    # 获取所有资源并筛选课程
+    all_infos = await storage.list_infos()
+    course_metas = [m for m in all_infos if m.course_name == name and not m.chapter_id]
+    if not course_metas:
+        raise ValueError(f"课程 '{name}' 不存在")
+    course_meta = course_metas[0]
+
+    chapters = [m for m in all_infos if m.course_name == name and m.chapter_id]
+    chapters.sort(key=lambda m: m.order)
+
+    # 读 COURSE.md 原文（含 frontmatter）
+    course_item = await storage.get(f"{name}/_meta")
+    if course_item is None:
+        raise ValueError(f"课程 '{name}' 元文件无法读取")
+    course_raw = await course_item.get()
+    course_fm, _ = _split_frontmatter(course_raw)
+
+    # 读所有章节原文
+    chapter_files: dict[str, str] = {}  # filename → raw content
+    all_text = course_raw
+    for ch in chapters:
+        item = await storage.get(ch.path)
+        if item is None:
+            continue
+        raw = await item.get()
+        filename = ch.path.split("/", 1)[-1]
+        chapter_files[filename] = raw
+        all_text += "\n" + raw
+
+    # 提取 locator 并收集素材
+    locators = _extract_locators(all_text)
+    manifest_assets: list[dict] = []
+    asset_binaries: list[bytes] = []
+    used_names: set[str] = set()
+
+    for locator in sorted(locators):
+        item = await registry.get(locator)
+        if item is None:
+            _logger.warning("导出 '%s': locator 无法解析 — %s", name, locator)
+            continue
+
+        scheme = item.info.scheme()
+        if scheme not in _SCHEME_LAYOUT:
+            continue
+
+        # 获取二进制
+        data = await item.get()
+        if isinstance(data, Image.Image):
+            buf = io.BytesIO()
+            fmt = data.format or "PNG"
+            data.save(buf, format=fmt)
+            raw = buf.getvalue()
+        elif isinstance(data, Path):
+            raw = data.read_bytes()
+        else:
+            _logger.warning("导出 '%s': 不支持的 get() 返回类型 — %s", name, type(data))
+            continue
+
+        file_name = getattr(item.info, "file_name", None)
+        if not file_name:
+            ext = _guess_ext(scheme)
+            file_name = f"{item.info.path}.{ext}"
+
+        # 确保 zip 内文件名唯一（不同 path 可能映射到同名文件）
+        zip_name = file_name
+        counter = 1
+        while zip_name in used_names:
+            stem, dot_ext = (file_name.rsplit(".", 1) + [""])[:2]
+            zip_name = f"{stem}_{counter}.{dot_ext}" if dot_ext else f"{stem}_{counter}"
+            counter += 1
+        used_names.add(zip_name)
+
+        asset_entry: dict = {
+            "scheme": scheme,
+            "host": item.info.host,
+            "path": item.info.path,
+            "file_name": file_name,
+            "file": f"assets/{zip_name}",
+        }
+
+        if isinstance(data, Image.Image):
+            asset_entry["width"] = data.width
+            asset_entry["height"] = data.height
+            asset_entry["image_format"] = data.format or "PNG"
+        else:
+            ct = getattr(item.info, "content_type", "") or _guess_content_type(file_name)
+            asset_entry["content_type"] = ct
+
+        manifest_assets.append(asset_entry)
+        asset_binaries.append(raw)
+
+    # 构建 manifest
+    manifest = {
+        "format": BUNDLE_FORMAT,
+        "course": {
+            "name": name,
+            "description": course_fm.get("description", ""),
+        },
+        "chapters": [
+            {
+                "id": ch.chapter_id,
+                "order": ch.order,
+                "title": ch.title,
+                "file": ch.path.split("/", 1)[-1],
+            }
+            for ch in chapters
+        ],
+        "assets": manifest_assets,
+    }
+
+    # 写 zip（不压缩 — 视频已编码，再压无益且慢）
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(target_path, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        zf.writestr(COURSE_META_FILENAME, course_raw)
+        for filename, content in chapter_files.items():
+            zf.writestr(filename, content)
+        for entry, raw in zip(manifest_assets, asset_binaries):
+            zf.writestr(entry["file"], raw)
+
+    return target_path
+
+
+def _guess_ext(scheme: str) -> str:
+    """回退：按 scheme 猜文件扩展名（file_name 缺失时）。"""
+    return {
+        "pil-image": "png",
+        "local-webm": "webm",
+        "local-video": "mp4",
+        "local-audio": "m4a",
+    }.get(scheme, "bin")
+
+
+# ── import ───────────────────────────────────────────────────────────────────
+
+
+async def import_course(
+    storage: CourseResourceStorage,
+    assets_dir: Path,
+    zip_path: Path,
+    force: bool = False,
+) -> str:
+    """从 .moss-course.zip 导入课程。
+
+    1. 解包读 manifest.json，校验 format
+    2. 检查目标课程是否已存在（非 force 则报错）
+    3. 写 COURSE.md + 章节 md 到 storage 根目录
+    4. 写素材文件到各 scheme 对应目录并更新 JSONL 索引
+    5. storage.refresh() 刷新内存索引
+
+    Args:
+        storage: 课程存储（目标）
+        assets_dir: workspace.assets() 绝对路径，素材写入根
+        zip_path: 输入 zip 路径
+        force: 覆盖已有课程
+
+    Returns:
+        课程名
+
+    Raises:
+        ValueError: format 不匹配、课程已存在（非 force）
+    """
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        # 1. 读 manifest
+        manifest_raw = zf.read("manifest.json")
+        manifest = json.loads(manifest_raw)
+
+        if manifest.get("format") != BUNDLE_FORMAT:
+            raise ValueError(
+                f"不是有效的 course bundle (format={manifest.get('format')})"
+            )
+
+        course_name: str = manifest["course"]["name"]
+
+        # 2. 检查已存在
+        all_infos = await storage.list_infos()
+        existing = [
+            m for m in all_infos
+            if m.course_name == course_name and not m.chapter_id
+        ]
+        if existing and not force:
+            raise ValueError(
+                f"课程 '{course_name}' 已存在，使用 force=True 覆盖"
+            )
+
+        if force:
+            existing_dir = storage._root / course_name
+            if existing_dir.exists():
+                shutil.rmtree(existing_dir)
+
+        # 3. 写课程文件
+        course_dir = storage._root / course_name
+        course_dir.mkdir(parents=True, exist_ok=True)
+        (course_dir / COURSE_META_FILENAME).write_bytes(
+            zf.read(COURSE_META_FILENAME)
+        )
+        for ch in manifest["chapters"]:
+            (course_dir / ch["file"]).write_bytes(zf.read(ch["file"]))
+
+        # 4. 写素材文件
+        for asset in manifest.get("assets", []):
+            scheme = asset["scheme"]
+            layout = _SCHEME_LAYOUT.get(scheme)
+            if layout is None:
+                _logger.warning("导入 '%s': 不支持的 scheme — %s", course_name, scheme)
+                continue
+
+            file_name: str = asset["file_name"]
+            files_dir = assets_dir / layout["data_subdir"] / layout["files_subdir"]
+            files_dir.mkdir(parents=True, exist_ok=True)
+            dest = files_dir / file_name
+            dest.write_bytes(zf.read(asset["file"]))
+
+            # 更新 JSONL 索引
+            jsonl_path = assets_dir / layout["data_subdir"] / layout["index_file"]
+            _upsert_jsonl(jsonl_path, asset, file_name, dest)
+
+        # 5. 刷新 storage
+        storage.refresh()
+
+        return course_name
+
+
+def _upsert_jsonl(
+    jsonl_path: Path,
+    asset: dict,
+    file_name: str,
+    dest: Path,
+) -> None:
+    """在 JSONL 索引中新增或更新一条素材记录。
+
+    读现有 JSONL → 删除同 path+host 的旧条目 → append 新条目。
+    """
+    entry: dict = {
+        "host": asset["host"],
+        "path": asset["path"],
+        "description": "",
+        "file_name": file_name,
+        "file_size": dest.stat().st_size,
+    }
+
+    scheme = asset["scheme"]
+    if scheme == "pil-image":
+        entry["width"] = asset.get("width")
+        entry["height"] = asset.get("height")
+        entry["format"] = asset.get("image_format", "")
+        entry["tags"] = []
+    else:
+        entry["content_type"] = asset.get("content_type", _guess_content_type(file_name))
+
+    entry["created_at"] = datetime.now(timezone.utc).isoformat()
+
+    # 读已有行，去旧留新
+    lines: list[str] = []
+    if jsonl_path.exists():
+        text = jsonl_path.read_text(encoding="utf-8")
+        lines = [l for l in text.splitlines() if l.strip()]
+
+    kept: list[str] = []
+    target_path = asset["path"]
+    target_host = asset["host"]
+    for line in lines:
+        try:
+            obj = json.loads(line)
+            if obj.get("path") == target_path and obj.get("host") == target_host:
+                continue
+            kept.append(line)
+        except json.JSONDecodeError:
+            kept.append(line)
+
+    kept.append(json.dumps(entry, ensure_ascii=False))
+
+    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+    content = "\n".join(kept)
+    if content:
+        content += "\n"
+    jsonl_path.write_text(content, encoding="utf-8")
