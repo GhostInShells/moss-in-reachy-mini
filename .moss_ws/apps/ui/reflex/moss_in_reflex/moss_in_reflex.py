@@ -325,21 +325,30 @@ async def moss():
             _last_mood = [""]
 
             def _eval_mood():
-                # speaking 优先
+                # 优先级: deliberate listening > speaking > ambient listening > idle
+                # deliberate 可打断 speaking；ambient 不抢 speaking。
+
+                # 1) deliberate listening — 最高优先级，可打断 speaking
+                for topic in reversed(_hearing_window.values()):
+                    if topic.deliberate and topic.kind in ("started", "partial"):
+                        return "listening"
+                    elif topic.deliberate and topic.kind in ("final", "aborted"):
+                        break  # deliberate 结束，释放优先级，继续往下看
+
+                # 2) speaking
                 for topic in reversed(_runtime_window.values()):
                     if topic.device_name == "speaker":
                         if topic.running:
                             return "speaking"
                         break
-                # listening: 仅 deliberate=True 的事件驱动心核进入聆听态；
-                # ambient/垫话(non-deliberate)不改变 orb_mood，避免打断 speak 或伪触发聆听
+
+                # 3) ambient listening — 不抢 speaking
                 for topic in reversed(_hearing_window.values()):
-                    if not topic.deliberate:
-                        continue
-                    if topic.kind in ("started", "partial"):
+                    if not topic.deliberate and topic.kind in ("started", "partial"):
                         return "listening"
-                    elif topic.kind in ("final", "aborted"):
+                    elif not topic.deliberate and topic.kind in ("final", "aborted"):
                         return "idle"
+
                 return "idle"
 
             def _on_mood_change(_window):
