@@ -1,17 +1,19 @@
 """布局区域 — 舞台浮层（Apple 式无框）。
 
 TrafficLights：左上角悬浮窗控三灯（关闭/最小化/全屏）。
-FlowTimeline：TEXT 流正文的半透明合并时间线，浮在舞台内容上层，
-无背景框、老行渐隐——文字本身就是界面。
+FlowTimeline：左下角剧本风格时间线——Ghost/人/环境的对话流按时间序排列，
+每条为标签条 + 居中正文，无框无盒，如舞台上的台词投影。
 AppRail：右缘 app 状态铭文。
 StateGlyph：右下角课堂状态铭文（五态 + 当前课程），RailDivider 淡线隔开 app 名录。
 ShellButtons：右下角壳层功能钮。
 """
 
 import html
+import re
+import time
 
 from PySide6.QtCore import QPropertyAnimation, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -64,67 +66,140 @@ class TrafficLights(QWidget):
         return btn
 
 
-_TL_MAX_ROWS = 6
-_TL_TAIL_CHARS = 280
+_TL_MAX_ENTRIES = 24
 _TL_FLUSH_MS = 50
-_TL_MIN_OPACITY = 0.25
+_TL_MIN_OPACITY = 0.10
+_AMBIENT_MERGE_WINDOW = 5.0  # 同源 ambient 在此窗口内聚合成一条，多行展示
+
+_SCRIPT_LABELS = {"logos": "GHOST", "talk": "你", "ambient": "背景"}
+_SRC_RE = re.compile(r"^\[([^\]]+)\]\s*")
 
 
-class _FlowRow(QLabel):
-    """时间线的一行：● name  正文尾部（可换行）。渐隐由 opacity effect 控制。"""
+class _LabelBar(QWidget):
+    """剧本标签条：极淡细线 + 大写标签 + 极淡细线，居中。"""
+
+    def __init__(self, text: str, color: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._text = text
+        self._color = QColor(color)
+        self.setFixedHeight(15)
+
+    def set_label(self, text: str) -> None:
+        self._text = text
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = p.font()
+        font.setPixelSize(10)
+        p.setFont(font)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(self._text)
+        y = self.height() // 2
+
+        lc = QColor(self._color)
+        lc.setAlpha(70)
+        p.setPen(lc)
+
+        gap = 10
+        left_end = int((self.width() - text_w) / 2 - gap)
+        right_start = int((self.width() + text_w) / 2 + gap)
+        if left_end > 4:
+            p.drawLine(4, y, left_end, y)
+        if right_start < self.width() - 4:
+            p.drawLine(right_start, y, self.width() - 4, y)
+
+        tc = QColor(self._color)
+        tc.setAlpha(120)
+        p.setPen(tc)
+        p.drawText(0, 0, self.width(), self.height(),
+                   Qt.AlignmentFlag.AlignCenter, self._text)
+
+
+class _ScriptEntry(QWidget):
+    """剧本风格的一条：标签条 + 居中正文。
+
+    高度计算：label_bar 固定 15px + spacing 8px + content 自适高度。
+    内容 QLabel 开 word wrap，高度由当前宽度决定。
+    """
+
+    _LABEL_H = 15
+    _GAP = 8
 
     def __init__(self, slot: StreamSlot, parent: QWidget | None = None):
         super().__init__(parent)
         self.slot = slot
         self._buffer = ""
-        self.setTextFormat(Qt.TextFormat.RichText)
-        self.setWordWrap(True)
-        self.setStyleSheet(
-            "QLabel { background: transparent; border: none;"
-            f"  color: {theme.TEXT_HI}; font-size: 17px; }}"
+
+        label = _SCRIPT_LABELS.get(slot.id, slot.title.upper())
+        self._label_bar = _LabelBar(label, slot.accent, self)
+
+        size = {"logos": 17, "talk": 15}.get(slot.id, 13)
+        color = theme.TEXT_MID if slot.id == "ambient" else theme.TEXT_HI
+        self._content = QLabel(self)
+        self._content.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._content.setWordWrap(True)
+        self._content.setTextFormat(Qt.TextFormat.PlainText)
+        self._content.setStyleSheet(
+            f"color: {color}; font-size: {size}px;"
+            "background: transparent; border: none;"
         )
+
         self._effect = QGraphicsOpacityEffect(self)
         self._effect.setOpacity(1.0)
         self.setGraphicsEffect(self._effect)
 
-    def feed(self, text: str) -> None:
-        self._buffer = (self._buffer + text)[-_TL_TAIL_CHARS:]
-        self.render_line()
+    def content_height_for_width(self, width: int) -> int:
+        return self._content.heightForWidth(width)
 
-    def render_line(self) -> None:
-        single_line = " ".join(self._buffer.split())
-        name = html.escape(self.slot.title)
-        self.setText(
-            f'<span style="color:{self.slot.accent}">●</span>'
-            f'&nbsp;<span style="color:{theme.TEXT_MID};'
-            f' font-family:{theme.FONT_MONO}; font-size:13px;">{name}</span>'
-            f'&nbsp;&nbsp;{html.escape(single_line)}'
-        )
+    def height_for_width(self, width: int) -> int:
+        return self._LABEL_H + self._GAP + self.content_height_for_width(width)
+
+    def layout_children(self, width: int) -> None:
+        """给定宽度后摆放子件：label 贴顶，content 接在下方。"""
+        self._label_bar.setGeometry(0, 0, width, self._LABEL_H)
+        ch = self.content_height_for_width(width)
+        self._content.setGeometry(0, self._LABEL_H + self._GAP, width, ch)
+
+    def set_text(self, text: str) -> None:
+        self._buffer = text
+        self._content.setText(text)
+
+    def append_text(self, text: str) -> None:
+        self._buffer += text
+        self._content.setText(self._buffer)
+
+    def append_line(self, text: str) -> None:
+        self._buffer += "\n" + text
+        self._content.setText(self._buffer)
 
     def set_opacity(self, value: float) -> None:
         self._effect.setOpacity(value)
 
 
 class FlowTimeline(QWidget):
-    """舞台左下角的合并时间线：各 TEXT 席位输出按时间交织。
+    """舞台左下角的剧本风格时间线。
 
-    无背景框，文字直接浮在舞台内容上；同席位连续输出并入当前行，
-    换席位则新起一行；最新行贴底、老行向上渐隐（控制台日志式），
-    最多保留 _TL_MAX_ROWS 行。鼠标穿透，不挡舞台交互。
-    定位由 StageContainer.resizeEvent 完成。
+    Ghost／人／环境三轮对话按时间序排列，每条为标签条 + 居中正文。
+    离散话语（talk）每条独立；ambient 同源 5s 窗口内聚合成一条多行；
+    连续流（logos）同条追加。
+    最新条目贴底、老条目向上渐隐（溢出顶部自然裁剪）。
+    鼠标穿透，不挡舞台交互。
+    定位由 StageContainer._layout_overlays 完成。
     """
+
+    _SPACING = 22
 
     def __init__(self, slots: tuple[StreamSlot, ...], parent: QWidget | None = None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._slots = {s.id: s for s in slots_of(slots, SlotKind.TEXT)}
-        self._rows: list[_FlowRow] = []
+        self._entries: list[_ScriptEntry] = []
         self._pending: dict[str, list[str]] = {}
 
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(6)
-        self._layout.addStretch()
+        self._last_ambient_ts = 0.0
+        self._last_ambient_source = ""
 
         self._flush_timer = QTimer(self)
         self._flush_timer.setSingleShot(True)
@@ -132,7 +207,8 @@ class FlowTimeline(QWidget):
         self._flush_timer.timeout.connect(self._flush)
 
     def append_text(self, slot_id: str, delta: str) -> None:
-        """TopicFeed 喂入口。50ms 合并节流。"""
+        """喂入入口。50ms 合并节流，logos 连续流同条追加，talk 每条独立，
+        ambient 同源 5s 窗口内聚合。"""
         if slot_id not in self._slots or not delta:
             return
         self._pending.setdefault(slot_id, []).append(delta)
@@ -140,26 +216,77 @@ class FlowTimeline(QWidget):
             self._flush_timer.start()
 
     def _flush(self) -> None:
+        now = time.monotonic()
         for slot_id, chunks in self._pending.items():
             text = "".join(chunks)
-            if self._rows and self._rows[-1].slot.id == slot_id:
-                self._rows[-1].feed(text)
+            if slot_id == "ambient":
+                m = _SRC_RE.match(text)
+                source = m.group(1) if m else ""
+                body = text[m.end():] if m else text
+                if (
+                    self._entries
+                    and self._entries[-1].slot.id == "ambient"
+                    and source == self._last_ambient_source
+                    and (now - self._last_ambient_ts) < _AMBIENT_MERGE_WINDOW
+                ):
+                    self._entries[-1].append_line(body)
+                else:
+                    entry = _ScriptEntry(self._slots[slot_id], self)
+                    if source:
+                        entry._label_bar.set_label(f"背景 · {source}")
+                    entry.set_text(body)
+                    entry.show()
+                    self._entries.append(entry)
+                self._last_ambient_ts = now
+                self._last_ambient_source = source
+            elif slot_id == "talk":
+                entry = _ScriptEntry(self._slots[slot_id], self)
+                entry.set_text(text)
+                entry.show()
+                self._entries.append(entry)
+            elif self._entries and self._entries[-1].slot.id == slot_id:
+                self._entries[-1].append_text(text)
             else:
-                row = _FlowRow(self._slots[slot_id], self)
-                row.feed(text)
-                self._layout.addWidget(row)
-                self._rows.append(row)
+                entry = _ScriptEntry(self._slots[slot_id], self)
+                entry.set_text(text)
+                entry.show()
+                self._entries.append(entry)
         self._pending.clear()
 
-        while len(self._rows) > _TL_MAX_ROWS:
-            old = self._rows.pop(0)
-            self._layout.removeWidget(old)
+        self._cull()
+        self._relayout()
+        self._apply_fade()
+
+    def _cull(self) -> None:
+        while len(self._entries) > _TL_MAX_ENTRIES:
+            old = self._entries.pop(0)
+            old.setParent(None)
             old.deleteLater()
 
-        n = len(self._rows)
-        for i, row in enumerate(self._rows):
-            fade = 1.0 if n <= 1 else i / (n - 1)
-            row.set_opacity(_TL_MIN_OPACITY + (1.0 - _TL_MIN_OPACITY) * fade)
+    def _relayout(self) -> None:
+        """从底向上摆放条目。顶部溢出条目在父件边界自然裁剪。"""
+        w = self.width()
+        y = self.height()
+        for entry in reversed(self._entries):
+            h = entry.height_for_width(w)
+            y -= h
+            entry.setGeometry(0, y, w, h)
+            entry.layout_children(w)
+            entry.setVisible(y + h > 0)
+            y -= self._SPACING
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
+        super().resizeEvent(event)
+        self._relayout()
+
+    def _apply_fade(self) -> None:
+        n = len(self._entries)
+        for i, entry in enumerate(self._entries):
+            if n <= 2:
+                entry.set_opacity(1.0)
+            else:
+                fade = i / (n - 1)
+                entry.set_opacity(_TL_MIN_OPACITY + (1.0 - _TL_MIN_OPACITY) * fade)
 
 
 class StateGlyph(QLabel):
