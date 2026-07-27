@@ -75,6 +75,20 @@ def _make_message(text: str, name: str = "", tag: str = "speech") -> Message:
     return Message.new(tag, name=name or None).with_content(text)
 
 
+def _fmt_ago(ts: float) -> str:
+    """Unix timestamp → 相对时间字符串。"""
+    if not ts:
+        return ""
+    delta = time.time() - ts
+    if delta < 1:
+        return "刚刚"
+    if delta < 60:
+        return f"{delta:.0f}秒前"
+    if delta < 3600:
+        return f"{delta / 60:.0f}分钟前"
+    return f"{delta / 3600:.0f}小时前"
+
+
 class ArbitrationAdapter(ArbitrationPort):
     """ArbitrationPort 的 wheel 实现。
 
@@ -280,7 +294,13 @@ class ArbitrationAdapter(ArbitrationPort):
             messages.append(_make_message(utterance.text, utterance.speaker_name))
         for ctx_utt in context:
             if ctx_utt.text:
-                messages.append(_make_message(ctx_utt.text, ctx_utt.speaker_name, tag="ambient_speech"))
+                ago = _fmt_ago(ctx_utt.ts)
+                prefix = f"[{ago}] " if ago else ""
+                messages.append(_make_message(
+                    f"{prefix}{ctx_utt.text}",
+                    ctx_utt.speaker_name,
+                    tag="ambient_speech",
+                ))
 
         impulse_id = utterance.utterance_id
         trace_id = ""

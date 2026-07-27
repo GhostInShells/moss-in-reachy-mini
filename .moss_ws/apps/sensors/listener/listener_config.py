@@ -26,8 +26,8 @@ class ListenerConfig(ConfigType):
         description="ECAPA 声纹归属超时(秒)。超时退回 unknown, 不阻塞 SpeechTopic 发布。",
     )
     stale_seconds: float = Field(
-        default=3.0,
-        description="HearingSignal stale 超时(秒)。超过此窗口的信号被 mindflow 丢弃。",
+        default=30.0,
+        description="HearingSignal stale 超时(秒)。环境音在此窗口内保留在 side-buffer，等待下个 deliberate turn 合并。",
     )
     silence_timeout: float = Field(
         default=5.0,
