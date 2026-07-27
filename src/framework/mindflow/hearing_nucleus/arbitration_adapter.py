@@ -312,6 +312,14 @@ class ArbitrationAdapter(ArbitrationPort):
             trace_id = impulse_id
             impulse_id = f"{impulse_id}::final"
 
+        hint = self._opening_hint(opening_logos)
+        if context:
+            ambient_note = (
+                "注意：<ambient_speech> 是你之前听到的环境背景音，"
+                "不是用户当前对你说的话。不需要特别关注或回应，但可以引用或现挂。"
+            )
+            hint = f"{hint}\n{ambient_note}" if hint else ambient_note
+
         impulse = Impulse(
             id=impulse_id,
             trace_id=trace_id,
@@ -322,7 +330,7 @@ class ArbitrationAdapter(ArbitrationPort):
             messages=messages,
             stale_timeout=self._stale_seconds,
             description=f"Speech: {utterance.text[:80]}" if utterance.text else "Speech final",
-            hint=self._opening_hint(opening_logos),
+            hint=hint,
         )
 
         # 清发言权状态(complete pop 语义)
