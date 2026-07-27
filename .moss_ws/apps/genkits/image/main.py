@@ -65,28 +65,34 @@ def _build_generation_signal(result: GenerationResult) -> Signal:
 
 @chan.build.command(
     name="generate",
-    doc="Generate an image from a text prompt asynchronously. "
-    "Returns immediately with a status message; the result is delivered via Signal when ready. "
-    "tag is an opaque identifier returned as-is, not interpreted by the generator.",
     timeout=180.0,
     blocking=False,
 )
 async def generate(
     prompt: str,
     tag: str = "",
+    size: str = "",
 ) -> str:
-    """异步生成图片，立即返回状态信息。
+    """异步生成图片。
 
     :param prompt: Text description of the image.
-    :param tag: Opaque identifier, stored and reported back without interpretation.
-    :return: 状态信息字符串。
+    :param tag: Opaque identifier returned as-is, not interpreted.
+    :param size: Output dimensions as WxH. Leave empty for default 2048x2048 (1:1).
+        Common values:
+        | size | 比例 | 场景 |
+        |------|------|------|
+        | 2048x2048 | 1:1 | 默认、头像、icon |
+        | 2688x1536 | 16:9 | 桌面壁纸、宽屏 |
+        | 1536x2688 | 9:16 | 手机壁纸、人像 |
+        | 2496x1664 | 3:2 | 照片打印 |
+        | 1664x2496 | 2:3 | 竖版照片 |
     """
     label = tag or prompt[:30]
     generator = CommandUtil.force_get_contract(ImageGenerator)
     session = CommandUtil.force_get_contract(Session)
 
     async def _background_generate() -> None:
-        result = await generator.generate(prompt=prompt, tag=tag)
+        result = await generator.generate(prompt=prompt, tag=tag, size=size)
         signal = _build_generation_signal(result)
         session.add_signal(signal)
 
@@ -114,15 +120,6 @@ async def channel_context() -> list[Message]:
     """向 Ghost 描述 channel 当前状态（动态）。"""
     messages: list[Message] = []
 
-    # ── 能力描述（静态）──
-    messages.append(
-        Message.new().with_content(
-            "text_to_image channel(文生图):使用 generate(prompt, tag) 异步生成图片，"
-            "命令立即返回状态信息，结果通过 Signal 通知。\n"
-        )
-    )
-
-    # ── 从 ImageGenerator 读取当前会话状态 ──
     try:
         generator = CommandUtil.force_get_contract(ImageGenerator)
         state = generator.get_state()

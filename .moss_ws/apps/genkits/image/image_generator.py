@@ -60,6 +60,7 @@ class ImageGenerator(ABC):
         prompt: str,
         tag: str = "",
         model: str = "",
+        size: str = "",
     ) -> GenerationResult:
         ...
 
@@ -76,7 +77,7 @@ class BaseImageGenerator(ImageGenerator, ABC):
     """下载 + 状态管理，供具体 ImageGenerator 实现复用。"""
 
     @abstractmethod
-    async def generate(self, prompt: str, tag: str = "", model: str = "") -> GenerationResult:
+    async def generate(self, prompt: str, tag: str = "", model: str = "", size: str = "") -> GenerationResult:
         ...
 
     def __init__(self, api_key: str, storage: LocalImageStorage):
@@ -141,7 +142,7 @@ class DoubaoImageGenerator(BaseImageGenerator):
         BaseImageGenerator.__init__(self, api_key, storage)
 
     async def generate(
-        self, prompt: str, tag: str = "", model: str = ""
+        self, prompt: str, tag: str = "", model: str = "", size: str = ""
     ) -> GenerationResult:
         task_id = unique_id()
         self._begin(task_id, tag, prompt)
@@ -150,7 +151,7 @@ class DoubaoImageGenerator(BaseImageGenerator):
         body = {
             "model": model,
             "prompt": prompt,
-            "size": self.DEFAULT_SIZE,
+            "size": size or self.DEFAULT_SIZE,
             "response_format": "url",
             "output_format": "png",
             "watermark": False,
@@ -246,7 +247,7 @@ class QwenImageGenerator(BaseImageGenerator):
         BaseImageGenerator.__init__(self, api_key, storage)
 
     async def generate(
-        self, prompt: str, tag: str = "", model: str = ""
+        self, prompt: str, tag: str = "", model: str = "", size: str = ""
     ) -> GenerationResult:
         task_id = unique_id()
         self._begin(task_id, tag, prompt)
@@ -260,7 +261,7 @@ class QwenImageGenerator(BaseImageGenerator):
                 ],
             },
             "parameters": {
-                "size": self.DEFAULT_SIZE.replace("x", "*"),
+                "size": (size or self.DEFAULT_SIZE).replace("x", "*"),
                 "n": 1,
                 "watermark": False,
             },
