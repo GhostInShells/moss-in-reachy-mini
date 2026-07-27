@@ -253,6 +253,10 @@ async def test_narrating_context_has_overview_and_detail(tmp_path):
         assert "DISCIPLINE_NARRATING" in ctx
         assert "【当前剧本】" in ctx  # 概况
         assert "单章正文MARK_DETAIL" in ctx  # 详文留槽
+        # TODO(moss-main-rejoin) 临时 Project Ground 也进入同一真 CTML context。
+        assert "Moshi course ground" in ctx
+        assert "State: narrating" in ctx
+        assert "Chapter ID: 01-all" in ctx
 
 
 @pytest.mark.asyncio

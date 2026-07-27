@@ -1,3 +1,14 @@
+"""Legacy Reachy Mini Storage Memory implementation.
+
+This module is intentionally retained as orphaned historical code. It is not
+imported by the channel or provider manifests, so Reachy Mini cannot construct
+``SimpleMemory`` or mount this module's overwrite-style ``memory`` channel.
+
+TODO(moss-main-rejoin): Reachy Mini 回合 MOSShell 主线后删除这份兼容期孤岛实现。
+在此之前禁止重新装配；Lynn 当前唯一生效的记忆入口是
+``lynn_memento_channel.memory_chan``。
+"""
+
 from ghoshell_container import IoCContainer, Provider, INSTANCE
 from ghoshell_moss import Message, Text, new_channel
 from ghoshell_moss.contracts import ConfigType, YamlConfigStore, Workspace, Storage
@@ -65,6 +76,7 @@ class SimpleMemoryProvider(Provider[SimpleMemory]):
         return SimpleMemory(ws, session)
 
 
+# 仅保留历史 channel 定义；运行时 manifest 不导入该对象。
 memory_chan = new_channel(name="memory", description="Memory channel")
 
 

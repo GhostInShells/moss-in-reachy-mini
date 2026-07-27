@@ -18,8 +18,7 @@ from ghoshell_moss.core.ctml.shell.ctml_main import inject_system_primitives
 from ghoshell_moss.core.ctml.shell.primitives import branch
 from ghoshell_moss.core.speech import SpeechChannelModule
 from ghoshell_moss.channels.app_store_channel import AppStoreChannel
-from framework.apps.memory.storage_memory import memory_chan
-from framework.apps.memory.lynn_memento_channel import lynn_memento_chan
+from framework.apps.memory.lynn_memento_channel import memory_chan
 from framework.apps.volc_websearch import websearch_chan
 from framework.macro.commands import run_macro, save_macro
 from framework.identity import identity_chan
@@ -49,9 +48,9 @@ main.import_channels(MCPHubChannel(name='mcp', scopes=['ghost', 'mode']))
 
 # -- Channels ----------------------------------------------------
 main.import_channels(memory_chan)
-# Lynn 长期记忆轨迹: search/show/log 对模型可见 (always_observe),
-# commit/reinterpret/inspect 为人工运维面 (visible=False)。
-main.import_channels(lynn_memento_chan)
+# memory 是模型唯一可见的记忆入口：同时提供 Ground 上下文和 Memento 证据。
+# 这里有意不导入旧 framework.apps.memory.storage_memory，因此其覆盖式 channel
+# 保持为不可达的历史孤岛。
 main.import_channels(websearch_chan)
 # -- identity(挂 main、与 reachy_mini 平级的 body-agnostic channel)--
 main.import_channels(identity_chan)
