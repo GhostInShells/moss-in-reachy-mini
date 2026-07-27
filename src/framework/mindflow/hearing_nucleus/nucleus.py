@@ -263,7 +263,13 @@ class HearingNucleus(Nucleus):
     async def __aenter__(self) -> Self:
         self._is_running = True
         self._event_loop = asyncio.get_running_loop()
-        await self._reaction.warmup()
+        try:
+            await self._reaction.warmup()
+        except Exception:
+            self._logger.exception(
+                "HearingNucleus 启动失败: reaction 分类器 warmup 异常"
+            )
+            raise
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:

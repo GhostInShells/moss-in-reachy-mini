@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from typing import ClassVar
+
 from pydantic import Field
 
 from ghoshell_moss.contracts.configs import ConfigType
@@ -81,19 +83,26 @@ class StopWordsConfig(ConfigType):
 
 
 class ReactionClassifierConfig(ConfigType):
-    """分类器后端连接参数(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。"""
+    """分类器后端连接参数(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。
+
+    url/model 支持环境变量覆盖: 在 YAML 中写成 $REACTION_CLASSIFIER_URL /
+    $REACTION_CLASSIFIER_MODEL, 框架自动解析。未设置环境变量时回退到代码默认值。
+    """
+
+    _DEFAULT_URL: ClassVar[str] = "http://localhost:11434/api/chat"
+    _DEFAULT_MODEL: ClassVar[str] = "qwen2.5:3b"
 
     enabled: bool = Field(
         default=True,
         description="是否启用分类器;False 则 classify 恒返回 None(全回退中性模板)。",
     )
     url: str = Field(
-        default="http://localhost:11434/api/chat",
-        description="Ollama API 端点。",
+        default=_DEFAULT_URL,
+        description="Ollama API 端点。支持环境变量 $REACTION_CLASSIFIER_URL 覆盖。",
     )
     model: str = Field(
-        default="qwen2.5:3b",
-        description="分类用模型名。改模型前先跑 eval,别凭感觉。",
+        default=_DEFAULT_MODEL,
+        description="分类用模型名。改模型前先跑 eval,别凭感觉。支持环境变量 $REACTION_CLASSIFIER_MODEL 覆盖。",
     )
     timeout: float = Field(
         default=0.6,
@@ -107,4 +116,13 @@ class ReactionClassifierConfig(ConfigType):
     @classmethod
     def conf_name(cls) -> str:
         return f"{_HEARING}/reaction_classifier"
+
+    def resolve(self, environ: dict[str, str] | None = None) -> "ReactionClassifierConfig":
+        resolved = super().resolve(environ=environ)
+        # 环境变量未设置时 $VAR 原样保留,回退到代码默认值
+        if resolved.url.startswith("$"):
+            resolved.url = self._DEFAULT_URL
+        if resolved.model.startswith("$"):
+            resolved.model = self._DEFAULT_MODEL
+        return resolved
 

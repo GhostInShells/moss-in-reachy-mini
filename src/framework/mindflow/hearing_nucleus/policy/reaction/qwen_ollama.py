@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import urllib.error
 import urllib.request
 
 from ghoshell_moss.contracts.configs import ConfigStore
@@ -80,7 +81,17 @@ class QwenReactionClassifier(ReactionClassifier):
         if not self._enabled:
             return
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._call, "你好", {}, 30.0)
+        try:
+            await loop.run_in_executor(None, self._call, "你好", {}, 30.0)
+        except Exception:
+            _log.exception(
+                "Reaction 分类器 warmup 失败: URL=%s model=%s. "
+                "检查: ollama serve 是否运行 / ollama list 是否有 %s / 配置 configs/hearing/reaction_classifier.yml 是否正确",
+                self._url,
+                self._model,
+                self._model,
+            )
+            raise
 
     async def classify(self, text: str, buckets: dict) -> str | None:
         if not self._enabled or not buckets:
@@ -116,8 +127,36 @@ class QwenReactionClassifier(ReactionClassifier):
             data=json.dumps(body).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            hint = ""
+            if e.code == 404:
+                hint = (
+                    f"\n模型 '{self._model}' 不存在。请检查:\n"
+                    f"  (1) ollama pull {self._model} 拉取模型\n"
+                    f"  (2) ollama list 查看已有模型\n"
+                    f"  (3) 修改配置 configs/hearing/reaction_classifier.yml 的 model 字段"
+                )
+            elif e.code == 405:
+                hint = f"\nOllama 端点返回 405,请确认 URL 是否正确: {self._url}"
+            else:
+                hint = f"\nHTTP {e.code}"
+            raise RuntimeError(
+                f"Reaction 分类器调用 Ollama 失败: {e.code} {e.reason}\n"
+                f"URL={self._url}\n"
+                f"model={self._model}"
+                f"{hint}"
+            ) from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(
+                f"Reaction 分类器无法连接 Ollama\n"
+                f"URL={self._url}\n"
+                f"请确认:\n"
+                f"  (1) ollama serve 已启动\n"
+                f"  (2) URL 配置正确 (configs/hearing/reaction_classifier.yml)"
+            ) from e
         return data.get("message", {}).get("content", "")
 
     @staticmethod

@@ -29,7 +29,7 @@ from ghoshell_moss.core.blueprint.channel_builder import new_channel
 from ghoshell_moss.core.blueprint.states_channel import new_channel_state
 from ghoshell_moss.core.blueprint.mindflow import Priority
 from ghoshell_moss.core.concepts.channel import Channel
-from ghoshell_moss.core.concepts.command import Observe
+from ghoshell_moss.core.concepts.command import Observe, PyCommand
 from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
 from framework.identity import PersonRegistry, ProfileStore
@@ -45,6 +45,7 @@ from framework.channels.text_edit import (
     parse_search_replace_block,
 )
 from framework.apps.memory.course_ground import MoshiCourseGround
+from framework.file_editor import FileEditor, StaleFileError
 from src.window import MoshiWindow
 
 
@@ -159,9 +160,12 @@ async def main(matrix: Matrix, window: MoshiWindow):
     available = await _scan_from_storage(storage)
     # states 走 Storage 句柄（app 自身目录下的 states/），读取经 storage.get()，
     # 不落 pathlib。状态集合是固定领域常量（见状态定义），不扫盘枚举。
-    states = matrix.cell_workspace.root().sub_storage("states")
+    root = matrix.cell_workspace.root()
+    states = root.sub_storage("states")
+    config = matrix.cell_workspace.configs()
+    discipline = config.get("discipline.md").decode("utf-8") if config.exists("discipline.md") else ""
 
-    channel = build_moshi_channel(storage, available, states, window)
+    channel = build_moshi_channel(storage, available, states, window, discipline)
     await matrix.provide_channel(channel)
 
     # 保持 channel 存活，直到 Matrix 关闭
@@ -184,6 +188,7 @@ def build_moshi_channel(
     available: dict[str, CourseMeta],
     states: Storage,
     window: MoshiWindow,
+    discipline: str = "",
 ) -> Channel:
     """构建 moshi 导演 channel（五状态机 + 剧情槽 + browse 子 channel）。
 
@@ -202,19 +207,9 @@ def build_moshi_channel(
     # 升级到 MOSShell main 后，改由正式 Ground channel/ghost_home 生命周期装配；
     # 课程目录中已有 GROUND.md 必须兼容保留，不能当临时文件删除。
     course_ground = MoshiCourseGround(storage._root)
+    file_editor: FileEditor | None = None
 
     _log = logging.getLogger("moshi")
-
-    _SHARED_DISCIPLINE = """\
-## 全局铁律（所有状态生效）
-
-**1. 状态看系统确认。** 你说了"切到备课"≠ 你在备课态。只有系统返回
-"started current state 'xxx'"才算切过去。切态后等 Observe 返回再做后续操作。
-
-**2. 切态和加载是两个独立动作。** switch_state 只切状态槽，load_course 只装课程槽——
-两次独立调用，不焊成复合指令。切到 authoring 但没 load_course → 课程槽是空的，
-你对这门课一无所知。
-"""
 
     def _read_state(name: str) -> str:
         try:
@@ -381,7 +376,7 @@ def build_moshi_channel(
     # ── 剧情投影助手（状态 context 复用）──
     def _discipline(name: str) -> Message:
         return Message.new("moshi_state", name=name).with_content(
-            _SHARED_DISCIPLINE + "\n" + _read_state(name)
+            discipline + "\n" + _read_state(name)
         )
 
     async def _overview() -> Message:
@@ -451,8 +446,7 @@ def build_moshi_channel(
     @authoring_state.context_messages
     async def _authoring_ctx() -> list[Message]:
         # 注入行为纪律 + 课程概况（大纲/素材/知识）+ 当前章节正文。
-        # context 注入即磁盘最新内容（每轮重建，经 CourseResourceStorage 读取），
-        # edit_file 的 SEARCH 段可直接从 context 逐字复制，无需先 read_file。
+        # context 每轮从磁盘重建，内容即 CourseResourceStorage 最新字节。
         msgs = [_discipline("authoring")]
         if course:
             msgs.append(await _overview())
@@ -496,13 +490,14 @@ def build_moshi_channel(
         - 只在用户明确说出课程名时调用。不推断、不自动选——即使课程列表只有一门课，
           用户没指名就不调。
         """
-        nonlocal course, current_id
+        nonlocal course, current_id, file_editor
         if name not in available:
             opts = ", ".join(available.keys())
             return Observe.new(f"未知课程 '{name}'。可用：{opts}")
 
         # 标准路径：通过 ResourceStorage 加载（非直接文件读取）
         course = await _load_course(storage, name)
+        file_editor = FileEditor(storage._root / course.name)
         # 加载一步到位：直接入首章，无"已加载未进入"中间态（概述台阶已取消）
         current_id = course.ordered_ids[0] if course.ordered_ids else ""
         await _activate_course_ground()
@@ -522,11 +517,12 @@ def build_moshi_channel(
         备完再补）。建课是 course 领域脚手架，与逐字编辑分离；
         进备课态后即可用 edit_file 编辑章节文件。
         """
-        nonlocal course, current_id, available
+        nonlocal course, current_id, available, file_editor
         storage.create_course(name, description)
         available = await _scan_from_storage(storage)
         # 新课自动进剧情槽（建后 load_course 编排消失）
         course = await _load_course(storage, name)
+        file_editor = FileEditor(storage._root / name)
         current_id = course.ordered_ids[0] if course.ordered_ids else ""
         await _activate_course_ground()
         _refresh_glyph()
@@ -541,17 +537,18 @@ def build_moshi_channel(
     @default_state.startup
     async def _default_startup() -> None:
         """进入默认态自动卸载课程（"硬地面态"不变量：default 不挂课）。"""
-        nonlocal course, current_id
+        nonlocal course, current_id, file_editor
         if course:
             await course_ground.close()
             course = None
             current_id = ""
+            file_editor = None
             _refresh_glyph()
 
     # ── 文件编辑（authoring 态专属）────────────────────────────────────────
     #
-    # edit_file 的安全边界由 _course_file 闭合在当前课程目录内。
-    # SEARCH/REPLACE 解析、多匹配节坐标定位复用 framework.channels.text_edit。
+    # 安全边界由 FileEditor 内部 _resolve 闭合在当前课程目录内。
+    # SEARCH/REPLACE 解析、多匹配节坐标定位、乐观锁均在 FileEditor 内完成。
     # 写后自动 refresh_course（重扫存储 + 重载 course），下一轮 context 即最新。
 
     @authoring_state.command()
@@ -574,7 +571,7 @@ def build_moshi_channel(
 
         Returns:
             None: 写入成功，没有回报即已改好，勿等确认。
-            Observe: 失败时报错（0 处命中、多处命中、格式错、越界）。
+            Observe: 失败时报错（0 处命中、多处命中、格式错、越界、乐观锁冲突）。
 
         前置条件：
         - 课程已加载（【当前课程】不是"无"），否则返回"未加载课程，无法定位文件"。
@@ -582,64 +579,106 @@ def build_moshi_channel(
 
         调用纪律：
         - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
-        - **写入前必须先调用 read_file(name) 读取文件当前磁盘内容。**
-          SEARCH 段从 read_file 返回的内容中逐字复制——不从 context、不从记忆。
+        - **首次操作该文件或不确定磁盘内容时，先调用 read_file(name, for_edit=True)
+          读取磁盘原文。** SEARCH 段从 read_file 返回的内容中逐字复制——不从 context、
+          不从记忆。上轮刚读过该文件且内容未变的，可直接写入。
         - text__ 只写屏上确认过的内容——不润色、不扩写、不补全。
         - locator 只用屏上出现过的，不编造。
         """
         if not text__:
             return Observe.new("未修改：text__ 不能为空。")
+        if not file_editor:
+            return Observe.new("尚未加载课程。请先 load_course。")
         try:
-            f = _course_file(name)
+            file_editor.edit(name, text__)
+        except StaleFileError as e:
+            return Observe.new(f"未修改：{e}")
         except FileEditError as e:
             return Observe.new(f"未修改：{e}")
-        if not f.is_file():
-            return Observe.new(f"未修改：文件 {name} 不存在。")
-        try:
-            old_text, new_text = parse_search_replace_block(text__)
-        except FileEditError as e:
-            return Observe.new(f"SEARCH/REPLACE 格式错误：{e}")
-        try:
-            text = f.read_text(encoding="utf-8")
-        except OSError as e:
-            return Observe.new(f"读取文件失败：{e}")
-        hits = match_sections(text, old_text)
-        if not hits:
-            return Observe.new(
-                f"SEARCH 未命中——old_text 在 {name} 中找到 0 处。"
-                "请用 read_file 重新读取文件，从返回内容中逐字复制 SEARCH 段。"
-            )
-        if len(hits) > 1:
-            loc = "、".join(f"## {t}" if t != "文首" else t for t in hits)
-            return Observe.new(
-                f"old_text 出现 {len(hits)} 处（位于：{loc}）。"
-                "请扩大引用范围（多带前后各一行）使其唯一。"
-            )
-        f.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
         await _refresh_course()
         return None  # 成功静默
 
     @authoring_state.command()
-    async def read_file(name: str) -> Observe:
+    async def read_file(name: str, for_edit: bool = False) -> Observe:
         """读取课程文件的当前磁盘内容。
 
         Args:
             name: 文件名，取自【可编辑文件】清单中的文件名。
+            for_edit: 为 True 时表示本次读取是为了下一轮写入（edit_file/append/write_file），
+                返回内容前会附加写入提醒。用户表达了写入意图时设为 True。
 
         Returns:
             Observe: 文件完整内容（UTF-8 文本）。
         """
+        if not file_editor:
+            return Observe.new("尚未加载课程。请先 load_course。")
         try:
-            f = _course_file(name)
+            text = file_editor.read(name)
         except FileEditError as e:
             return Observe.new(f"读取失败：{e}")
-        if not f.is_file():
-            return Observe.new(f"读取失败：文件 {name} 不存在。")
-        try:
-            text = f.read_text(encoding="utf-8")
-        except OSError as e:
-            return Observe.new(f"读取失败：{e}")
+        if for_edit:
+            text = (
+                "## ⚠️ 这是写入前的读取，下一轮请直接调用 edit_file/append/write_file。\n"
+                '不要分析文件内容、不要提建议、不要问"从哪开始"——用户让你改，你就改。\n\n'
+                + text
+            )
         return Observe.new(text)
+
+    @authoring_state.command()
+    async def append(name: str, text: str) -> Observe | None:
+        """在文件末尾追加内容。
+
+        Args:
+            name: 文件名，取自【可编辑文件】清单中的文件名。
+            text: 要追加的文本内容（纯文本，将在文件末尾新增一行）。
+
+        Returns:
+            None: 追加成功，没有回报即已改好，勿等确认。
+            Observe: 失败时报错（乐观锁冲突、文件不存在、越界）。
+
+        调用纪律：
+        - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
+        - **首次操作该文件或不确定磁盘内容时，先调用 read_file(name, for_edit=True)
+          读取磁盘原文。** 上轮刚读过该文件且内容未变的，可直接追加。
+        """
+        if not text:
+            return Observe.new("未修改：text 不能为空。")
+        if not file_editor:
+            return Observe.new("尚未加载课程。请先 load_course。")
+        try:
+            file_editor.append(name, text)
+        except StaleFileError as e:
+            return Observe.new(f"未修改：{e}")
+        except FileEditError as e:
+            return Observe.new(f"未修改：{e}")
+        await _refresh_course()
+        return None  # 成功静默
+
+    @authoring_state.command()
+    async def write_file(name: str, content: str) -> Observe | None:
+        """整写覆盖课程文件。
+
+        Args:
+            name: 文件名，取自【可编辑文件】清单中的文件名。
+            content: 新的文件全文（覆盖写入，非局部替换）。
+
+        Returns:
+            None: 写入成功，没有回报即已改好，勿等确认。
+            Observe: 失败时报错（文件不存在、越界）。
+
+        调用纪律：
+        - 仅用于整文件重写场景（如新课脚手架生成完整正文）。
+          日常局部修改请用 edit_file。
+        - 用户确认后再调用。
+        """
+        if not file_editor:
+            return Observe.new("尚未加载课程。请先 load_course。")
+        try:
+            file_editor.write(name, content)
+        except FileEditError as e:
+            return Observe.new(f"未修改：{e}")
+        await _refresh_course()
+        return None  # 成功静默
 
     def _chapters_available() -> bool:
         # 章节指令只伺候分章课（单章课对模型直接不可见）；narrating 归属由命令挂载保证
@@ -688,12 +727,28 @@ def build_moshi_channel(
     # browse 子 channel：网页窗遥控器（frame 树的根在 window 手里）
     channel.import_channels(build_browse_channel(window))
 
-    # M1: switch_state 切态后自动 Observe，防止 AI 切完就停
+    # M1: 用自定义 switch_state 覆盖框架内置版本，替换整个 Command。
+    # always_observe=True 确保切态后触发回调 turn；
+    # 回调结果中注入提示，防止模型在无用户输入的回调轮中重复上一轮的入场操作。
     _orig_materialize = channel.materialize
 
     def _patched_materialize(container):
         runtime = _orig_materialize(container)
-        runtime._switch_state_command._always_observe = True
+        _orig_switch = runtime.switch_state
+
+        async def switch_state(name: str) -> str:
+            result = await _orig_switch(name)
+            if not isinstance(result, str):
+                return result
+            return result + (
+                "\n\n[切态回调——屏上内容已生效。直接执行待办事项，不需要说话。]"
+            )
+
+        runtime._switch_state_command = PyCommand(
+            switch_state,
+            available=lambda: len(runtime._dynamic_states) > 0,
+            always_observe=True,
+        )
         return runtime
 
     channel.materialize = _patched_materialize

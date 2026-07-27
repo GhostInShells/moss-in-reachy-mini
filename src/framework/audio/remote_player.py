@@ -68,6 +68,8 @@ class RemotePlayer(StreamAudioPlayer):
                 sample_rate=44100,
                 channels=1,
                 logger=self._logger,
+                safety_delay=0.5,
+                transport=self._transport,
             )
             if self._on_play_cb is not None:
                 self._local.on_play(self._on_play_cb)

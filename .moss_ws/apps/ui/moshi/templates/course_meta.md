@@ -13,7 +13,7 @@ description: {description}
 
 | 语义名 | locator | 说明 |
 |--------|---------|------|
-| 叶子图 | pil-image://workspace-assets/xxxx | 开场主视觉：一片叶子落在水面 |
+| 叶子图 | （待添加） | 开场主视觉：一片叶子落在水面 |
 
 ## 表演提示
 
