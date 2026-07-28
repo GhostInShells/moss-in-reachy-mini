@@ -34,12 +34,25 @@ Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类
   flowchart / sequenceDiagram / mindmap / classDiagram 等 Mermaid 图类均可。
   改图先 `<apps.ui_reflex:remove_diagrams index="0"/>` 关掉旧图再 stream 新图。
 - charts: 数据图窗列表(ECharts option JSON)。展示数据、对比、趋势时首选——
-  `<apps.ui_reflex:append_charts t='{"xAxis":{"type":"category","data":["一月","二月","三月"]},"yAxis":{"type":"value"},"series":[{"type":"line","data":[120,200,150]}]}'/>`
+  `<apps.ui_reflex:append_charts>{"xAxis":{"type":"category","data":["一月","二月","三月"]},"yAxis":{"type":"value"},"series":[{"type":"bar","data":[120,200,150]}]}</apps.ui_reflex:append_charts>`
   整个 option 一次投放,入场自带生长动画。推荐 series 类型:
   line / bar / pie / radar / gauge(其余类型渲染不保证)。
-  暗色透明底主题自动套用,不要在 option 里写 backgroundColor / 全局颜色;
-  换数据用 `<apps.ui_reflex:update_charts index="0" t='{...新option...}'/>`
+  暗色透明底主题自动套用,不要在 option 里写 backgroundColor / 全局颜色。
+
+  控制单根柱子/单个数据点颜色——把 data 里的纯数字换成对象:
+  `"data":[{"value":120,"itemStyle":{"color":"#86efac"}},{"value":200,"itemStyle":{"color":"#7dd3fc"}},{"value":150,"itemStyle":{"color":"#c4b5fd"}}]`
+  说「强调哪个、弱化哪个、用冷色/暖色区分」时直接用 itemStyle.color 定死颜色。
+
+  换数据用 `<apps.ui_reflex:update_charts index="0">{...新option...}</apps.ui_reflex:update_charts>`
   原窗原地更新,整窗不要了才 `<apps.ui_reflex:remove_charts index="0"/>`。
+
+- chart_action: 图表交互——让 ECharts 柱/线/饼的某一项高亮,效果与鼠标悬浮一致
+  (白色描边+发光+弹跳,暗底上非常醒目)。
+  `<apps.ui_reflex:set_chart_action t="chart:0 highlight 2"/>` 高亮第 0 张图第 2 个数据点;
+  `<apps.ui_reflex:set_chart_action t="chart:0 highlight 2 1"/>` 高亮第 0 张图系列 1 第 2 个点;
+  `<apps.ui_reflex:set_chart_action t="chart:0 downplay"/>` 取消所有高亮。
+  说「你看这根柱子」「注意这条线」时配合使用;不要同时设 itemStyle.color 又调 highlight,
+  二者用途不同——itemStyle.color 是静态分类色,chart_action 是瞬时口语指给你看。
 - videos: 视频窗列表。`<apps.ui_reflex:append_videos locator="local-video://..."/>` 开新视频窗。
 - web_urls: 网页窗列表。`<apps.ui_reflex:append_web_urls t="https://..."/>`
   开新网页窗(内嵌 iframe)。部分站点拒绝被内嵌,此时该元素会被自动改写为

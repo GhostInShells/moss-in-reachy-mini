@@ -20,6 +20,15 @@ TIER_RANK = {"stage": 2, "tile": 1, "float": 0}
 TILE_CAP = 4
 
 
+class NoteItem(BaseModel):
+    """纯文本便签:悬浮级浮卡,永不进舞台,支持大小/加粗/斜体。"""
+
+    text: str = Field(description="显示的文本内容")
+    size: str = Field(default="md", description="文字大小: sm | md | lg | xl")
+    bold: bool = Field(default=False, description="是否加粗")
+    italic: bool = Field(default=False, description="是否斜体")
+
+
 # ── Pane 定义 ──
 class PaneSpec(BaseModel):
     """一个可注意的应用面板类型。kind 决定渲染方式,未知 kind 走通用壳。"""
@@ -124,6 +133,7 @@ DEFAULT_PANES = [
     PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url=_APP_ENDPOINTS.agenda, tier="tile"),
     PaneSpec(id="genimg", label="生图", kind="panel", ring=1, url=_APP_ENDPOINTS.genimg, tier="float"),
     PaneSpec(id="timer", label="计时器", kind="timer", ring=1, tier="float"),
+    PaneSpec(id="note", label="便签", kind="note", tier="float"),
 ]
 
 # pane 类型 id → 承载内容实例的 list 字段;冒头/角标/辅点全部由这张表推导
@@ -136,6 +146,7 @@ PANE_CONTENT_FIELDS = {
     "video": "videos",
     "web": "web_urls",
     "folder": "folders",
+    "note": "notes",
 }
 CONTENT_FIELD_PANES = {v: k for k, v in PANE_CONTENT_FIELDS.items()}
 
@@ -209,4 +220,10 @@ GLYPH_CHART = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
     ' stroke-linecap="round" stroke-linejoin="round">'
     '<path d="M4 4v15.5h16"/><path d="m7 14 4-4.5 3 2.5 5-6"/></svg>'
+)
+GLYPH_NOTE = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
+    ' stroke-linecap="round" stroke-linejoin="round">'
+    '<rect x="4" y="3" width="16" height="18" rx="3"/>'
+    '<path d="m4 15 3-3 2 2 4-4 3 3"/><circle cx="8.5" cy="9" r="1"/></svg>'
 )

@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 34;
+  var VER = 35;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -471,6 +471,7 @@
     tickPing();
     tickDiagram();
     tickChart();
+    tickChartAction();
   }
 
   function _tickPerf() {
@@ -773,20 +774,35 @@
         var axis = {
           axisLine: { lineStyle: { color: 'rgba(148,163,184,0.35)' } },
           axisTick: { lineStyle: { color: 'rgba(148,163,184,0.25)' } },
-          axisLabel: { color: 'rgba(203,213,225,0.75)' },
+          axisLabel: { color: 'rgba(203,213,225,0.75)', fontSize: 14 },
           splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } },
         };
         window.echarts.registerTheme('moss-dark', {
           darkMode: true,
           backgroundColor: 'transparent',
           color: ['#7dd3fc', '#c4b5fd', '#86efac', '#fcd34d', '#f9a8d4', '#94a3b8'],
-          textStyle: { color: 'rgba(226,232,240,0.85)' },
-          title: { textStyle: { color: 'rgba(226,232,240,0.92)' } },
-          legend: { textStyle: { color: 'rgba(203,213,225,0.8)' } },
+          textStyle: { color: 'rgba(226,232,240,0.85)', fontSize: 14 },
+          title: { textStyle: { color: 'rgba(226,232,240,0.92)', fontSize: 17 } },
+          legend: { textStyle: { color: 'rgba(203,213,225,0.8)', fontSize: 13 } },
           categoryAxis: axis,
           valueAxis: axis,
           timeAxis: axis,
           logAxis: axis,
+          emphasis: {
+            scale: true,
+            label: { fontSize: 16, fontWeight: 'bold', color: '#fff' },
+            itemStyle: {
+              borderWidth: 4,
+              borderColor: '#fff',
+              shadowBlur: 40,
+              shadowColor: 'rgba(255,255,255,0.85)',
+            },
+            lineStyle: {
+              width: 5,
+              shadowBlur: 24,
+              shadowColor: 'rgba(255,255,255,0.7)',
+            },
+          },
         });
       } catch (e) {}
     }
@@ -825,6 +841,43 @@
         st.live.splice(j, 1);
       }
     }
+  }
+
+  // ── 图表交互:AI 控制 ECharts highlight/downplay ──
+  // 桥值 "chart:0 highlight 2" → 高亮实例 0 系列 0 数据点 2;
+  // "chart:0 highlight 2 1" → 高亮实例 0 系列 1 数据点 2;
+  // "chart:0 downplay" → 取消实例 0 所有高亮。
+  // seq 后缀让同一命令连发也重触发;首见桥值不执行(页面重载残留不重放)。
+  function tickChartAction() {
+    var bridge = document.getElementById('home-orb-data');
+    var raw = (bridge && bridge.dataset.chartAction) || '';
+    var st = window.__mossHomeChartAction;
+    if (!st) { window.__mossHomeChartAction = { raw: raw }; return; }
+    if (st.raw === raw) return;
+    st.raw = raw;
+    var cmd = raw.split('#')[0].trim();
+    if (!cmd) return;
+    var sp = cmd.split(' ');
+    if (sp.length < 2) return;
+    var id = sp[0];           // "chart:N"
+    var action = sp[1];       // "highlight" | "downplay"
+    if (action === 'downplay') {
+      var all = document.querySelectorAll('[data-chart-spec]');
+      var idx = parseInt(id.split(':')[1]) || 0;
+      if (idx >= all.length) return;
+      var c = all[idx].__ecChart;
+      if (c) c.dispatchAction({ type: 'downplay' });
+      return;
+    }
+    if (action !== 'highlight' || sp.length < 3) return;
+    var dataIdx = parseInt(sp[2]) || 0;
+    var seriesIdx = sp.length >= 4 ? (parseInt(sp[3]) || 0) : 0;
+    var hosts = document.querySelectorAll('[data-chart-spec]');
+    var instIdx = parseInt(id.split(':')[1]) || 0;
+    if (instIdx >= hosts.length) return;
+    var chart = hosts[instIdx].__ecChart;
+    if (!chart) return;
+    chart.dispatchAction({ type: 'highlight', seriesIndex: seriesIdx, dataIndex: dataIdx });
   }
 
   // iframe 加载覆盖层：load 后给宿主容器打 web-loaded（CSS 淡出遮罩）。

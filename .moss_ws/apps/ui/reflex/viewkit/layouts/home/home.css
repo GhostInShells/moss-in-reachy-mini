@@ -555,6 +555,8 @@
 .aux-slot[data-kind="video"] { width: 480px; }
 /* 倒计时浮卡收窄:内容只有走字 + 标签,360px 全是空白边 */
 .aux-slot[data-kind="timer"] { width: 220px; }
+/* 便签浮卡:内容定宽,文字越长卡越宽,加粗/斜体/字号原位变化 */
+.aux-slot[data-kind="note"] { width: auto; min-width: 140px; max-width: 380px; }
 .aux-card {
   border-radius: 18px;
   padding: 16px;
@@ -574,6 +576,18 @@
   mask-image: linear-gradient(#000 60%, transparent);
 }
 .aux-prose p { color: rgba(200, 207, 245, 0.82); font-size: 13px; line-height: 1.75; margin: 0 0 6px 0; }
+/* 便签文本:纯文本块,不走 markdown,仅样式变化 */
+.note-text {
+  display: block;
+  color: rgba(220, 226, 250, 0.92);
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.note-sm { font-size: 12px; line-height: 1.5; }
+.note-lg { font-size: 18px; line-height: 1.5; }
+.note-xl { font-size: 24px; line-height: 1.3; }
 .aux-thumb {
   width: 100%;
   height: 220px;

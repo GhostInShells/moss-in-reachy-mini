@@ -70,6 +70,7 @@ from viewkit.layouts.home.panes import (
     WEB_BLOCKED_PREFIX,
     AuxItem,
     ChipView,
+    NoteItem,
     PaneSpec,
     StageItem,
     WebSlot,
@@ -83,7 +84,7 @@ logger = logging.getLogger(__name__)
 _SCENE_DEPS = [
     "focus", "boost", "arrival", "panes",
     "texts", "images", "diagrams", "charts",
-    "videos", "web_urls", "folders", "folder_views", "timer", "float_panels",
+    "videos", "web_urls", "folders", "folder_views", "timer", "float_panels", "notes",
 ]
 
 _ASSETS = Path(__file__).parent
@@ -155,6 +156,9 @@ class SceneMixin(rx.State, mixin=True):
     # ping 命令的重触发序号(同 scroll_seq 模式)
     ping_seq: int = 0
 
+    # chart_action 命令的重触发序号(同 scroll_seq 模式)
+    chart_action_seq: int = 0
+
 
 class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, LayoutMixin):
     """Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类可开多个)。
@@ -187,6 +191,9 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
     web_urls: list[str] = []
     folders: list[str] = []
 
+    # 纯文本便签:仅浮动级,永不进舞台,支持大小/加粗/斜体
+    notes: list[NoteItem] = []
+
     # 倒计时:"秒" 或 "秒:标签"(如 "300:泡面");前端 deadline 制走字,归零脉冲
     timer: str = ""
 
@@ -201,6 +208,11 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
     # 瞬时强调:"实例id" 或 "实例id 档位",档位 pulse(默认)|glow;
     # 目标窗口闪跳几秒后自动回位,值本身只记录最后一次强调
     ping: str = ""
+
+    # 图表交互:"chart:N highlight D" 高亮系列 0 的第 D 个数据点(D 从 0 起);
+    # "chart:N highlight D S" 指定系列 S;"chart:N downplay" 取消所有高亮。
+    # 效果与鼠标悬浮完全一致(ECharts emphasis 动画)
+    chart_action: str = ""
 
     @classmethod
     def name(cls) -> str:
@@ -387,6 +399,12 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
         if self.timer and "timer" not in on_stage:
             label = next((p.label for p in self.panes if p.id == "timer"), "计时器")
             items.append(AuxItem(id="timer", kind="timer", index=-1, field="timer", label=label))
+        for i in range(len(self.notes)):
+            iid = f"note:{i}"
+            if iid in on_stage:
+                continue
+            label = next((p.label for p in self.panes if p.id == "note"), "便签")
+            items.append(AuxItem(id=iid, kind="note", index=i, field="notes", label=label))
         for pid in self.float_panels:
             if pid in on_stage:
                 continue
@@ -442,14 +460,19 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
         if self.ping:
             iid, _, rest = self.ping.partition(" ")
             self.ping = f"{self._normalize_id(iid)} {rest}".strip()
+        if self.chart_action:
+            iid, _, rest = self.chart_action.partition(" ")
+            self.chart_action = f"{self._normalize_id(iid)} {rest}".strip()
 
     def _sync_scroll(self, event: EventModel) -> None:
-        """滚动/强调命令重触发序号:同一命令连发两次,桥值也要变(JS 按值比对)。"""
+        """命令重触发序号:同一命令连发两次,桥值也要变(JS 按值比对)。"""
         field = getattr(event, "field", "")
         if field == "scroll" and self.scroll:
             self.scroll_seq += 1
         if field == "ping" and self.ping:
             self.ping_seq += 1
+        if field == "chart_action" and self.chart_action:
+            self.chart_action_seq += 1
 
     def _sync_arrival(self, event: EventModel, pre: int) -> None:
         """arrival/boost 的实例身份修复:增删事件后保持 id 与列表元素对应。
@@ -592,6 +615,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
                     "data-timer": cls.timer,
                     "data-scroll": cls.scroll + "#" + cls.scroll_seq.to_string(),
                     "data-ping": cls.ping + "#" + cls.ping_seq.to_string(),
+                    "data-chart-action": cls.chart_action + "#" + cls.chart_action_seq.to_string(),
                 },
                 display="none",
             ),

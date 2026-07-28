@@ -14,6 +14,7 @@ from viewkit.layouts.home.panes import (
     GLYPH_FOLDER,
     GLYPH_GENIMG,
     GLYPH_IMAGE,
+    GLYPH_NOTE,
     GLYPH_TEXT,
     GLYPH_TIMER,
     GLYPH_VIDEO,
@@ -44,6 +45,7 @@ def pane_glyph(pane) -> rx.Component:
         ("folder", rx.html(GLYPH_FOLDER)),
         ("panel", _panel_glyph(pane.id)),
         ("timer", rx.html(GLYPH_TIMER)),
+        ("note", rx.html(GLYPH_NOTE)),
         rx.text(pane.icon),
     )
 
@@ -414,6 +416,26 @@ def _aux_card(cls, item) -> rx.Component:
                             _panel_offline_card(item),
                             class_name="focus-panel aux-panel",
                             custom_attrs={"data-panel-url": item.url},
+                        ),
+                    ),
+                    (
+                        "note",
+                        rx.text(
+                            cls.notes[item.index].text,
+                            class_name=rx.match(
+                                cls.notes[item.index].size,
+                                ("sm", "note-text note-sm"),
+                                ("md", "note-text"),
+                                ("lg", "note-text note-lg"),
+                                ("xl", "note-text note-xl"),
+                                "note-text",
+                            ),
+                            font_weight=rx.cond(
+                                cls.notes[item.index].bold, "700", "400"
+                            ),
+                            font_style=rx.cond(
+                                cls.notes[item.index].italic, "italic", "normal"
+                            ),
                         ),
                     ),
                     rx.text("·", class_name="aux-hint"),
