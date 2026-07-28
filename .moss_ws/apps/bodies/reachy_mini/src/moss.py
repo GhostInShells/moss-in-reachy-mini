@@ -31,6 +31,7 @@ class MossInReachyMini:
         waken: WakenState,
         boring: BoringState,
         asleep: AsleepState,
+        cache: Cache,
         sound: Sound | None = None,
         vision: Vision | None = None,
         music: Music | None = None,
@@ -39,7 +40,6 @@ class MossInReachyMini:
         rgb=None,
         logger: LoggerItf = None,
         face_perceiver=None,
-        cache: Cache,
     ):
         self._mini = mini
         self._head = head
