@@ -31,10 +31,8 @@ target 支持以下形式：
 
 常用选项：
 - `--summary` 多快照对比时先看摘要表
-- `--no-system-prompt` system prompt 已在上下文中已知时可省略
-- `--max-history N` 历史过长时限制轮数 focusing on recent context
 
-解析工具的输出就是 ghost 在那一 turn 实际"看到"的完整上下文（system prompt + memento + history + current input + model output）。在这份文档上执行后续分析。
+解析工具始终输出 ghost 在那一 turn 实际"看到"的**完整**上下文（system prompt + memento + history + current input + model output）。不做任何裁剪——全量上下文是准确分析的硬前提。在这份文档上执行后续分析。
 
 **Step 1-N — 执行 Lens 分析**
 

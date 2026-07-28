@@ -69,14 +69,6 @@ def _h1(text: str) -> str:
     return f"\n=== {text} ===\n"
 
 
-def _h2(text: str) -> str:
-    return f"\n--- {text} ---\n"
-
-
-def _boundary(text: str) -> str:
-    return f"\n{text}\n"
-
-
 def _load(path: Path) -> dict:
     with open(path, "r") as f:
         return json.load(f)
@@ -92,22 +84,13 @@ def _format_usage(usage: dict | None) -> str:
     )
 
 
-def _format_history(snap: dict, max_turns: int | None) -> str:
+def _format_history(snap: dict) -> str:
     history = snap.get("history", [])
     if not history:
         return "(no history)\n"
 
     parts: list[str] = []
-    message_count = len(history)
-    display_count = message_count if max_turns is None else min(message_count, max_turns * 2)
-    skip_front = message_count - display_count
-
-    if skip_front > 0:
-        parts.append(f"(... {skip_front} earlier messages omitted ...)\n")
-
-    start = skip_front
-    for i in range(start, message_count):
-        msg = history[i]
+    for i, msg in enumerate(history):
         role = msg.get("role", "?")
         msg_parts = msg.get("parts", [])
         parts.append(f"--- Turn {i // 2} ({role}) ---")
@@ -164,17 +147,12 @@ def _format_output(snap: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def format_snapshot(
-    snap: dict,
-    *,
-    include_system_prompt: bool = True,
-    include_memento: bool = True,
-    include_history: bool = True,
-    include_current_input: bool = True,
-    include_output: bool = True,
-    max_history_turns: int | None = None,
-) -> str:
-    """Format a single snapshot as a ghost-consistent context document."""
+def format_snapshot(snap: dict) -> str:
+    """Format a single snapshot as a ghost-consistent context document.
+
+    Always outputs the FULL context — no partial omission flags.
+    Accurate analysis requires the complete picture the ghost saw.
+    """
     sections: list[str] = []
 
     # Metadata header
@@ -196,45 +174,28 @@ def format_snapshot(
     sections.append(header)
 
     # System prompt
-    if include_system_prompt:
-        sp = snap.get("system_prompt") or ""
-        sections.append(_h1("SYSTEM PROMPT"))
-        sections.append(sp)
-    else:
-        sections.append(_h1("SYSTEM PROMPT"))
-        sections.append("(omitted — use --no-system-prompt to skip)")
+    sp = snap.get("system_prompt") or ""
+    sections.append(_h1("SYSTEM PROMPT"))
+    sections.append(sp)
 
     # Memento preamble
-    if include_memento:
-        mp = snap.get("memento_preamble") or ""
-        sections.append(_h1("MEMENTO PREAMBLE"))
-        sections.append(mp if mp.strip() else "(none)")
-    else:
-        sections.append(_h1("MEMENTO PREAMBLE"))
-        sections.append("(omitted)")
+    mp = snap.get("memento_preamble") or ""
+    sections.append(_h1("MEMENTO PREAMBLE"))
+    sections.append(mp if mp.strip() else "(none)")
 
     # History
-    if include_history:
-        history = snap.get("history", [])
-        msg_count = len(history)
-        sections.append(_h1(f"HISTORY ({msg_count} messages, {msg_count // 2} turns)"))
-        sections.append(_format_history(snap, max_history_turns))
-    else:
-        sections.append(_h1("HISTORY"))
-        sections.append("(omitted)")
+    history = snap.get("history", [])
+    msg_count = len(history)
+    sections.append(_h1(f"HISTORY ({msg_count} messages, {msg_count // 2} turns)"))
+    sections.append(_format_history(snap))
 
     # Current input
-    if include_current_input:
-        sections.append(_h1("CURRENT INPUT"))
-        sections.append(_format_current_input(snap))
-    else:
-        sections.append(_h1("CURRENT INPUT"))
-        sections.append("(omitted)")
+    sections.append(_h1("CURRENT INPUT"))
+    sections.append(_format_current_input(snap))
 
     # Output
-    if include_output:
-        sections.append(_h1("GHOST OUTPUT"))
-        sections.append(_format_output(snap))
+    sections.append(_h1("GHOST OUTPUT"))
+    sections.append(_format_output(snap))
 
     return "\n".join(sections)
 
@@ -312,30 +273,6 @@ def main() -> None:
         help=f"Ghost name (default: {DEFAULT_GHOST})",
     )
     parser.add_argument(
-        "--no-system-prompt", action="store_true",
-        help="Omit the system prompt from output",
-    )
-    parser.add_argument(
-        "--no-memento", action="store_true",
-        help="Omit the memento preamble from output",
-    )
-    parser.add_argument(
-        "--no-history", action="store_true",
-        help="Omit history messages from output",
-    )
-    parser.add_argument(
-        "--no-current-input", action="store_true",
-        help="Omit the current turn input from output",
-    )
-    parser.add_argument(
-        "--no-output", action="store_true",
-        help="Omit the ghost output (thinking/response) from output",
-    )
-    parser.add_argument(
-        "--max-history", type=int, metavar="N",
-        help="Limit history to the last N turns (default: all)",
-    )
-    parser.add_argument(
         "--summary", action="store_true",
         help="Output a summary table only (for multi-snapshot comparison)",
     )
@@ -359,30 +296,14 @@ def main() -> None:
         if args.summary:
             out.write(format_summary(snapshots))
         elif len(snapshots) == 1:
-            out.write(format_snapshot(
-                snapshots[0],
-                include_system_prompt=not args.no_system_prompt,
-                include_memento=not args.no_memento,
-                include_history=not args.no_history,
-                include_current_input=not args.no_current_input,
-                include_output=not args.no_output,
-                max_history_turns=args.max_history,
-            ))
+            out.write(format_snapshot(snapshots[0]))
             out.write("\n")
         else:
             # Multi-snapshot: summary first, then each full context
             out.write(format_summary(snapshots))
             for snap in snapshots:
                 out.write("\n")
-                out.write(format_snapshot(
-                    snap,
-                    include_system_prompt=not args.no_system_prompt,
-                    include_memento=not args.no_memento,
-                    include_history=not args.no_history,
-                    include_current_input=not args.no_current_input,
-                    include_output=not args.no_output,
-                    max_history_turns=args.max_history,
-                ))
+                out.write(format_snapshot(snap))
                 out.write("\n")
     finally:
         if args.output:
