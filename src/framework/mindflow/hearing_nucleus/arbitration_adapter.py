@@ -62,6 +62,9 @@ _REACHY_MINI_ONLINE_KEY = "apps/bodies/reachy_mini/online"
 _HEAD_ENTER_LISTENING = '<apps.bodies_reachy_mini:set_idle mode="listening"/>'
 _HEAD_EXIT_LISTENING = '<apps.bodies_reachy_mini:set_idle mode="breathing"/>'
 
+# 应和 logos 中 emotion 自闭合标签:离线时剥掉,只留 <say> 语音。
+_EMOTION_TAG_RE = re.compile(r'<apps\.bodies_reachy_mini:emotion\s+[^>]*/>')
+
 
 class IntentSlot(enum.StrEnum):
     """多意图槽类型——peek 序: meta > interject > utterance。"""
@@ -406,8 +409,17 @@ class ArbitrationAdapter(ArbitrationPort):
         - logos 非空:空 logos + effort='none' 触发 wait_ready 死锁;
         - strength=1 非 0:0 在 absorb 判定前被短路成 yielded 进不了门;
         - interrupt=False:应和绝不清场。
+
+        Reachy Mini 离线时剥掉 emotion 标签,保留纯语音应和。
         """
         if not self._held_incomplete_id:
+            return
+
+        # Reachy Mini 离线 → 去掉表情 CTML,只留 <say> 语音
+        if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
+            logos = _EMOTION_TAG_RE.sub("", logos)
+
+        if not logos.strip():
             return
 
         impulse = Impulse(

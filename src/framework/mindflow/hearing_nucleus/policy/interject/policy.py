@@ -28,7 +28,8 @@ class WordPoolInterjectPolicy(InterjectPolicy):
 
     def __init__(self, configs: ConfigStore):
         self._configs = configs
-        self._last_pick: str | None = None
+        self._last_word: str | None = None
+        self._last_emoji: str | None = None
         # 本轮已应和到哪个时长阈值:None=本轮还没首触发。
         self._next_due: float | None = None
 
@@ -54,18 +55,29 @@ class WordPoolInterjectPolicy(InterjectPolicy):
 
     def _render(self) -> str:
         conf = self._conf()
-        word = self._pick_no_repeat(conf.words)
+        word = self._pick(conf.words, self._last_word)
+        self._last_word = word
         emotions = conf.emotions or ["neutral"]
         emotion = random.choice(emotions)
-        return f"<say voice:dict=\"{{'emotion': '{emotion}'}}\">{word}</say>"
+        rates = conf.speech_rates or [0]
+        rate = random.choice(rates)
 
-    def _pick_no_repeat(self, pool: list) -> str:
+        parts: list[str] = []
+        emoji = self._pick(conf.emojis, self._last_emoji)
+        if emoji:
+            self._last_emoji = emoji
+            parts.append(f'<apps.bodies_reachy_mini:emotion emoji="{emoji}"/>')
+        parts.append(
+            f"<say voice:dict=\"{{'emotion': '{emotion}', 'speech_rate': {rate}}}\">{word}</say>"
+        )
+        return "".join(parts)
+
+    def _pick(self, pool: list, last: str | None) -> str:
+        """从池中随机抽一项,相邻不重复。"""
         if not pool:
             return ""
-        candidates = [x for x in pool if x != self._last_pick] or pool
-        choice = random.choice(candidates)
-        self._last_pick = choice
-        return choice
+        candidates = [x for x in pool if x != last] or pool
+        return random.choice(candidates)
 
     def _window(self, key: str, default: tuple) -> tuple:
         w = getattr(self._conf(), key, None)

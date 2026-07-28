@@ -43,6 +43,12 @@ class TestInterjectWordsData:
         assert emotions
         assert not (set(emotions) & _FORBIDDEN_EMOTIONS)
 
+    def test_emoji_pool_valid(self, configs):
+        """应和表情池若配了则每个 emoji 非空。"""
+        emojis = configs.get(InterjectWordsConfig).emojis
+        for emoji in emojis:
+            assert len(emoji) >= 1, f"表情池元素不可为空:{emoji!r}"
+
     def test_windows_are_ordered_pairs(self, configs):
         conf = configs.get(InterjectWordsConfig)
         for window in (conf.first_window, conf.repeat_window):
