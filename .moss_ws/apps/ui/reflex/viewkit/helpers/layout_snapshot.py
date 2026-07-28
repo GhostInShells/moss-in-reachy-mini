@@ -117,20 +117,36 @@ def _summarize_list(val: list, type_hint: type) -> object:
         return _summarize_str_list(val)
     if isinstance(elem_type, type) and issubclass(elem_type, str):
         return _summarize_str_list([_locator_ref(s) for s in val])
-    return len(val)
+    # dict / BaseModel / 其他复杂类型：逐项带下标展示
+    if not val:
+        return "(empty)"
+    lines: list[str] = []
+    for i, item in enumerate(val[:5]):
+        s = str(item)
+        if len(s) > 120:
+            s = s[:120] + "..."
+        lines.append(f"[{i}] {s}")
+    result = "\n".join(lines)
+    if len(val) > 5:
+        result += f"\n... (+{len(val) - 5} more)"
+    return result
 
 
 def _summarize_str_list(val: list[str]) -> str:
-    """list[str]：展示前 5 项内容，每项 ≤60 字符，总量 ≤300 字符。"""
-    parts: list[str] = []
-    for item in val[:5]:
+    """list[str]：逐项带下标，最多 5 项，每项 ≤100 字符，总量 ≤600 字符。"""
+    if not val:
+        return "(empty)"
+    lines: list[str] = []
+    for i, item in enumerate(val[:5]):
         s = str(item)
-        parts.append(s[:60] + "..." if len(s) > 60 else s)
-    result = ", ".join(parts)
+        if len(s) > 100:
+            s = s[:100] + "..."
+        lines.append(f"[{i}] {s}")
+    result = "\n".join(lines)
     if len(val) > 5:
-        result += f", ... (+{len(val) - 5} more)"
-    if len(result) > 300:
-        result = result[:300] + "..."
+        result += f"\n... (+{len(val) - 5} more)"
+    if len(result) > 600:
+        result = result[:600] + "..."
     return result
 
 
@@ -138,7 +154,7 @@ def _default_for(type_hint: type) -> object:
     """类型对应的默认哨兵值（refresh 前使用）。"""
     origin = typing.get_origin(type_hint)
     if origin is list:
-        return 0
+        return "(empty)"
     if type_hint is str:
         return ""
     if type_hint is Image.Image:

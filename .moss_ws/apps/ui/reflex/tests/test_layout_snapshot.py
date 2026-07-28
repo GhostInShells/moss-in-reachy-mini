@@ -56,8 +56,8 @@ def test_image_list_shows_locators(tmp_path):
         ],
     )
     assert data["images"] == (
-        "<Image locator=pil-image://workspace-assets/a/>, "
-        "<Image locator=pil-image://workspace-assets/b/>"
+        "[0] <Image locator=pil-image://workspace-assets/a/>\n"
+        "[1] <Image locator=pil-image://workspace-assets/b/>"
     )
 
 
@@ -72,8 +72,8 @@ def test_image_locator_list_shows_image_tags(tmp_path):
         ],
     )
     assert data["image_urls"] == (
-        "<Image locator=pil-image://workspace-assets/a/>, "
-        "<Image locator=pil-image://workspace-assets/b/>"
+        "[0] <Image locator=pil-image://workspace-assets/a/>\n"
+        "[1] <Image locator=pil-image://workspace-assets/b/>"
     )
 
 
@@ -83,7 +83,7 @@ def test_video_list_shows_locators_not_length(tmp_path):
         tmp_path,
         videos=[VideoLocator(f"{RESOURCE_BASE}/local-video/workspace-assets/xgo.mp4")],
     )
-    assert data["videos"] == "<Video locator=local-video://workspace-assets/xgo.mp4/>"
+    assert data["videos"] == "[0] <Video locator=local-video://workspace-assets/xgo.mp4/>"
 
 
 def test_single_video_field_shows_locator(tmp_path):
@@ -99,6 +99,16 @@ def test_empty_video_field_stays_empty(tmp_path):
     assert data["background_video"] == ""
 
 
-def test_str_list_unchanged(tmp_path):
+def test_str_list_indexed_format(tmp_path):
     data = _snapshot(tmp_path, texts=["hello", "world"])
-    assert data["texts"] == "hello, world"
+    assert data["texts"] == "[0] hello\n[1] world"
+
+
+def test_str_list_empty(tmp_path):
+    data = _snapshot(tmp_path, texts=[])
+    assert data["texts"] == "(empty)"
+
+
+def test_str_list_single(tmp_path):
+    data = _snapshot(tmp_path, texts=["hello"])
+    assert data["texts"] == "[0] hello"

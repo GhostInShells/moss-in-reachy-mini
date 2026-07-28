@@ -161,7 +161,18 @@ class SceneMixin(rx.State, mixin=True):
     chart_action_seq: int = 0
 
 
-class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, LayoutMixin):
+class PaneRegistryMixin(rx.State, mixin=True):
+    """面板类型注册表 mixin —— 与 OrbMoodMixin 同款的 AI 隐身模式。
+
+    panes 是渲染基础设施(pane 类型定义/轨道/体量等级),不是内容数据。
+    对 AI 完全不可见:不生成命令、不进状态快照。注册表由 DEFAULT_PANES
+    静态定义,运行时不需要 AI 增删改。
+    """
+
+    panes: list[PaneSpec] = DEFAULT_PANES
+
+
+class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, PaneRegistryMixin, LayoutMixin):
     """Home 主布局(内容即实例:每个列表元素 = 一个可聚焦窗口,同类可开多个)。
 
     AI 向使用说明见同目录 LAYOUT.md;字段命令面由 event_generator 按
@@ -174,9 +185,6 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
     # 语义级升降级 override:1 个实例 id = 独占舞台;2 个空格分隔 = 并排分屏;
     # 空 = 纯推导。失效 id 每次事件后自动清理。
     boost: str = ""
-
-    # 面板类型注册表(可运行时增删)
-    panes: list[PaneSpec] = DEFAULT_PANES
 
     # 内容实例列表:每个元素 = 一个窗口
     texts: list[str] = []

@@ -215,6 +215,68 @@ def index() -> rx.Component:
 # =========================== Reflex ===========================
 
 # =========================== MOSS ===========================
+def _describe_state(data: dict) -> str:
+    """将快照数据格式化为 ghost 友好的状态描述。
+
+    分组:注意力 → 内容实例(带下标) → 面板 & 信号。
+    """
+    lines: list[str] = []
+
+    # ── 注意力 ──
+    focus = data.get("focus", "")
+    boost = data.get("boost", "")
+    lines.append("── 注意力 ──")
+    lines.append(f"focus: {focus or '(none)'}")
+    lines.append(f"boost: {boost or '(none)'}")
+
+    # ── 内容实例 ──
+    lines.append("\n── 内容实例 (focus/boost 用 kind:下标 引用) ──")
+    content_fields = [
+        ("texts", "text"),
+        ("images", "image"),
+        ("diagrams", "diagram"),
+        ("charts", "chart"),
+        ("videos", "video"),
+        ("web_urls", "web"),
+        ("folders", "folder"),
+        ("notes", "note"),
+    ]
+    for field, _kind in content_fields:
+        val = data.get(field)
+        if val is None:
+            continue
+        s = str(val)
+        if "\n" in s:
+            lines.append(f"{field}:")
+            for sub in s.split("\n"):
+                lines.append(f"  {sub}")
+        else:
+            lines.append(f"{field}: {s}")
+
+    # ── 面板 & 即时信号 ──
+    signal_fields = [
+        ("float_panels", "float_panels"),
+        ("timer", "timer"),
+        ("scroll", "scroll"),
+        ("ping", "ping"),
+        ("chart_action", "chart_action"),
+    ]
+    signal_parts: list[str] = []
+    for field, _label in signal_fields:
+        val = data.get(field)
+        if val is None:
+            continue
+        s = str(val)
+        if not s or s == "(empty)" or s == "0":
+            continue
+        signal_parts.append(f"{field}: {s}")
+    if signal_parts:
+        lines.append("\n── 面板 & 信号 ──")
+        lines.extend(signal_parts)
+
+    return "\n".join(lines)
+
+
 async def context_messages():
     # 层级1 披露:当前 layout 的使用说明(LAYOUT.md 正文,回退 docstring)
     usage = ""
@@ -232,10 +294,9 @@ async def context_messages():
     if snap is not None:
         data = snap.get()
         if data:
-            state_lines = [f"{k}: {v}" for k, v in data.items()]
             messages.append(
                 Message.new(tag="current-state").with_content(
-                    Text(text="\n".join(state_lines))
+                    Text(text=_describe_state(data))
                 )
             )
 

@@ -708,6 +708,7 @@
             darkMode: true,
             background: 'transparent',
             fontFamily: FONT,
+            fontSize: 18,
             primaryColor: '#4a57b8',
             primaryTextColor: '#f2f4ff',
             primaryBorderColor: '#8c9aff',

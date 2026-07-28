@@ -50,8 +50,6 @@ def test_build_registers_handlers():
         "append_charts", "update_charts", "pop_charts", "clear_charts", "remove_charts",
         # web_urls: list[str]
         "append_web_urls", "stream_web_urls", "pop_web_urls", "clear_web_urls", "remove_web_urls",
-        # panes: list[PaneSpec] — 动态图标集的增删改
-        "append_panes", "update_panes", "pop_panes", "clear_panes", "remove_panes",
         # images: list[ImageLocator] — state 存资源 URL,浏览器自行拉取
         "append_images", "pop_images", "clear_images", "remove_images",
         # videos: list[VideoLocator]
@@ -206,7 +204,8 @@ class FakeState:
 
     def __init__(self, focus="", texts=(), images=(), videos=(), web_urls=(),
                  folders=(), timer="", panes=DEFAULT_PANES, boost="", arrival=None,
-                 scroll="", ping="", diagrams=(), charts=(), float_panels=()):
+                 scroll="", ping="", diagrams=(), charts=(), float_panels=(), notes=(),
+                 chart_action=""):
         self.focus = focus
         self.texts = list(texts)
         self.images = list(images)
@@ -217,6 +216,8 @@ class FakeState:
         self.folders = list(folders)
         self.timer = timer
         self.float_panels = list(float_panels)
+        self.notes = list(notes)
+        self.chart_action = chart_action
         self.panes = list(panes)
         self.boost = boost
         self.scroll = scroll
@@ -905,24 +906,24 @@ def test_default_panes_have_builtin_renderers():
     # 默认 pane 的 kind 均有内置渲染分支（_stage_cell 的 rx.match 各臂）
     assert [p.kind for p in DEFAULT_PANES] == [
         "text", "image", "diagram", "chart", "video", "web", "folder",
-        "panel", "panel", "panel", "timer",
+        "panel", "panel", "timer", "note",
     ]
 
 
 def test_default_pane_tiers():
-    # 体量三级制注册:video/web 舞台级,timer/genimg 悬浮级,其余并列级
+    # 体量三级制注册:video/web 舞台级,timer/note/genimg 悬浮级,其余并列级
     assert {p.id: p.tier for p in DEFAULT_PANES} == {
         "text": "tile", "image": "tile", "diagram": "tile", "chart": "tile",
         "video": "stage", "web": "stage",
-        "folder": "tile", "agenda": "tile", "email": "tile",
-        "genimg": "float", "timer": "float",
+        "folder": "tile", "agenda": "tile",
+        "genimg": "float", "timer": "float", "note": "float",
     }
 
 
 def test_panel_panes_have_urls():
     # panel 类 pane 的 iframe 源:PaneSpec 默认值即服务发现
     urls = {p.id: p.url for p in DEFAULT_PANES if p.kind == "panel"}
-    assert set(urls) == {"agenda", "email", "genimg"}
+    assert set(urls) == {"agenda", "genimg"}
     assert all(u.startswith("http://") for u in urls.values())
 
 
@@ -930,7 +931,7 @@ def test_default_pane_rings():
     # 内环(0) = 流式内容，外环(1) = 窗口/工具
     assert {p.id: p.ring for p in DEFAULT_PANES} == {
         "text": 0, "image": 0, "diagram": 0, "chart": 0, "video": 0,
-        "web": 1, "folder": 1, "agenda": 1, "email": 1, "genimg": 1, "timer": 1,
+        "web": 1, "folder": 1, "agenda": 1, "genimg": 1, "timer": 1, "note": 0,
     }
 
 

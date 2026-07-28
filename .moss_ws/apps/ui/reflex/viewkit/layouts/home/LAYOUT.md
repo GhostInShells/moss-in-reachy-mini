@@ -5,7 +5,7 @@ summary: 心核+轨道+毛玻璃多实例主舞台,通用内容展示首选
 status: stable
 ---
 
-Home 主舞台。所有命令带完整路径,形如 `apps.ui_reflex:命令名`。
+Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:命令名 .../>`
 
 ## 注意力与编排
 
