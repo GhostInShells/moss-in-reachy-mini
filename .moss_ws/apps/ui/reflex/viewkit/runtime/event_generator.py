@@ -296,12 +296,12 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
         commands.append(PyCommand(
             func=append_str_command,
             name=f"append_{name}",
-            doc=f"追加一个元素到{name}列表",
+            doc=f"追加一个元素到{name}列表。仅适合单行短内容；多行长内容/含XML特殊字符请用 stream_{name}",
         ))
         commands.append(PyCommand(
             func=stream_command,
             name=f"stream_{name}",
-            doc=f"追加一个元素到{name}，并流式渲染",
+            doc=f"追加一个元素到{name}并流式渲染。多行长内容/含XML特殊字符时使用此命令，内容放 CDATA 内；单行短内容用 append_{name} 即可",
         ))
 
         async def update_str_command(index: int, chunks__):

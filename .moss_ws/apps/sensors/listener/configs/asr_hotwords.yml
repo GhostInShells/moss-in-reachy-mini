@@ -23,3 +23,7 @@ reachymini:
   - Reachy Mini
 moshi:
   - 备课
+home_layout:
+  - 柱状图
+  - 折线图
+  - 饼图

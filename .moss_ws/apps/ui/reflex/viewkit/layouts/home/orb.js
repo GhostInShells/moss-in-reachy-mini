@@ -788,29 +788,50 @@
           grid: { top: 90, bottom: 40, left: 50, right: 30 },
           barMaxWidth: 48,
           legend: { textStyle: { color: '#cbd5e1', fontSize: 17, fontWeight: 'bold' } },
+          bar: {
+            emphasis: {
+              label: { fontSize: 22, fontWeight: 'bold', color: '#fff' },
+              itemStyle: {
+                borderWidth: 4,
+                borderColor: '#fff',
+                shadowBlur: 16,
+                shadowOffsetX: 0,
+                shadowOffsetY: 0,
+                shadowColor: 'rgba(255,255,255,0.6)',
+              },
+            },
+          },
+          line: {
+            symbol: 'circle',
+            symbolSize: 8,
+            emphasis: {
+              symbolSize: 28,
+              scale: false,
+              itemStyle: { borderWidth: 3, borderColor: '#fff', shadowBlur: 0 },
+              label: { show: true, fontSize: 22, fontWeight: 'bold', color: '#fff' },
+            },
+          },
+          pie: {
+            label: { color: '#e2e8f0', fontSize: 16, overflow: 'none' },
+            emphasis: {
+              scale: true,
+              scaleSize: 12,
+              label: { fontSize: 20, fontWeight: 'bold', color: '#fff' },
+            },
+          },
           categoryAxis: axis,
           valueAxis: axis,
           timeAxis: axis,
           logAxis: axis,
           emphasis: {
-            scale: true,
-            scaleSize: 20,
             label: { fontSize: 22, fontWeight: 'bold', color: '#fff' },
             itemStyle: {
-              borderWidth: 5,
+              borderWidth: 4,
               borderColor: '#fff',
-              shadowBlur: 32,
-              shadowOffsetX: 0,
-              shadowOffsetY: 0,
-              shadowColor: 'rgba(255,255,255,0.85)',
-            },
-            lineStyle: {
-              width: 5,
               shadowBlur: 16,
-              shadowOffsetX: 0,
-              shadowOffsetY: 0,
               shadowColor: 'rgba(255,255,255,0.6)',
             },
+            lineStyle: { width: 5 },
           },
         });
       } catch (e) {}
@@ -836,23 +857,26 @@
           console.warn('[moss-chart] bad spec:', String(e));
         }
         var opt = c.getOption();
-        var n = 0;
-        if (opt && opt.series) {
-          for (var si = 0; si < opt.series.length; si++) {
-            var d = opt.series[si].data;
-            if (d) n = Math.max(n, d.length);
+        // 柱状图:根据柱子数量动态计算窗口宽度;饼图/折线图不收缩
+        var chartType = (opt && opt.series && opt.series[0]) ? opt.series[0].type : '';
+        if (chartType === 'bar') {
+          var n = 0;
+          if (opt && opt.series) {
+            for (var si = 0; si < opt.series.length; si++) {
+              var d = opt.series[si].data;
+              if (d) n = Math.max(n, d.length);
+            }
           }
-        }
-        if (n > 0) {
-          var BAR = 48, GAP = 14, MARGIN = 80;
-          var idealW = Math.ceil(n * BAR + (n - 1) * GAP + MARGIN);
-          idealW = Math.max(420, Math.min(idealW, w));
-          host.style.width = idealW + 'px';
-          host.__ecW = idealW;
-          c.resize({ width: idealW, height: h });
-          // 窗口跟随图表宽度收缩(玻璃留边 28px)
-          var win = host.closest('.focus-win');
-          if (win) { win.style.width = (idealW + 28) + 'px'; win.style.height = 'fit-content'; }
+          if (n > 0) {
+            var BAR = 48, GAP = 14, MARGIN = 80;
+            var idealW = Math.ceil(n * BAR + (n - 1) * GAP + MARGIN);
+            idealW = Math.max(420, Math.min(idealW, w));
+            host.style.width = idealW + 'px';
+            host.__ecW = idealW;
+            c.resize({ width: idealW, height: h });
+            var win = host.closest('.focus-win');
+            if (win) { win.style.width = (idealW + 28) + 'px'; win.style.height = 'fit-content'; }
+          }
         }
       }
       if (host.__ecW !== w || host.__ecH !== h) {
@@ -910,16 +934,21 @@
         }
       } catch (e) {}
     }
-    // 标签名 → 下标:到 xAxis.data 精确匹配
-    var xData = null;
+    // 标签名 → 下标:先查 xAxis.data(柱/线图),再回退 series[].data[].name(饼图)
+    var lookup = null;
     try {
       var opt = chart.getOption();
-      if (opt && opt.xAxis && opt.xAxis[seriesIdx]) xData = opt.xAxis[seriesIdx].data;
-      if (!xData && opt && opt.xAxis && opt.xAxis[0]) xData = opt.xAxis[0].data;
+      if (opt && opt.xAxis && opt.xAxis[seriesIdx]) lookup = opt.xAxis[seriesIdx].data;
+      if (!lookup && opt && opt.xAxis && opt.xAxis[0]) lookup = opt.xAxis[0].data;
+      // 饼图无 xAxis,回退到 series data 的 name 字段
+      if (!lookup && opt && opt.series && opt.series[seriesIdx]) {
+        var sd = opt.series[seriesIdx].data;
+        if (sd && sd.length) lookup = sd.map(function (d) { return d.name != null ? d.name : d; });
+      }
     } catch (e) {}
-    if (!xData) return;
+    if (!lookup) return;
     for (var pi = 0; pi < labels.length; pi++) {
-      var idx = xData.indexOf(labels[pi]);
+      var idx = lookup.indexOf(labels[pi]);
       if (idx >= 0) {
         chart.dispatchAction({ type: 'highlight', seriesIndex: seriesIdx, dataIndex: idx });
       }

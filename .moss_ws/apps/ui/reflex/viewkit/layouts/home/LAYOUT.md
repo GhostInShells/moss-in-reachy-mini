@@ -23,7 +23,8 @@ Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:cmd .../>`
 ## 内容窗
 
 ### text — Markdown 长文(并列级)
-`<apps.ui_reflex:stream_texts>内容</apps.ui_reflex:stream_texts>` 开窗流式渲染
+`<apps.ui_reflex:stream_texts>内容</apps.ui_reflex:stream_texts>` 开窗流式渲染（多行/长文强制用此命令）
+`<apps.ui_reflex:append_texts t="单行短文"/>` 仅单行短内容
 `<apps.ui_reflex:remove_texts index="0"/>`
 
 ### note — 纯文本浮卡(悬浮级)
@@ -39,8 +40,9 @@ JSON: `{"text":"...","size":"md","bold":false,"italic":false}`, size 取 sm/md/l
 均以 remove_* 关闭。
 
 ### diagram — Mermaid 结构图(并列级)
-`<apps.ui_reflex:stream_diagrams>flowchart TD\n  A-->B</apps.ui_reflex:stream_diagrams>`
-流式渲染,边写边画。改图先 remove 再 stream。
+`<apps.ui_reflex:stream_diagrams>flowchart TD\n  A-->B</apps.ui_reflex:stream_diagrams>` 流式渲染（多行/含特殊字符强制用此命令）
+`<apps.ui_reflex:append_diagrams t="单行"/>` 仅单行短内容
+改图先 remove 再 stream。
 
 ### chart — ECharts 数据图(并列级)
 `<apps.ui_reflex:append_charts>{"title":{"text":"标题","subtext":"副标题"},"xAxis":{},"yAxis":{},"series":[{"type":"bar","data":[120,200,150]}]}</apps.ui_reflex:append_charts>`
