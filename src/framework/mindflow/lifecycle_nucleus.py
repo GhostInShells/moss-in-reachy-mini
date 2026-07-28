@@ -325,7 +325,7 @@ class LifecycleNucleus(Nucleus):
 
     async def __aenter__(self) -> Self:
         self._is_running = True
-        asyncio.create_task(self._delayed_woke_signal())
+        # asyncio.create_task(self._delayed_woke_signal())
         return self
 
     async def _delayed_woke_signal(self) -> None:
