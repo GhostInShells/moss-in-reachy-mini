@@ -33,11 +33,6 @@ bilibili_live = [
     "python-dotenv>=1.0.0",
 ]
 
-qwen_asr = [
-    "qwen-asr==0.0.6",
-    "torch==2.12.1"
-]
-
 # 声纹身份(speaker-identity-fusion):ECAPA-TDNN 提取声纹 embedding。
 # 重依赖 opt-in;framework.speaker 核心(聚类/识别)不依赖这些,仅 ecapa_backend 用。
 # sounddevice/soundfile 供离线交互式录入脚本(scripts.enroll_voice)现场录音与读写 wav。
