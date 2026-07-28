@@ -55,6 +55,14 @@ class InterjectWordsConfig(ConfigType):
         default_factory=lambda: ["neutral"],
         description="套在应和词上的软情感档,只取专注倾听者的软档。",
     )
+    speech_rates: list[int] = Field(
+        default_factory=lambda: [0],
+        description="语速扰动池(火山 speech_rate:-50~100);随机匹配,叠加到 voice dict。",
+    )
+    emojis: list[str] = Field(
+        default_factory=list,
+        description="Reachy Mini 应和表情池(emoji);与语音应和同步触发,随机抽。",
+    )
     first_window: list[float] = Field(
         default_factory=lambda: [3.0, 5.0],
         description="本句有声后首次应和的随机触发窗(秒)[下限, 上限]。",
