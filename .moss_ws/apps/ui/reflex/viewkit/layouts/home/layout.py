@@ -363,6 +363,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
         on_stage = set(self._stage_ids())
         items = []
         for kind, field in PANE_CONTENT_FIELDS.items():
+            if self._tier_of(kind) == "float":
+                continue
             values = getattr(self, field)
             for i in range(len(values)):
                 iid = f"{kind}:{i}"

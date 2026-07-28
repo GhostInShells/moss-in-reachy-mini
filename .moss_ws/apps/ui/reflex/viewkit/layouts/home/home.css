@@ -306,7 +306,11 @@
   height: fit-content;
   min-height: 140px;
 }
-/* 自适应分型 · 结构图:定宽贴排版、高随图伸缩(同 text);chart 充满格(默认 100%) */
+/* 自适应分型 · 图表:宽高由 JS 动态计算(见 orb.js tickChart),高下限兜底空数据 */
+.stage-cell[data-stage-kind="chart"] .focus-win {
+  min-height: 220px;
+}
+/* 自适应分型 · 结构图:定宽贴排版、高随图伸缩(同 text) */
 .stage-cell[data-stage-kind="diagram"] .focus-win {
   width: min(100%, 860px);
   height: fit-content;
@@ -373,7 +377,7 @@
   height: auto !important;
 }
 
-/* 数据图:ECharts 挂载点充满窗(init 需要非零尺寸) */
+/* 数据图:ECharts 挂载点充满窗(init 需要非零尺寸);stage chart 窗宽由 JS 动态调整 */
 .chart-body {
   width: 100%;
   height: 100%;
@@ -556,7 +560,7 @@
 /* 倒计时浮卡收窄:内容只有走字 + 标签,360px 全是空白边 */
 .aux-slot[data-kind="timer"] { width: 220px; }
 /* 便签浮卡:内容定宽,文字越长卡越宽,加粗/斜体/字号原位变化 */
-.aux-slot[data-kind="note"] { width: auto; min-width: 140px; max-width: 380px; }
+.aux-slot[data-kind="note"] { width: 240px; }
 .aux-card {
   border-radius: 18px;
   padding: 16px;

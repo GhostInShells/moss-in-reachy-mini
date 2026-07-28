@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 35;
+  var VER = 36;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -768,44 +768,52 @@
   function tickChart() {
     if (!window.echarts) return;
     var st = window.__mossHomeChart;
-    if (!st) {
-      st = window.__mossHomeChart = { live: [] };
+    if (!st) { st = window.__mossHomeChart = { live: [] }; }
       try {
         var axis = {
           axisLine: { lineStyle: { color: 'rgba(148,163,184,0.35)' } },
           axisTick: { lineStyle: { color: 'rgba(148,163,184,0.25)' } },
-          axisLabel: { color: 'rgba(203,213,225,0.75)', fontSize: 14 },
+          axisLabel: { color: '#f1f5f9', fontSize: 20 },
           splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } },
         };
         window.echarts.registerTheme('moss-dark', {
           darkMode: true,
           backgroundColor: 'transparent',
           color: ['#7dd3fc', '#c4b5fd', '#86efac', '#fcd34d', '#f9a8d4', '#94a3b8'],
-          textStyle: { color: 'rgba(226,232,240,0.85)', fontSize: 14 },
-          title: { textStyle: { color: 'rgba(226,232,240,0.92)', fontSize: 17 } },
-          legend: { textStyle: { color: 'rgba(203,213,225,0.8)', fontSize: 13 } },
+          textStyle: { color: '#e2e8f0', fontSize: 18 },
+          title: {
+            textStyle: { color: '#f1f5f9', fontSize: 24, fontWeight: 'bold' },
+            subtextStyle: { color: '#cbd5e1', fontSize: 18 },
+          },
+          grid: { top: 90, bottom: 40, left: 50, right: 30 },
+          barMaxWidth: 48,
+          legend: { textStyle: { color: '#cbd5e1', fontSize: 17, fontWeight: 'bold' } },
           categoryAxis: axis,
           valueAxis: axis,
           timeAxis: axis,
           logAxis: axis,
           emphasis: {
             scale: true,
-            label: { fontSize: 16, fontWeight: 'bold', color: '#fff' },
+            scaleSize: 20,
+            label: { fontSize: 22, fontWeight: 'bold', color: '#fff' },
             itemStyle: {
-              borderWidth: 4,
+              borderWidth: 5,
               borderColor: '#fff',
-              shadowBlur: 40,
+              shadowBlur: 32,
+              shadowOffsetX: 0,
+              shadowOffsetY: 0,
               shadowColor: 'rgba(255,255,255,0.85)',
             },
             lineStyle: {
               width: 5,
-              shadowBlur: 24,
-              shadowColor: 'rgba(255,255,255,0.7)',
+              shadowBlur: 16,
+              shadowOffsetX: 0,
+              shadowOffsetY: 0,
+              shadowColor: 'rgba(255,255,255,0.6)',
             },
           },
         });
       } catch (e) {}
-    }
     var hosts = document.querySelectorAll('[data-chart-spec]');
     for (var i = 0; i < hosts.length; i++) {
       var host = hosts[i];
@@ -825,8 +833,26 @@
         try {
           c.setOption(JSON.parse(spec), { notMerge: true });
         } catch (e) {
-          // 落 MOSHI stderr,实机排查用
           console.warn('[moss-chart] bad spec:', String(e));
+        }
+        var opt = c.getOption();
+        var n = 0;
+        if (opt && opt.series) {
+          for (var si = 0; si < opt.series.length; si++) {
+            var d = opt.series[si].data;
+            if (d) n = Math.max(n, d.length);
+          }
+        }
+        if (n > 0) {
+          var BAR = 48, GAP = 14, MARGIN = 80;
+          var idealW = Math.ceil(n * BAR + (n - 1) * GAP + MARGIN);
+          idealW = Math.max(420, Math.min(idealW, w));
+          host.style.width = idealW + 'px';
+          host.__ecW = idealW;
+          c.resize({ width: idealW, height: h });
+          // 窗口跟随图表宽度收缩(玻璃留边 28px)
+          var win = host.closest('.focus-win');
+          if (win) { win.style.width = (idealW + 28) + 'px'; win.style.height = 'fit-content'; }
         }
       }
       if (host.__ecW !== w || host.__ecH !== h) {
@@ -844,9 +870,9 @@
   }
 
   // ── 图表交互:AI 控制 ECharts highlight/downplay ──
-  // 桥值 "chart:0 highlight 2" → 高亮实例 0 系列 0 数据点 2;
-  // "chart:0 highlight 2 1" → 高亮实例 0 系列 1 数据点 2;
-  // "chart:0 downplay" → 取消实例 0 所有高亮。
+  // 标签名寻址:"chart:0 highlight 4月" → xAxis.data 精确匹配;
+  // 多选逗号分隔:"chart:0 highlight 2月,4月";
+  // 指定系列(series.name 精确匹配):"chart:0 highlight 4月 销售额"。
   // seq 后缀让同一命令连发也重触发;首见桥值不执行(页面重载残留不重放)。
   function tickChartAction() {
     var bridge = document.getElementById('home-orb-data');
@@ -861,23 +887,43 @@
     if (sp.length < 2) return;
     var id = sp[0];           // "chart:N"
     var action = sp[1];       // "highlight" | "downplay"
-    if (action === 'downplay') {
-      var all = document.querySelectorAll('[data-chart-spec]');
-      var idx = parseInt(id.split(':')[1]) || 0;
-      if (idx >= all.length) return;
-      var c = all[idx].__ecChart;
-      if (c) c.dispatchAction({ type: 'downplay' });
-      return;
-    }
-    if (action !== 'highlight' || sp.length < 3) return;
-    var dataIdx = parseInt(sp[2]) || 0;
-    var seriesIdx = sp.length >= 4 ? (parseInt(sp[3]) || 0) : 0;
     var hosts = document.querySelectorAll('[data-chart-spec]');
     var instIdx = parseInt(id.split(':')[1]) || 0;
     if (instIdx >= hosts.length) return;
     var chart = hosts[instIdx].__ecChart;
     if (!chart) return;
-    chart.dispatchAction({ type: 'highlight', seriesIndex: seriesIdx, dataIndex: dataIdx });
+    if (action === 'downplay') {
+      chart.dispatchAction({ type: 'downplay' });
+      return;
+    }
+    if (action !== 'highlight' || sp.length < 3) return;
+    var labels = sp[2].split(',');
+    var seriesIdx = 0;
+    // 可选参数:系列名(精确匹配 series[].name),未指定或找不到走默认系列 0
+    if (sp.length >= 4) {
+      try {
+        var sOpt = chart.getOption();
+        if (sOpt && sOpt.series) {
+          for (var si = 0; si < sOpt.series.length; si++) {
+            if (sOpt.series[si].name === sp[3]) { seriesIdx = si; break; }
+          }
+        }
+      } catch (e) {}
+    }
+    // 标签名 → 下标:到 xAxis.data 精确匹配
+    var xData = null;
+    try {
+      var opt = chart.getOption();
+      if (opt && opt.xAxis && opt.xAxis[seriesIdx]) xData = opt.xAxis[seriesIdx].data;
+      if (!xData && opt && opt.xAxis && opt.xAxis[0]) xData = opt.xAxis[0].data;
+    } catch (e) {}
+    if (!xData) return;
+    for (var pi = 0; pi < labels.length; pi++) {
+      var idx = xData.indexOf(labels[pi]);
+      if (idx >= 0) {
+        chart.dispatchAction({ type: 'highlight', seriesIndex: seriesIdx, dataIndex: idx });
+      }
+    }
   }
 
   // iframe 加载覆盖层：load 后给宿主容器打 web-loaded（CSS 淡出遮罩）。
@@ -1038,7 +1084,7 @@
         fx0 = fr.left; fx1 = fr.right; fy0 = fr.top; fy1 = fr.bottom;
       }
     }
-    var M = 26;                          // 舞台与辅点窗的间距
+    var M = 40;                          // 舞台与辅点窗的间距
     var CW = 360;                        // 卡片兜底宽度（实宽量 offsetWidth,视频卡更宽）
     var cx = (fx0 + fx1) / 2, cy = (fy0 + fy1) / 2;
     // 角度槽位（屏幕坐标 y 向下）：右上、左上、右中、左中、正上、右下、左下、正下。

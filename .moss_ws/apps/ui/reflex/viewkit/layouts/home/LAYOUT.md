@@ -43,13 +43,19 @@ JSON: `{"text":"...","size":"md","bold":false,"italic":false}`, size 取 sm/md/l
 流式渲染,边写边画。改图先 remove 再 stream。
 
 ### chart — ECharts 数据图(并列级)
-`<apps.ui_reflex:append_charts>{"xAxis":{},"yAxis":{},"series":[{"type":"bar","data":[120,200,150]}]}</apps.ui_reflex:append_charts>`
-推荐 line/bar/pie/radar/gauge。暗底透明主题自动套用,不写 backgroundColor。
+`<apps.ui_reflex:append_charts>{"title":{"text":"标题","subtext":"副标题"},"xAxis":{},"yAxis":{},"series":[{"type":"bar","data":[120,200,150]}]}</apps.ui_reflex:append_charts>`
+推荐 line/bar/pie/radar/gauge。暗底透明主题自动套用,不写 backgroundColor。**必须带 title**,无标题图表信息密度不足。
 换数据: `<apps.ui_reflex:update_charts index="0">{...}</apps.ui_reflex:update_charts>`
 单点着色: data 项 `{"value":120,"itemStyle":{"color":"#86efac"}}`
-交互高亮: `<apps.ui_reflex:set_chart_action t="chart:0 highlight 2"/>` (第2点)
-`<apps.ui_reflex:set_chart_action t="chart:0 highlight 2 1"/>` (系列1第2点)
-`<apps.ui_reflex:set_chart_action t="chart:0 downplay"/>` 取消。
+交互高亮: 标签名和系列名都用原文精确匹配,不走下标。多选逗号分隔。
+**标签名/系列名必须原文照抄数据中的值,不得翻译或改写**(如数据是 "3月" 就写 "3月",不要写成 "三月")。
+`<apps.ui_reflex:set_chart_action t="chart:0 highlight 4月"/>`
+`<apps.ui_reflex:set_chart_action t="chart:0 highlight 2月,4月"/>` 同时高亮两个标签
+`<apps.ui_reflex:set_chart_action t="chart:0 downplay"/>` 取消全部高亮
+多系列图(一张图里多条折线/多组柱子)在标签后加系列名:
+例如 series 有 ["销售额","利润"],要 highlight 利润的 4 月:
+`<apps.ui_reflex:set_chart_action t="chart:0 highlight 4月 利润"/>`
+单系列图不需要系列名参数。
 itemStyle.color 是静态色,chart_action 是瞬时指给你看,不要同时用。
 
 ### folder — 目录视图(并列级)
