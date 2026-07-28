@@ -18,7 +18,14 @@ Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:命令名 .../>`
 手动覆盖:
 - `<apps.ui_reflex:set_focus t="text:0"/>` 切焦点, `<apps.ui_reflex:clear_focus/>` 全景
 - `<apps.ui_reflex:set_boost t="image:0"/>` 强制独占, `<apps.ui_reflex:clear_boost/>` 恢复自动
-- `<apps.ui_reflex:set_ping t="image:0"/>` 脉冲提示(引导视线,不改布局)
+
+### ping — 瞬态视觉强调
+窗口闪跳(pulse)或柔光(glow),几秒后自动消退,不改焦点/布局/boost。
+- `<apps.ui_reflex:set_ping t="text:0"/>` pulse: 弹跳两下,默认模式
+- `<apps.ui_reflex:set_ping t="chart:0 glow"/>` glow: 柔和呼吸光
+- 卫星窗(未上台窗口)同样生效;重复同值重发也触发
+- 适用: 指出某窗口但不切焦点、新内容到齐提醒查看、依次引导视线
+- 不适用: 需要用户仔细看 → 用 focus; 需要持续强调 → 用 boost
 
 ## 内容窗
 

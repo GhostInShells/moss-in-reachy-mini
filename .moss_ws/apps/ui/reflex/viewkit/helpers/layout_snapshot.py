@@ -122,7 +122,7 @@ def _summarize_list(val: list, type_hint: type) -> object:
         return "(empty)"
     lines: list[str] = []
     for i, item in enumerate(val[:5]):
-        s = str(item)
+        s = _collapse_ws(str(item))
         if len(s) > 120:
             s = s[:120] + "..."
         lines.append(f"[{i}] {s}")
@@ -132,13 +132,18 @@ def _summarize_list(val: list, type_hint: type) -> object:
     return result
 
 
+def _collapse_ws(s: str) -> str:
+    """折叠所有空白字符(含换行)为单空格,去除首尾空白。"""
+    return " ".join(s.split())
+
+
 def _summarize_str_list(val: list[str]) -> str:
-    """list[str]：逐项带下标，最多 5 项，每项 ≤100 字符，总量 ≤600 字符。"""
+    """list[str]：逐项单行带下标,换行折叠,最多 5 项,每项 ≤100 字符。"""
     if not val:
         return "(empty)"
     lines: list[str] = []
     for i, item in enumerate(val[:5]):
-        s = str(item)
+        s = _collapse_ws(str(item))
         if len(s) > 100:
             s = s[:100] + "..."
         lines.append(f"[{i}] {s}")
