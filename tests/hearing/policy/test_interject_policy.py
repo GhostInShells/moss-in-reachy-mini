@@ -16,6 +16,7 @@ class TestPacing:
 
     def test_fires_past_first_window_then_backs_off(self, configs):
         """越过首窗上限必触发一次;紧接着的同刻再问不得连发(due 已推到重触发窗)。"""
+        configs.get(InterjectWordsConfig).enabled = True
         policy = WordPoolInterjectPolicy(configs)
         first = policy.decide(speaking_seconds=99.0)
         assert first.interject is True
@@ -32,6 +33,7 @@ class TestPacing:
 
 class TestRenderShape:
     def test_logos_wraps_pool_word_with_emotion(self, configs):
+        configs.get(InterjectWordsConfig).enabled = True
         policy = WordPoolInterjectPolicy(configs)
         conf = configs.get(InterjectWordsConfig)
         d = policy.decide(speaking_seconds=99.0)
