@@ -37,6 +37,9 @@ class WordPoolInterjectPolicy(InterjectPolicy):
         return self._configs.get(InterjectWordsConfig)
 
     def decide(self, *, speaking_seconds: float) -> InterjectDecision:
+        if not self._conf().enabled:
+            return InterjectDecision(interject=False)
+
         if self._next_due is None:
             self._next_due = self._roll(self._window("first_window", (3.0, 5.0)))
 

@@ -47,6 +47,10 @@ class ReactionBucketsConfig(ConfigType):
 class InterjectWordsConfig(ConfigType):
     """句中应和词池 + 情感档 + 节奏窗(§6.3)。"""
 
+    enabled: bool = Field(
+        default=True,
+        description="是否启用句中应和;False 则 decide() 恒返回 interject=False。",
+    )
     words: list[str] = Field(
         default_factory=list,
         description="超短应和词;硬约束:禁含停止词子串(防 TTS 回声自触发打断)。",

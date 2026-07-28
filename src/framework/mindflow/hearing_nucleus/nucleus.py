@@ -189,7 +189,7 @@ class HearingNucleus(Nucleus):
                 self._stopped_fast = True
                 self._schedule(self._adapter.meta_command("stop"))
 
-        # ② 应和决策
+        # ② 应和决策(启用/关闭由 InterjectWordsConfig.enabled 控制,默认 false)
         if self._utterance_id:
             speaking_seconds = time.time() - self._ts_start
             decision = self._interject.decide(
