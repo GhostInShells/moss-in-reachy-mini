@@ -21,6 +21,7 @@ Architecture:
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from pathlib import Path
 from random import choice
@@ -324,8 +325,12 @@ class LifecycleNucleus(Nucleus):
 
     async def __aenter__(self) -> Self:
         self._is_running = True
-        self.add_signal(self._build_woke_signal())
+        asyncio.create_task(self._delayed_woke_signal())
         return self
+
+    async def _delayed_woke_signal(self) -> None:
+        await asyncio.sleep(3)
+        self.add_signal(self._build_woke_signal())
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         self._is_running = False

@@ -807,7 +807,7 @@
             emphasis: {
               symbolSize: 28,
               scale: false,
-              itemStyle: { borderWidth: 3, borderColor: '#fff', shadowBlur: 0 },
+              itemStyle: { borderWidth: 3, borderColor: '#fff', shadowBlur: 0, shadowColor: 'transparent' },
               label: { show: true, fontSize: 22, fontWeight: 'bold', color: '#fff' },
             },
           },
@@ -825,13 +825,8 @@
           logAxis: axis,
           emphasis: {
             label: { fontSize: 22, fontWeight: 'bold', color: '#fff' },
-            itemStyle: {
-              borderWidth: 4,
-              borderColor: '#fff',
-              shadowBlur: 16,
-              shadowColor: 'rgba(255,255,255,0.6)',
-            },
-            lineStyle: { width: 5 },
+            itemStyle: { borderWidth: 3, borderColor: '#fff' },
+            lineStyle: { width: 4 },
           },
         });
       } catch (e) {}
