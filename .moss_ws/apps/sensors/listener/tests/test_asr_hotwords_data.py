@@ -10,4 +10,4 @@ from policy.asr_hotwords import AsrHotwordsConfig
 
 class TestAsrHotwordsData:
     def test_asr_hotwords_nonempty(self, listener_configs):
-        assert listener_configs.get(AsrHotwordsConfig).words
+        assert listener_configs.get(AsrHotwordsConfig).flat_words

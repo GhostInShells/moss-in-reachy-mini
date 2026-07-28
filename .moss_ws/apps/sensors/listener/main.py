@@ -125,7 +125,8 @@ async def main(matrix: Matrix) -> None:
         name = identity_service.resolve_name(ref.person_id)
         if name:
             person_names.append(name)
-    config_words = cfg_store.get(AsrHotwordsConfig).words
+    hotwords_cfg = cfg_store.get(AsrHotwordsConfig)
+    config_words = hotwords_cfg.flat_words
     app_names: list[str] = []
     for cell in matrix.list_cells().values():
         if cell.type == CellType.app:
@@ -136,7 +137,8 @@ async def main(matrix: Matrix) -> None:
         len(hotwords), len(person_names), len(config_words), len(app_names),
     )
     base_logger.info("  persons: %s", ", ".join(person_names))
-    base_logger.info("  config:  %s", ", ".join(config_words))
+    for cat, words in hotwords_cfg.categories.items():
+        base_logger.info("  config/%s: %s", cat, ", ".join(words))
     base_logger.info("  apps:    %s", ", ".join(app_names))
 
     # -- ECAPA --

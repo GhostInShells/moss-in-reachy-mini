@@ -8,20 +8,43 @@ yml 走 cell_workspace 自管(参考 ListenerConfig/FunASRConfig)。
 """
 from __future__ import annotations
 
-from pydantic import Field
+from typing import Any
 
+from pydantic import Field, model_validator
+
+from ghoshell_common.helpers import yaml_pretty_dump
 from ghoshell_moss.contracts.configs import ConfigType
 
 __all__ = ["AsrHotwordsConfig"]
 
 
 class AsrHotwordsConfig(ConfigType):
-    """ASR 识别提示热词(§6.2)。降专名/术语误识别;人名不进本表。"""
+    """ASR 识别提示热词(§6.2)。降专名/术语误识别;人名不进本表。
 
-    words: list[str] = Field(
-        default_factory=list,
-        description="送 ASR 后端的识别提示;停止词表会在运行时单向并入。",
+    YAML 顶层 key=分类, value=该分类热词列表,不设外层容器 key。
+    消费方通过 flat_words 获取合并后的扁平列表。
+    """
+
+    categories: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="分类组织的热词(key=类别, value=热词列表)。",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _wrap_categories(cls, data: Any) -> Any:
+        """ConfigStore 直传 YAML 顶层 dict,包进 categories 字段。"""
+        if isinstance(data, dict) and "categories" not in data:
+            return {"categories": data}
+        return data
+
+    @property
+    def flat_words(self) -> list[str]:
+        """合并所有分类热词为扁平列表,去重保序。"""
+        return list(dict.fromkeys(w for ws in self.categories.values() for w in ws))
+
+    def to_yaml(self) -> str:
+        return yaml_pretty_dump(self.categories)
 
     @classmethod
     def conf_name(cls) -> str:

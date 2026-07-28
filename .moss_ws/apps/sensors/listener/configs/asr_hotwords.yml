@@ -7,4 +7,19 @@
 # 人名不进本表——PersonRegistry 有独立注册来源,抄进 yml 会出现两份真相;
 # 消费方启动时从 PersonRegistry 运行时合并。
 
-words: ["莫斯", "幽灵", "MOSS", "Ghost", "CTML", "Reachy", "Reachy Mini", "nucleus", "channel", "Matrix", "mindflow", "Cell"]
+moss:
+  - 莫斯
+  - MOSS
+  - 幽灵
+  - Ghost
+  - CTML
+  - nucleus
+  - channel
+  - Matrix
+  - mindflow
+  - Cell
+reachymini:
+  - Reachy
+  - Reachy Mini
+moshi:
+  - 备课
