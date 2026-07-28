@@ -1,24 +1,33 @@
 ---
 created: 2026-07-23
-updated: '2026-07-24'
+updated: '2026-07-28'
 depends: []
 description: 独立 Resource Channel App：跨 scheme 资源搜索 + 统一 LRU 桶 + genkits 生成素材 Topic 自动入桶，替代 reflex 的全量资源推送，建立"资源是可查询的工具"心智模型。
 milestone: null
 priority: P2
 status: in_progress
 status_note: >-
+  2026-07-28 修复与增强：
+  （27）EmbeddingRanker._load_model() 改为缓存感知策略：先检查本地缓存，命中则走离线加载
+  （local_files_only=True），避免 HuggingFace 不可达时 HEAD 请求超时卡死启动（每个可选配置文件
+  5 次重试 × ~120s 超时 → 进程被 Circus 超时 kill）；缓存未命中才尝试在线下载。
+
+  （28）模型加载全链路诊断日志：_is_cached 文件级检查（config.json / tokenizer.json /
+  model.safetensors）、加载路径选择（cache HIT → OFFLINE / cache MISS → ONLINE）、
+  加载耗时（load / encode 分段）、搜索模式（embed_active=True/False）、
+  build 失败详情。方便排查不同机器上的差异化表现。
+
+  （29）【BUG 修复】Searcher._fetch_candidates() 遗漏 limit 参数 —
+  list_infos(scheme=s) 默认 limit=50，pil-image 的 75 个候选中后 25 个（含查理芒格图，
+  JSONL 第 75 行）被静默截断，导致 search_resources 结果全部来自尾部随机采样（全 [探索]），
+  Embedding 向量虽已预编码但因候选缺失而无效。修复：加 limit=9999 拉全量。
+  根因分析：main() 的 build 传了 limit=9999（拿全 75 个编码），但搜索路径没传，
+  造成"Embedding 就绪但候选集不全"的假象。
+
   2026-07-24 进度（续）：
-  （1）~（20）同上；
-  （21）EmbeddingRanker + HybridRanker 实装到 src/ranker.py，正式类替代测试脚本 inline 代码；
-  （22）HybridRanker 接入 main.py search_resources，启动时预编码全量候选，嵌入不可用自动降级 BM25；
-  （23）Searcher 阈值逻辑更新：移除 BM25 硬阈值，改为首项零分判空，兼容 hybrid (0-1) 与 BM25 (0-N)；
-  （24）pyproject.toml 创建，依赖声明：jieba, rank-bm25, sentence-transformers, lynn-project；
-  （25）28 个测试全部通过。
-    （26）KD13 长尾随机化实现：HybridRanker 两段式输出 — 头部 top-5 确定性排序 + 尾部从剩余池
-  softmax(τ=1.0) 加权随机采样 5 条；stochastic 结果不入桶（防止低分素材污染）。
-  28 个测试全部通过。
+  （1）~（26）同上。
 title: Resource Channel
-updated: '2026-07-24'
+updated: '2026-07-28'
 ---
 
 # Resource Channel
@@ -586,6 +595,65 @@ EmbeddingRanker 未就绪时（模型未下载等），HybridRanker 自动降级
 - SearchResult.summary() 对随机采样结果标注 "[探索]"
 
 ---
+
+---
+
+### 14. 诊断与 Bug 修复记录（2026-07-28）
+
+#### 14a. HuggingFace 网络超时 → EmbeddingRanker 离线加载
+
+**现象**：resource_channel 启动后进程消失，debug.log 停在 "seeded bucket with 5
+discovery resources"，没有 "HybridRanker ready" 日志。stderr 显示
+`'timed out' thrown while requesting HEAD https://huggingface.co/...`。
+
+**根因**：sentence-transformers 即使模型权重已缓存到本地，仍会对可选配置文件
+（adapter_config.json、processor_config.json 等）发起 HEAD 请求。这些文件 BGE 模型
+本不需要，但库仍会尝试获取。由于 HuggingFace 在部分网络环境不可达，HEAD 请求 TCP 超时
+（~120s）而非快速返回 404，5 次重试 × 多个文件 = 每次启动卡 10+ 分钟，超过 Circus
+超时被 kill。
+
+**修复**：`ranker.py` — `EmbeddingRanker._load_model()` 改为缓存感知策略：
+1. `_is_cached()` 检查 config.json / tokenizer.json / model.safetensors 是否存在
+2. 缓存完整 → 设置 `local_files_only=True` + `HF_HUB_OFFLINE=1`，秒级离线加载
+3. 缓存缺失 → 在线下载（首次安装场景）
+
+#### 14b. 搜索结果全 [探索] → _fetch_candidates 遗漏 limit
+
+**现象**：search_resources 全部结果都是 [探索]（stochastic=True），包含与查询完全无关
+的内容。离线复现却能得到正确的高分命中。
+
+**排查过程**：
+1. 确认 EmbeddingRanker 成功加载（debug.log: "embed=active, 105 candidates"）
+2. 离线用全部 75 个 pil-image 候选复现 → Hybrid 正确给出查理芒格图 0.91 分
+3. 但在线结果 #1 是"农家宴席 0.12"——完全不同的候选
+4. 对比纯 BM25 → 查理芒格 14.45 分，其他全部 0 分
+5. 线索：如果查理芒格在候选集中，无论 BM25 还是 Embedding 都不可能漏掉
+
+**根因**：`searcher.py:165` — `_fetch_candidates()` 调用
+`self._registry.list_infos(scheme=s)` 时**未传 limit 参数**。
+`InMemoryResourcesRegistry.list_infos()` 默认 `limit=50`。
+pil-image JSONL 有 75 行，查理芒格图在第 75 行（末行），被截断。
+
+对比：同一个文件中的 `list_schemes()` 和 `main()` 的 build 都正确传了 `limit=9999`。
+只有搜索路径遗漏。
+
+**完整因果链**：
+```
+_fetch_candidates 无 limit
+  → list_infos 默认 limit=50
+    → 只返回 JSONL 前 50 行
+      → 查理芒格（第 75 行）永远不在候选集中
+        → BM25 在所有 50 个候选中零命中
+          → Embedding 语义分全 < 0.30
+            → HybridRanker 头部为空
+              → 全部 5 条来自尾部随机采样
+                → 全部标记 [探索]
+```
+
+**修复**：`searcher.py:165` — `list_infos(scheme=s)` → `list_infos(scheme=s, limit=9999)`。
+
+**教训**：`main()` 的 build 路径和搜索路径使用相同的 `list_infos` 接口但参数不一致，
+导致"Embedding 就绪但候选集不全"的假象。未来应统一封装候选拉取逻辑，避免分散调用。
 
 ### 与现有系统的交互
 

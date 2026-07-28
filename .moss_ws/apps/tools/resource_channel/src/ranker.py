@@ -10,6 +10,8 @@ Searcher/Ranker 分离架构：
 from __future__ import annotations
 
 import logging
+import os
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
@@ -153,8 +155,20 @@ class EmbeddingRanker(Ranker):
     _MODEL_NAME = "BAAI/bge-small-zh-v1.5"
     _MIN_COSINE_SCORE = 0.3
 
-    def __init__(self, model_name: str = "") -> None:
+    # 本地路径模式下必须存在的文件（用于校验和解压后完整性自查）
+    _REQUIRED_FILES = (
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "modules.json",
+        "sentence_bert_config.json",
+        "1_Pooling/config.json",
+    )
+
+    def __init__(self, model_name: str = "", model_path: str = "") -> None:
         self._model_name = model_name or self._MODEL_NAME
+        # 优先级：构造参数 > 环境变量 BGE_MODEL_PATH > 空（走 HF 自动发现）
+        self._model_path = model_path or os.environ.get("BGE_MODEL_PATH", "")
         self._model: object | None = None
         self._vectors: dict[str, np.ndarray] = {}  # locator → normalized embedding
         self._ready = False
@@ -162,6 +176,17 @@ class EmbeddingRanker(Ranker):
     @property
     def is_ready(self) -> bool:
         return self._ready
+
+    @property
+    def model_source(self) -> str:
+        """模型加载来源，供启动日志使用。"""
+        if not self._model:
+            return "not_loaded"
+        if self._model_path:
+            return f"local_path ({self._model_path})"
+        if self._is_cached():
+            return "hf_cache (offline)"
+        return "hf_download"
 
     # ── 公开接口 ──────────────────────────────────────────────
 
@@ -175,28 +200,40 @@ class EmbeddingRanker(Ranker):
             self._ready = True
             return
 
+        t0 = time.monotonic()
         try:
+            t1 = time.monotonic()
             model = self._load_model()
+            load_sec = time.monotonic() - t1
+
             texts = [c.searchable_text for c in candidates]
+            t2 = time.monotonic()
             embeddings = model.encode(
                 texts,
                 normalize_embeddings=True,
                 show_progress_bar=False,
             )
+            encode_sec = time.monotonic() - t2
+
             self._vectors = {
                 c.locator: np.array(vec, dtype=np.float32)
                 for c, vec in zip(candidates, embeddings)
             }
             self._ready = True
             logger.info(
-                "EmbeddingRanker: built %d vectors, dim=%d, model=%s",
+                "EmbeddingRanker.build: OK — %d vectors, dim=%d, "
+                "load=%.1fs encode=%.1fs total=%.1fs, model=%s",
                 len(self._vectors),
                 embeddings.shape[1] if len(embeddings.shape) > 1 else 0,
+                load_sec,
+                encode_sec,
+                time.monotonic() - t0,
                 self._model_name,
             )
         except Exception:
             logger.warning(
-                "EmbeddingRanker: failed to build embeddings, will stay inactive",
+                "EmbeddingRanker.build: FAILED after %.1fs, will stay inactive",
+                time.monotonic() - t0,
                 exc_info=True,
             )
             self._ready = False
@@ -263,15 +300,200 @@ class EmbeddingRanker(Ranker):
                 for c in candidates
             ]
 
+    # ── 公开工具 ───────────────────────────────────────────────
+
+    @staticmethod
+    def validate_model_dir(path: str) -> tuple[bool, list[str]]:
+        """检查本地模型目录是否完整。
+
+        :return: (是否完整, 缺失文件列表)
+        """
+        missing: list[str] = []
+        for fname in EmbeddingRanker._REQUIRED_FILES:
+            fp = os.path.join(path, fname)
+            if not os.path.isfile(fp):
+                missing.append(fname)
+        if missing:
+            logger.warning(
+                "validate_model_dir '%s': %d/%d files MISSING: %s",
+                path,
+                len(missing),
+                len(EmbeddingRanker._REQUIRED_FILES),
+                ", ".join(missing),
+            )
+        else:
+            logger.info(
+                "validate_model_dir '%s': all %d files present",
+                path,
+                len(EmbeddingRanker._REQUIRED_FILES),
+            )
+        return len(missing) == 0, missing
+
+    @staticmethod
+    def discover_cache_path(model_name: str = "") -> str | None:
+        """发现 HF 缓存中模型的 snapshot 路径，供打包分享使用。
+
+        返回 snapshot 目录的绝对路径，未缓存则返回 None。
+        """
+        name = model_name or EmbeddingRanker._MODEL_NAME
+        try:
+            from huggingface_hub import try_to_load_from_cache
+        except ImportError:
+            logger.warning("discover_cache_path: huggingface_hub not installed")
+            return None
+
+        # try_to_load_from_cache 返回某个关键文件的缓存路径
+        path = try_to_load_from_cache(name, "config.json")
+        if path is None:
+            logger.info("discover_cache_path: '%s' not cached", name)
+            return None
+
+        # path 形如 .../snapshots/<hash>/config.json，取其父目录
+        snap_dir = os.path.dirname(path)
+        logger.info("discover_cache_path: '%s' → %s", name, snap_dir)
+        return snap_dir
+
     # ── 内部 ───────────────────────────────────────────────────
 
     def _load_model(self) -> object:
-        """懒加载 sentence-transformers 模型。"""
-        if self._model is None:
-            from sentence_transformers import SentenceTransformer
+        """懒加载 sentence-transformers 模型。
 
-            self._model = SentenceTransformer(self._model_name)
+        加载策略（按优先级）：
+          1. 本地路径（构造参数 model_path / 环境变量 BGE_MODEL_PATH）
+             → 离线加载，跳过所有 HF 网络检查，适用于同事间离线传递模型
+          2. HF 缓存命中 → 离线加载（local_files_only=True），零网络开销
+          3. HF 缓存缺失 → 在线下载（首次使用 / 模型升级时）
+          4. 任何路径失败 → 抛异常，由 build() 捕获并降级为 BM25-only
+        """
+        if self._model is not None:
+            return self._model
+
+        from sentence_transformers import SentenceTransformer
+
+        t_start = time.monotonic()
+
+        # ── 路径 1：本地模型目录 ──
+        if self._model_path:
+            logger.info(
+                "EmbeddingRanker._load_model: local_path='%s'",
+                self._model_path,
+            )
+            ok, missing = self.validate_model_dir(self._model_path)
+            if not ok:
+                raise FileNotFoundError(
+                    f"Model directory '{self._model_path}' is incomplete: "
+                    f"missing {missing}"
+                )
+
+            t_load = time.monotonic()
+            self._model = SentenceTransformer(
+                self._model_path,
+                local_files_only=True,
+            )
+            elapsed = time.monotonic() - t_load
+            logger.info(
+                "EmbeddingRanker._load_model: local_path load OK "
+                "(%.1fs, total %.1fs, path=%s)",
+                elapsed,
+                time.monotonic() - t_start,
+                self._model_path,
+            )
+            return self._model
+
+        # ── 路径 2/3：HF 自动发现 ──
+        if self._is_cached():
+            # ── 离线路径：模型已缓存 ──
+            logger.info(
+                "EmbeddingRanker._load_model: cache HIT for %s → OFFLINE path",
+                self._model_name,
+            )
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+            t_load = time.monotonic()
+            try:
+                self._model = SentenceTransformer(
+                    self._model_name,
+                    local_files_only=True,
+                )
+                elapsed = time.monotonic() - t_load
+                logger.info(
+                    "EmbeddingRanker._load_model: offline load OK (%.1fs, total %.1fs)",
+                    elapsed,
+                    time.monotonic() - t_start,
+                )
+            except Exception:
+                elapsed = time.monotonic() - t_load
+                logger.error(
+                    "EmbeddingRanker._load_model: offline load FAILED after %.1fs "
+                    "(cache may be corrupt or incomplete)",
+                    elapsed,
+                    exc_info=True,
+                )
+                raise
+        else:
+            # ── 在线路径：模型未缓存，尝试下载 ──
+            logger.info(
+                "EmbeddingRanker._load_model: cache MISS for %s → ONLINE download",
+                self._model_name,
+            )
+            t_load = time.monotonic()
+            try:
+                self._model = SentenceTransformer(self._model_name)
+                elapsed = time.monotonic() - t_load
+                logger.info(
+                    "EmbeddingRanker._load_model: online download OK (%.1fs, total %.1fs)",
+                    elapsed,
+                    time.monotonic() - t_start,
+                )
+            except Exception:
+                elapsed = time.monotonic() - t_load
+                logger.error(
+                    "EmbeddingRanker._load_model: online download FAILED after %.1fs",
+                    elapsed,
+                    exc_info=True,
+                )
+                raise
+
         return self._model
+
+    @staticmethod
+    def _is_cached() -> bool:
+        """检查模型是否已在本地缓存（不触发网络请求）。
+
+        同时记录缓存详情便于排查"不同电脑不同表现"的问题。
+        """
+        try:
+            from huggingface_hub import try_to_load_from_cache
+        except ImportError:
+            logger.warning("EmbeddingRanker._is_cached: huggingface_hub not installed")
+            return False
+
+        model = EmbeddingRanker._MODEL_NAME
+        critical_files = [
+            "config.json",
+            "tokenizer.json",
+            "model.safetensors",
+        ]
+        status: dict[str, bool] = {}
+        for fname in critical_files:
+            path = try_to_load_from_cache(model, fname)
+            status[fname] = path is not None
+
+        cached = all(status.values())
+        if cached:
+            logger.debug(
+                "EmbeddingRanker._is_cached: all %d files present", len(critical_files)
+            )
+        else:
+            missing = [f for f, ok in status.items() if not ok]
+            logger.warning(
+                "EmbeddingRanker._is_cached: %d/%d files MISSING: %s",
+                len(missing),
+                len(critical_files),
+                ", ".join(missing),
+            )
+        return cached
 
 
 # ── 混合排序器：BM25 + Embedding ──────────────────────────────
@@ -343,6 +565,13 @@ class HybridRanker(Ranker):
         # Embedding 未就绪 → 自动降级为纯 BM25
         embed_active = self._embed.is_ready
 
+        logger.info(
+            "HybridRanker.rank: query='%s' candidates=%d embed_active=%s",
+            query,
+            len(candidates),
+            embed_active,
+        )
+
         merged: list[ScoredResource] = []
         for c in candidates:
             bm25_raw = bm25_map.get(c.locator, 0.0)
@@ -391,4 +620,23 @@ class HybridRanker(Ranker):
                     r.stochastic = True
                     tail.append(r)
 
-        return (head + tail)[: self._max_hits]
+        result = (head + tail)[: self._max_hits]
+
+        # 诊断日志：前 5 名分数 + 头尾分布
+        top5 = merged[:5]
+        top5_str = ", ".join(
+            f"#{i} {r.description[:30]!r} bm25={bm25_map.get(r.locator, 0):.1f} "
+            f"emb={embed_map.get(r.locator, 0):.2f} hybrid={r.score:.3f}"
+            for i, r in enumerate(top5, 1)
+        )
+        logger.info(
+            "HybridRanker result: head=%d tail=%d/%d total=%d min_score=%.2f | top5: %s",
+            len(head),
+            len(tail),
+            min(self._tail_k, len(tail_pool)) if tail_pool else 0,
+            len(result),
+            self._min_score,
+            top5_str,
+        )
+
+        return result

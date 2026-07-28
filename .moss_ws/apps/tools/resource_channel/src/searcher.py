@@ -7,12 +7,15 @@ AI 用一句话描述想要的素材主题即可模糊搜索。
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 from ghoshell_moss.contracts.resource import ResourceRegistry, ResourceInfo
 
 from .bucket import ResourceBucket
 from .ranker import Ranker, BM25Ranker, ResourceCandidate, ScoredResource
+
+logger = logging.getLogger(__name__)
 
 
 # moshi-course 不在本 channel 管理范围
@@ -111,8 +114,12 @@ class Searcher:
         ranked = self._ranker.rank(query, candidates)
 
         # 4. 截断 top-N（Ranker 已负责打分和阈值过滤）
-        # 全部零分 → 无相关结果，Ranker（BM25）无命中
-        if ranked and ranked[0].score > 0.0:
+        # 只取确定性命中：非 stochastic 且分数有意义（>0）。
+        # BM25Ranker：stochastic 始终为 False，分数 0 = 无命中
+        # HybridRanker：头部命中 stochastic=False 且分数 >= 0.30，
+        #   尾部随机采样 stochastic=True 用于探索，不作确定性结果
+        homeinistic = [r for r in ranked if not r.stochastic and r.score > 0.0]
+        if homeinistic:
             hits = ranked[:_MAX_HITS]
         else:
             hits = []
@@ -126,6 +133,15 @@ class Searcher:
                     scheme=hit.scheme,
                     source="search",
                 )
+
+        logger.info(
+            "Searcher: query=%r scheme=%r → %d hits (head=%d stochastic=%d)",
+            query,
+            scheme,
+            len(hits),
+            sum(1 for h in hits if not h.stochastic),
+            sum(1 for h in hits if h.stochastic),
+        )
 
         return SearchResult(
             query=query,
@@ -162,7 +178,7 @@ class Searcher:
         """
         candidates: list[ResourceCandidate] = []
         for s in schemes:
-            infos = await self._registry.list_infos(scheme=s)
+            infos = await self._registry.list_infos(scheme=s, limit=9999)
             for info in infos:
                 candidates.append(_to_candidate(info))
         return candidates
