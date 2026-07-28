@@ -702,13 +702,16 @@
           startOnLoad: false,
           theme: 'dark',
           fontFamily: FONT,
+          fontSize: 24,
           // gantt 少行时天然扁,调大条高/字号让 intrinsic 比例不至于razor-thin
           gantt: { barHeight: 26, barGap: 8, topPadding: 44, leftPadding: 96, fontSize: 14, sectionFontSize: 14 },
+          // flowchart:收紧间距减少横向撑开,降低 CSS max-width 等比压缩幅度
+          flowchart: { nodeSpacing: 30, rankSpacing: 40, padding: 12 },
           themeVariables: {
             darkMode: true,
             background: 'transparent',
             fontFamily: FONT,
-            fontSize: 18,
+            fontSize: 24,
             primaryColor: '#4a57b8',
             primaryTextColor: '#f2f4ff',
             primaryBorderColor: '#8c9aff',

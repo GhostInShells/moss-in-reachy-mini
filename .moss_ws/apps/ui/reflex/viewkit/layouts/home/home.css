@@ -376,7 +376,6 @@
   width: auto !important;
   height: auto !important;
 }
-
 /* 数据图:ECharts 挂载点充满窗(init 需要非零尺寸);stage chart 窗宽由 JS 动态调整 */
 .chart-body {
   width: 100%;
