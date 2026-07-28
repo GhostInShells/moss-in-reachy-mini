@@ -250,6 +250,7 @@ async def main(matrix: Matrix) -> None:
         matrix.logger.info(
             "resource_channel: HybridRanker ready "
             f"(embed={'active' if embed_ranker.is_ready else 'inactive, bm25-only'}, "
+            f"model={embed_ranker.model_source}, "
             f"{len(all_candidates)} candidates)"
         )
     except Exception:
