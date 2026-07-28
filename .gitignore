@@ -36,4 +36,4 @@ src/moss_in_reachy_mini/.workspace/assets/audio/
 # test workspaces，单机验证双 Ghost 用，不提交
 .moss_ws_test_a/
 .moss_ws_test_b/.moss_ws/runtime/
-**/uv.lock.moss_ws/apps/ui/reflex/uv.lock
+uv.lock

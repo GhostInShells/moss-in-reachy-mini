@@ -17,3 +17,4 @@ debug.log
 ign*
 assets/*
 !assets/vendor/
+uv.lock
