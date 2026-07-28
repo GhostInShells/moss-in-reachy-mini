@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 36;
+  var VER = 37;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -888,10 +888,12 @@
     }
   }
 
-  // ── 图表交互:AI 控制 ECharts highlight/downplay ──
+  // ── 图表交互:AI 控制 ECharts highlight/downplay/focus/reset ──
   // 标签名寻址:"chart:0 highlight 4月" → xAxis.data 精确匹配;
   // 多选逗号分隔:"chart:0 highlight 2月,4月";
   // 指定系列(series.name 精确匹配):"chart:0 highlight 4月 销售额"。
+  // 系列级聚焦:"chart:0 focus 销售额" → 该系列线/点加粗+全点数值,
+  // 其余系列按 pristine spec 回归原样;"chart:0 reset" → 整图还原。
   // seq 后缀让同一命令连发也重触发;首见桥值不执行(页面重载残留不重放)。
   function tickChartAction() {
     var bridge = document.getElementById('home-orb-data');
@@ -905,13 +907,54 @@
     var sp = cmd.split(' ');
     if (sp.length < 2) return;
     var id = sp[0];           // "chart:N"
-    var action = sp[1];       // "highlight" | "downplay"
+    var action = sp[1];       // "highlight" | "downplay" | "focus" | "reset"
     var hosts = document.querySelectorAll('[data-chart-spec]');
     var instIdx = parseInt(id.split(':')[1]) || 0;
     if (instIdx >= hosts.length) return;
     var chart = hosts[instIdx].__ecChart;
     if (!chart) return;
     if (action === 'downplay') {
+      chart.dispatchAction({ type: 'downplay' });
+      return;
+    }
+    if (action === 'reset') {
+      try {
+        var pristine = hosts[instIdx].__ecSpec || hosts[instIdx].dataset.chartSpec || '';
+        if (pristine) chart.setOption(JSON.parse(pristine), { notMerge: true });
+      } catch (e) {}
+      chart.dispatchAction({ type: 'downplay' });
+      return;
+    }
+    if (action === 'focus') {
+      if (sp.length < 3) return;
+      var focusName = sp[2];
+      var base = null;
+      try {
+        base = JSON.parse(hosts[instIdx].__ecSpec || hosts[instIdx].dataset.chartSpec || '');
+      } catch (e) {}
+      if (!base || !base.series) return;
+      // setOption 是深合并:非聚焦系列必须显式写回默认/pristine 值,
+      // 传空对象撤不掉上一次 focus 留下的加粗
+      var merged = [];
+      for (var fi = 0; fi < base.series.length; fi++) {
+        var s0 = base.series[fi] || {};
+        if (s0.name === focusName) {
+          merged.push({
+            lineStyle: Object.assign({}, s0.lineStyle || {}, { width: 6 }),
+            symbolSize: 13,
+            label: { show: true, fontSize: 20, fontWeight: 'bold', color: '#fff', position: 'top' },
+            z: 5,
+          });
+        } else {
+          merged.push({
+            lineStyle: Object.assign({ width: 2 }, s0.lineStyle || {}),
+            symbolSize: s0.symbolSize != null ? s0.symbolSize : 8,
+            label: Object.assign({ show: false }, s0.label || {}),
+            z: 2,
+          });
+        }
+      }
+      chart.setOption({ series: merged });
       chart.dispatchAction({ type: 'downplay' });
       return;
     }

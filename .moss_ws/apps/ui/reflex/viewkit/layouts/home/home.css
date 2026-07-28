@@ -864,3 +864,70 @@
   16% { opacity: 1; }
   100% { opacity: 0; }
 }
+
+/* ── 影院大字层(headline):最新行居中巨字,旧行退居屏缘 ── */
+.home-headlines {
+  position: absolute;
+  inset: 0;
+  z-index: 30;                   /* 压过一切内容窗,仅次于全屏光效(40) */
+  pointer-events: none;
+  overflow: hidden;
+}
+.hl-veil {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(4, 5, 14, 0.62) 0%,
+    rgba(4, 5, 14, 0.42) 55%,
+    rgba(4, 5, 14, 0.18) 100%
+  );
+  animation: hl-veil-in 0.8s ease-out;
+  transition: opacity 0.6s ease;
+}
+/* 字幕条模式(舞台有内容):暗场隐去,大字缩为屏底字幕,不遮挡在展内容 */
+.hl-mode-sub .hl-veil { opacity: 0; }
+.hl-mode-sub .hl-hero {
+  font-size: clamp(16px, 2.1vw, 32px);
+  letter-spacing: 0.03em;
+}
+.hl-mode-sub .hl-docked {
+  font-size: clamp(11px, 1.2vw, 18px);
+  opacity: 0.6;
+}
+.hl-line {
+  position: absolute;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 92vw;
+  text-align: center;
+  white-space: pre-line;
+  color: #f2f5ff;
+  font-weight: 700;
+  text-shadow: 0 2px 26px rgba(0, 0, 5, 0.9), 0 0 70px rgba(125, 255, 217, 0.16);
+  transition:
+    top 0.85s cubic-bezier(0.22, 0.9, 0.28, 1),
+    font-size 0.85s cubic-bezier(0.22, 0.9, 0.28, 1),
+    letter-spacing 0.85s ease,
+    opacity 0.85s ease;
+}
+.hl-hero {
+  font-size: clamp(28px, 6.5vw, 118px);
+  letter-spacing: 0.06em;
+  line-height: 1.3;
+  animation: hl-enter 0.9s cubic-bezier(0.16, 0.8, 0.3, 1);
+}
+.hl-docked {
+  font-size: clamp(14px, 1.9vw, 30px);
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  opacity: 0.78;
+}
+@keyframes hl-enter {
+  from { opacity: 0; transform: translate(-50%, -50%) scale(0.93); filter: blur(7px); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); filter: blur(0); }
+}
+@keyframes hl-veil-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}

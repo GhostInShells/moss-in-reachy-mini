@@ -5,7 +5,7 @@ summary: 心核+轨道+毛玻璃多实例主舞台,通用内容展示首选
 status: stable
 ---
 
-Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:cmd .../>`
+Home 主舞台。所有命令带完整路径,形如 `apps.ui_reflex:命令名`。
 
 ## 注意力与编排
 
@@ -33,6 +33,15 @@ JSON: `{"text":"...","size":"md","bold":false,"italic":false}`, size 取 sm/md/l
 `<apps.ui_reflex:update_notes index="0">{"text":"改后"}</apps.ui_reflex:update_notes>`
 `<apps.ui_reflex:remove_notes index="0"/>`
 
+### headline — 影院大字(全屏覆盖层,独立于体量三级)
+一行巨字整屏居中压场(电影字幕卡效果);再 append 新行时,旧行自动缩小退居屏缘小字——适合开场钩子、章节标题锚点、问答揭晓(答案把问题顶上去)。
+**自动让位**:舞台有内容时(图/文/视频在展),大字自动降为屏底字幕条,不遮挡在展内容、也不改变它们的排布;舞台清空后回到整屏居中。要独占压场效果,先清掉舞台内容再上大字。
+JSON: `{"text":"...","dock":"top"}`, dock 取 top/bottom = 被顶替后退居的位置
+`<apps.ui_reflex:append_headlines>{"text":"一堂45分钟的课，学生第一次走神，是在第几分钟？"}</apps.ui_reflex:append_headlines>`
+`<apps.ui_reflex:append_headlines>{"text":"30 秒"}</apps.ui_reflex:append_headlines>` — 上一行自动退居上缘
+`<apps.ui_reflex:remove_headlines index="0"/>` 收掉单行
+`<apps.ui_reflex:clear_headlines/>` 全部收场。这个瞬间讲完必须 clear,不要让大字一直留在屏上。
+
 ### image / video / web_url — 媒体窗(web_url 舞台级,其余并列级)
 `<apps.ui_reflex:append_images locator="pil-image://..."/>`
 `<apps.ui_reflex:append_videos locator="local-video://..."/>`
@@ -58,6 +67,10 @@ JSON: `{"text":"...","size":"md","bold":false,"italic":false}`, size 取 sm/md/l
 例如 series 有 ["销售额","利润"],要 highlight 利润的 4 月:
 `<apps.ui_reflex:set_chart_action t="chart:0 highlight 4月 利润"/>`
 单系列图不需要系列名参数。
+系列级聚焦(讲解一条线时用):
+`<apps.ui_reflex:set_chart_action t="chart:0 focus 利润"/>` — 该系列线/点加粗、每个点的数值全部浮现;其余系列回归原样。focus 另一条即切换聚焦对象。
+`<apps.ui_reflex:set_chart_action t="chart:0 reset"/>` — 整图还原到初始样式(讲完一张图收尾用)。
+多系列图必须带 `"legend":{}`,否则观众不知道每条线是什么。
 itemStyle.color 是静态色,chart_action 是瞬时指给你看,不要同时用。
 
 ### folder — 目录视图(并列级)

@@ -60,7 +60,7 @@ from viewkit.events import (
 )
 from viewkit.helpers.folder_scan import FolderView, diff_folder, scan_folder
 from viewkit.helpers.mixin import LayoutMixin
-from viewkit.layouts.home.components import focus_area, orbit, topbar, web_layer
+from viewkit.layouts.home.components import focus_area, headline_layer, orbit, topbar, web_layer
 from viewkit.layouts.home.panes import (
     CONTENT_FIELD_PANES,
     DEFAULT_PANES,
@@ -70,6 +70,7 @@ from viewkit.layouts.home.panes import (
     WEB_BLOCKED_PREFIX,
     AuxItem,
     ChipView,
+    HeadlineItem,
     NoteItem,
     PaneSpec,
     StageItem,
@@ -193,6 +194,10 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
 
     # 纯文本便签:仅浮动级,永不进舞台,支持大小/加粗/斜体
     notes: list[NoteItem] = []
+
+    # 影院大字:全屏覆盖层,最新一行居中巨字压场,旧行退居上/下缘小字;
+    # 独立于三级体量制,不参与焦点/舞台推导(_SCENE_DEPS 无须包含)
+    headlines: list[HeadlineItem] = []
 
     # 倒计时:"秒" 或 "秒:标签"(如 "300:泡面");前端 deadline 制走字,归零脉冲
     timer: str = ""
@@ -636,6 +641,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, L
             ),
             # 常驻 web iframe 层:无条件挂载(全景时 JS 隐藏),切焦点永不重载
             web_layer(cls),
+            # 影院大字覆盖层:压在一切内容窗之上(仅次于全屏光效)
+            headline_layer(cls),
             _HelmetSync.create(
                 rx.el.script(src="/vendor/mermaid.min.js"),
                 rx.el.script(src="/vendor/echarts.min.js"),

@@ -9,6 +9,9 @@ wheels/
 # Virtual environments
 .venv
 
+# Personal forge — discussions, thoughts, design notes (not code)
+.forge/
+
 .env
 .idea
 .DS_Store
