@@ -29,6 +29,13 @@ class NoteItem(BaseModel):
     italic: bool = Field(default=False, description="是否斜体")
 
 
+class HeadlineItem(BaseModel):
+    """影院大字:整屏覆盖层的一行巨字;新行到场时旧行缩小退居屏缘。"""
+
+    text: str = Field(description="显示的一行文字(可含换行强制断行)")
+    dock: str = Field(default="top", description="被新行顶替后退居的位置: top | bottom")
+
+
 # ── Pane 定义 ──
 class PaneSpec(BaseModel):
     """一个可注意的应用面板类型。kind 决定渲染方式,未知 kind 走通用壳。"""

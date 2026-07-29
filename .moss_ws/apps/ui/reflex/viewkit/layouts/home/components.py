@@ -474,3 +474,55 @@ def focus_area(cls) -> rx.Component:
         ),
         class_name="home-focus-area",
     )
+
+
+def headline_layer(cls) -> rx.Component:
+    """影院大字覆盖层:最新一行为主角,旧行按 dock 退居屏缘小字。
+
+    两种姿态按舞台状态自动切换(AI 无须干预,永不遮挡在展内容):
+    - 影院模式(舞台空):hero 居中巨字 + 暗场 veil,整屏压场;
+    - 字幕条模式(舞台有内容):veil 隐去,全部行缩为屏底字幕,
+      其他内容的布局一个像素都不动(本层是纯覆盖,不进体量三级制)。
+    退居动画靠 top/font-size 的 CSS transition(元素不换父不重挂)。
+    """
+
+    def line(item, i) -> rx.Component:
+        is_hero = (i + 1) == cls.headlines.length()
+        return rx.text(
+            item.text,
+            class_name=rx.cond(is_hero, "hl-line hl-hero", "hl-line hl-docked"),
+            style={
+                "top": rx.cond(
+                    cls.stage_count > 0,
+                    # 字幕条模式:hero 贴屏底,旧行以更小字号叠在其上方
+                    rx.cond(
+                        is_hero,
+                        "93%",
+                        "calc(88% - " + i.to_string() + " * 3vh)",
+                    ),
+                    # 影院模式:hero 居中,旧行按 dock 退居上/下缘
+                    rx.cond(
+                        is_hero,
+                        "50%",
+                        rx.cond(
+                            item.dock == "bottom",
+                            "calc(94% - " + i.to_string() + " * 4.5vh)",
+                            "calc(6% + " + i.to_string() + " * 4.5vh)",
+                        ),
+                    ),
+                ),
+            },
+        )
+
+    return rx.cond(
+        cls.headlines.length() > 0,
+        rx.box(
+            rx.box(class_name="hl-veil"),
+            rx.foreach(cls.headlines, line),
+            class_name=rx.cond(
+                cls.stage_count > 0,
+                "home-headlines hl-mode-sub",
+                "home-headlines hl-mode-cinema",
+            ),
+        ),
+    )
