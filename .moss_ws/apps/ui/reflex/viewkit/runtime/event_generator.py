@@ -290,18 +290,18 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
     ]
 
     if field_type == str:
-        async def append_str_command(t: str):
-            await _await_event(queue, AppendEvent(field=name, data=t))
+        async def append_str_command(text__):
+            await _await_event(queue, AppendEvent(field=name, data=text__))
 
         commands.append(PyCommand(
             func=append_str_command,
             name=f"append_{name}",
-            doc=f"追加一个元素到{name}列表。仅适合单行短内容；多行长内容/含XML特殊字符请用 stream_{name}",
+            doc=f"追加一个元素到{name}列表。仅适合单行短内容；含XML特殊字符时用 CDATA 包裹。长内容请用 stream_{name}",
         ))
         commands.append(PyCommand(
             func=stream_command,
             name=f"stream_{name}",
-            doc=f"追加一个元素到{name}并流式渲染。多行长内容/含XML特殊字符时使用此命令，内容放 CDATA 内；单行短内容用 append_{name} 即可",
+            doc=f"追加一个元素到{name}并流式渲染。适合多行长内容；短内容用 append_{name}",
         ))
 
         async def update_str_command(index: int, chunks__):
@@ -314,7 +314,7 @@ def generate_list_command(name: str, state_class: type[rx.State], field_type, qu
         commands.append(PyCommand(
             func=update_str_command,
             name=f"update_{name}",
-            doc=f"原地更新{name}列表中指定索引的元素内容，不会新增窗口。内容通过 CDATA 传入以保留换行",
+            doc=f"原地更新{name}列表中指定索引的元素内容，不会新增窗口。含XML特殊字符/需保留换行时用 CDATA 包裹",
         ))
     if issubclass(field_type, pydantic.BaseModel):
         commands.extend([

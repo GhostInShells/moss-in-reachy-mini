@@ -138,7 +138,7 @@ def _no_frame_observe(url: str, urls: list[str]) -> Observe:
     listing = "\n".join(f"  - {u}" for u in urls) or "  （当前没有打开任何网页窗）"
     return Observe.new(
         f"没有 URL 包含 '{url}' 的网页窗。当前网页窗:\n{listing}\n"
-        f"换一个子串重试，或先用 <apps.ui_reflex:append_web_urls t=\"...\"/> 打开网页。"
+        f"换一个子串重试，或先用 <apps.ui_reflex:append_web_urls>...</apps.ui_reflex:append_web_urls> 打开网页。"
     )
 
 

@@ -1,6 +1,6 @@
 """Moshi — show_moshi 导演 App。
 
-五状态课堂模型：状态槽由框架 StatefulChannel 承载（with_state 五态 +
+四状态课堂模型：状态槽由框架 StatefulChannel 承载（with_state 四态 +
 内建 switch_state），激活状态的 context 注入行为纪律（状态 md）并按状态
 分形投影课程内容，专属命令随状态并入/移出；剧情槽（load/unload_course，
 课程内容）挂 main context，两轴正交。
@@ -231,8 +231,8 @@ async def _run():
         signal = LifecycleSignal(kind=KIND_APP_READY).to_signal(
             "MOSHI app 已就绪。",
             hint=(
-                "MOSHI 五态课堂导演系统已就绪，向用户介绍它的能力和使用方法。\n\n"
-                "舞台主窗：在屏幕上展示五态（默认态/创作/AI讲/跟随讲/讨论）和各态用途，"
+                "MOSHI 四态课堂导演系统已就绪，向用户介绍它的能力和使用方法。\n\n"
+                "舞台主窗：在屏幕上展示四态（默认态/创作/AI讲/跟随讲）和各态用途，"
                 "以及操作方式——对 Ghost 说话即可切换（\"备课\"/\"开始讲\"/\"讨论一下\"/\"继续讲\"）。\n"
                 "并陈列当前可加载的剧本（见 context 中的【可加载剧本】列表），"
                 "引导用户说\"加载 XX 课\"或\"开始上课\"。"

@@ -31,7 +31,7 @@ Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:命令名 .../>`
 
 ### text — Markdown 长文(并列级)
 `<apps.ui_reflex:stream_texts>内容</apps.ui_reflex:stream_texts>` 开窗流式渲染（多行/长文强制用此命令）
-`<apps.ui_reflex:append_texts t="单行短文"/>` 仅单行短内容
+`<apps.ui_reflex:append_texts>单行短文</apps.ui_reflex:append_texts>` 仅单行短内容
 `<apps.ui_reflex:remove_texts index="0"/>`
 
 ### note — 纯文本浮卡(悬浮级)
@@ -49,15 +49,19 @@ JSON: `{"text":"...","dock":"top"}`, dock 取 top/bottom = 被顶替后退居的
 `<apps.ui_reflex:remove_headlines index="0"/>` 收掉单行
 `<apps.ui_reflex:clear_headlines/>` 全部收场。这个瞬间讲完必须 clear,不要让大字一直留在屏上。
 
-### image / video / web_url — 媒体窗(web_url 舞台级,其余并列级)
+### image / video — 媒体窗(并列级)
 `<apps.ui_reflex:append_images locator="pil-image://..."/>`
 `<apps.ui_reflex:append_videos locator="local-video://..."/>`
-`<apps.ui_reflex:append_web_urls t="https://..."/>` — iframe 内嵌,拒嵌站点自动 blocked://
 均以 remove_* 关闭。
+
+### web_url — 网页窗(舞台级,独占)
+`<apps.ui_reflex:append_web_urls>https://...</apps.ui_reflex:append_web_urls>` 内嵌网页
+部分站点(如 x.com)拒绝被嵌套，前端显示 blocked://
+以 remove_* 关闭。
 
 ### diagram — Mermaid 结构图(并列级)
 `<apps.ui_reflex:stream_diagrams>flowchart TD\n  A-->B</apps.ui_reflex:stream_diagrams>` 流式渲染（多行/含特殊字符强制用此命令）
-`<apps.ui_reflex:append_diagrams t="单行"/>` 仅单行短内容
+`<apps.ui_reflex:append_diagrams>单行</apps.ui_reflex:append_diagrams>` 仅单行短内容
 改图先 remove 再 stream。
 
 ### chart — ECharts 数据图(并列级)
@@ -81,7 +85,7 @@ JSON: `{"text":"...","dock":"top"}`, dock 取 top/bottom = 被顶替后退居的
 itemStyle.color 是静态色,chart_action 是瞬时指给你看,不要同时用。
 
 ### folder — 目录视图(并列级)
-`<apps.ui_reflex:append_folders t="~/Downloads"/>` — 单层实时视图,文件变更自动高亮
+`<apps.ui_reflex:append_folders>~/Downloads</apps.ui_reflex:append_folders>` — 单层实时视图,文件变更自动高亮
 路径一律 `~/...`,不写 `/Users/xxx`。remove 关闭。
 
 ### timer — 倒计时(悬浮级)
@@ -89,7 +93,7 @@ itemStyle.color 是静态色,chart_action 是瞬时指给你看,不要同时用�
 `<apps.ui_reflex:clear_timer/>`
 
 ### float_panel — 任务面板(悬浮级)
-`<apps.ui_reflex:append_float_panels t="genimg"/>` — 文生图进度卡,成图后 remove 收卡
+`<apps.ui_reflex:append_float_panels>genimg</apps.ui_reflex:append_float_panels>` — 文生图进度卡,成图后 remove 收卡
 
 ### agenda — 日程
 `<apps.ui_reflex:set_focus t="agenda"/>` 打开时间线, clear_focus 收起。查询/修改走 apps.reminder。
