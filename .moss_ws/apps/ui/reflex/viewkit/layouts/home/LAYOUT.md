@@ -93,7 +93,10 @@ itemStyle.color 是静态色,chart_action 是瞬时指给你看,不要同时用�
 `<apps.ui_reflex:clear_timer/>`
 
 ### float_panel — 任务面板(悬浮级)
-`<apps.ui_reflex:append_float_panels>genimg</apps.ui_reflex:append_float_panels>` — 文生图进度卡,成图后 remove 收卡
+异步任务的实时进度浮卡,面板 server 通过 SSE 自行推送状态。
+`<apps.ui_reflex:append_float_panels>genimg</apps.ui_reflex:append_float_panels>` 打开进度卡
+`<apps.ui_reflex:remove_float_panels index="0"/>` 完成后收卡
+**如果调用了生图命令,必须同时输出上面的 append_float_panels 打开文生图进度卡。**
 
 ### agenda — 日程
 `<apps.ui_reflex:set_focus t="agenda"/>` 打开时间线, clear_focus 收起。查询/修改走 apps.reminder。
