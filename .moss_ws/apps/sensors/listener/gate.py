@@ -140,6 +140,10 @@ class MicGate:
         """阻塞直到闸门开启。"""
         await self._open_event.wait()
 
+    async def wait_closed(self) -> None:
+        """阻塞直到闸门关闭。"""
+        await self._close_event.wait()
+
     def on_close(self, cb: Callable[[], None] | None) -> None:
         """注册(或清除)关闸边沿回调。再次调用替换前一次注册。"""
         self._on_close_cb = cb

@@ -115,6 +115,8 @@ class HearingPipeline:
                     if silence >= self._silence_timeout:
                         decision = await self._turn_policy.on_silence(silence)
                         if decision.complete and decision.text:
+                            if self._deliberate():
+                                await self._gate.wait_closed()
                             await self._finalize(
                                 utterance_id, decision.text, held_audio, ts_start,
                                 deliberate=deliberate or self._deliberate(),
@@ -185,6 +187,8 @@ class HearingPipeline:
 
                 decision = await self._turn_policy.on_segment(segment_text, time.time())
                 if decision.complete:
+                    if self._deliberate():
+                        await self._gate.wait_closed()
                     await self._finalize(
                         utterance_id, decision.text, held_audio, ts_start,
                         deliberate=deliberate or self._deliberate(),
