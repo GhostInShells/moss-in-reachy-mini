@@ -30,7 +30,7 @@ from contracts.asr import TurnPolicy
 from framework.mindflow.hearing_nucleus import HearingSignal
 from framework.identity.attribution import SpeakerAttributor, UtteranceAudio
 from framework.topics.hearing import HearingTopic
-from gate import MicGate
+from gate import MicGate, ptt_active
 from listener_config import ListenerConfig
 
 __all__ = ["HearingPipeline"]
@@ -76,6 +76,10 @@ class HearingPipeline:
             return False
         return self._gate.is_open
 
+    def _ptt_held(self) -> bool:
+        """PTT 按住期间——此时不应提交或中止 utterance。"""
+        return self._deliberate() and self._gate.state == ptt_active
+
     # -- lifecycle --
 
     async def start(self):
@@ -91,13 +95,14 @@ class HearingPipeline:
         """消费自身 stream 直到 CancelledError。"""
 
         def _reset():
-            nonlocal utterance_id, started, ts_start, held_audio, last_activity
+            nonlocal utterance_id, started, ts_start, held_audio, last_activity, accumulated_texts
             utterance_id = ""
             self._turn_policy.reset()
             started = False
             ts_start = 0.0
             held_audio.clear()
             last_activity = time.monotonic()
+            accumulated_texts.clear()
 
         utterance_id = ""
         deliberate = False
@@ -105,29 +110,73 @@ class HearingPipeline:
         ts_start = 0.0
         held_audio: list[np.ndarray] = []
         last_activity = time.monotonic()
+        accumulated_texts: list[str] = []
 
         while True:
             try:
                 deliberate = deliberate or self._deliberate()
+
+                # PTT released with accumulated text → finalize immediately
+                if accumulated_texts and not self._deliberate():
+                    flush = await self._turn_policy.on_silence(self._silence_timeout)
+                    if flush.complete and flush.text:
+                        accumulated_texts.append(flush.text)
+                    await self._finalize(
+                        utterance_id, " ".join(accumulated_texts), held_audio, ts_start,
+                        deliberate=deliberate,
+                    )
+                    _reset()
+                    continue
 
                 if started:
                     silence = time.monotonic() - last_activity
                     if silence >= self._silence_timeout:
                         decision = await self._turn_policy.on_silence(silence)
                         if decision.complete and decision.text:
-                            if self._deliberate():
-                                await self._gate.wait_closed()
+                            if self._ptt_held():
+                                accumulated_texts.append(decision.text)
+                                self._turn_policy.reset()
+                                last_activity = time.monotonic()
+                                continue
+                            all_text = " ".join(accumulated_texts + [decision.text]) if accumulated_texts else decision.text
                             await self._finalize(
-                                utterance_id, decision.text, held_audio, ts_start,
+                                utterance_id, all_text, held_audio, ts_start,
                                 deliberate=deliberate or self._deliberate(),
                             )
                         else:
+                            if self._ptt_held():
+                                last_activity = time.monotonic()
+                                continue
                             await self._abort(utterance_id, "silence_timeout",
                                               deliberate=deliberate or self._deliberate())
                         _reset()
                         continue
 
-                peek = await self._read_chunk()
+                # During PTT hold with accumulated text, race read against gate close
+                if accumulated_texts and self._ptt_held():
+                    read_task = asyncio.ensure_future(self._read_chunk())
+                    close_task = asyncio.ensure_future(self._gate.wait_closed())
+                    done, pending = await asyncio.wait(
+                        [read_task, close_task],
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if close_task in done:
+                        read_task.cancel()
+                        flush = await self._turn_policy.on_silence(self._silence_timeout)
+                        if flush.complete and flush.text:
+                            accumulated_texts.append(flush.text)
+                        await self._finalize(
+                            utterance_id, " ".join(accumulated_texts), held_audio, ts_start,
+                            deliberate=deliberate or self._deliberate(),
+                        )
+                        _reset()
+                        continue
+                    else:
+                        close_task.cancel()
+                        peek = read_task.result()
+                else:
+                    peek = await self._read_chunk()
+
                 if peek is None:
                     await asyncio.sleep(0.05)
                     continue
@@ -187,10 +236,14 @@ class HearingPipeline:
 
                 decision = await self._turn_policy.on_segment(segment_text, time.time())
                 if decision.complete:
-                    if self._deliberate():
-                        await self._gate.wait_closed()
+                    if self._ptt_held():
+                        accumulated_texts.append(decision.text)
+                        self._turn_policy.reset()
+                        last_activity = time.monotonic()
+                        continue
+                    all_text = " ".join(accumulated_texts + [decision.text]) if accumulated_texts else decision.text
                     await self._finalize(
-                        utterance_id, decision.text, held_audio, ts_start,
+                        utterance_id, all_text, held_audio, ts_start,
                         deliberate=deliberate or self._deliberate(),
                     )
                     _reset()
