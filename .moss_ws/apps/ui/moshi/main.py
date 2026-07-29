@@ -45,7 +45,7 @@ from framework.channels.text_edit import (
     match_sections,
     parse_search_replace_block,
 )
-from framework.apps.memory.course_ground import MoshiCourseGround
+
 from framework.file_editor import FileEditor, StaleFileError
 from src.window import MoshiWindow
 
@@ -196,10 +196,6 @@ def build_moshi_channel(
     course: Course | None = None
     current_id: str = ""  # 当前章节 id；加载即入章，无"已加载未进入"中间态
     active_glyph: str = ""
-    # TODO(moss-main-rejoin): Reachy Mini 暂时自行管理 Project Ground。
-    # 升级到 MOSShell main 后，改由正式 Ground channel/ghost_home 生命周期装配；
-    # 课程目录中已有 GROUND.md 必须兼容保留，不能当临时文件删除。
-    course_ground = MoshiCourseGround(storage._root)
     file_editor: FileEditor | None = None
 
     _log = logging.getLogger("moshi")
@@ -271,28 +267,6 @@ def build_moshi_channel(
         course = await _load_course(storage, course.name)
         _refresh_glyph()
 
-    def _current_chapter_title() -> str:
-        if course is None or not current_id or current_id not in course.chapters:
-            return ""
-        return course.chapters[current_id].title
-
-    async def _activate_course_ground() -> None:
-        if course is None:
-            return
-        await course_ground.activate(
-            course.name,
-            state=active_glyph or "default",
-            chapter_id=current_id,
-            chapter_title=_current_chapter_title(),
-        )
-
-    async def _update_course_focus() -> None:
-        await course_ground.update_focus(
-            state=active_glyph or "default",
-            chapter_id=current_id,
-            chapter_title=_current_chapter_title(),
-        )
-
     # ── 状态铭文（人面观测点，与 AI 侧 <states> 块/【当前课程】行同源）──────
     #
     # 状态轴：五态各挂一个 startup 钩子（框架 switch_state 入场即触发，
@@ -311,7 +285,6 @@ def build_moshi_channel(
             nonlocal active_glyph
             active_glyph = state_name
             _refresh_glyph()
-            await _update_course_focus()
         return _on_enter
 
     for _state in (
@@ -348,23 +321,11 @@ def build_moshi_channel(
             courses_str = "\n".join(lines)
         else:
             courses_str = "（无可用剧本）"
-        messages = [
+        return [
             Message.new("moshi_courses").with_content(
                 f"{course_line}\n\n【可加载剧本】\n{courses_str}"
             )
         ]
-        if course:
-            chain = await course_ground.chain_text()
-            frame = await course_ground.frame()
-            if chain:
-                messages.append(
-                    Message.new("moshi_ground_law").with_content(chain)
-                )
-            if frame:
-                messages.append(
-                    Message.new("moshi_ground").with_content(frame)
-                )
-        return messages
 
     # ── 剧情投影助手（状态 context 复用）──
     def _discipline(name: str) -> Message:
@@ -493,7 +454,6 @@ def build_moshi_channel(
         file_editor = FileEditor(storage._root / course.name)
         # 加载一步到位：直接入首章，无"已加载未进入"中间态（概述台阶已取消）
         current_id = course.ordered_ids[0] if course.ordered_ids else ""
-        await _activate_course_ground()
         _refresh_glyph()  # 剧情轴变动不切态，铭文课程半边在此刷新
         chaps = " → ".join(course.ordered_ids)
         return Observe.new(
@@ -514,7 +474,6 @@ def build_moshi_channel(
         course = await _load_course(storage, name)
         file_editor = FileEditor(storage._root / name)
         current_id = course.ordered_ids[0] if course.ordered_ids else ""
-        await _activate_course_ground()
         _refresh_glyph()
         return Observe.new(
             f"已建课「{name}」并加载（{len(course.ordered_ids)}章）。"
@@ -529,7 +488,6 @@ def build_moshi_channel(
         """进入默认态自动卸载课程（"硬地面态"不变量：default 不挂课）。"""
         nonlocal course, current_id, file_editor
         if course:
-            await course_ground.close()
             course = None
             current_id = ""
             file_editor = None
@@ -689,7 +647,6 @@ def build_moshi_channel(
             if idx + 1 >= len(course.ordered_ids):
                 return Observe.new("已是最后一章。自然结束，不要再推进。")
             current_id = course.ordered_ids[idx + 1]
-        await _update_course_focus()
         chap = course.chapters[current_id]
         return Observe.new(f"已进入第{chap.order}章「{chap.title}」。")
 
@@ -703,7 +660,6 @@ def build_moshi_channel(
             opts = ", ".join(course.ordered_ids)
             return Observe.new(f"未知章节 '{id}'。可用：{opts}")
         current_id = id
-        await _update_course_focus()
         chap = course.chapters[id]
         return Observe.new(f"已跳转到第{chap.order}章「{chap.title}」。")
 
