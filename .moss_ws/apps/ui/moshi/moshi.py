@@ -5,7 +5,7 @@ import logging
 from ghoshell_moss.core.py_channel import PyChannel
 from ghoshell_moss.core.blueprint.states_channel import new_channel_state
 from ghoshell_moss.core.concepts.channel import Channel
-from ghoshell_moss.core.concepts.command import Observe, PyCommand
+from ghoshell_moss.core.concepts.command import CommandTaskResult, Observe, PyCommand
 from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
 
@@ -477,18 +477,25 @@ class Moshi:
             runtime = _orig_materialize(container)
             _orig_switch = runtime.switch_state
 
-            async def switch_state(name: str) -> str:
+            async def switch_state(name: str) -> str | CommandTaskResult:
+                if name == runtime._current_state_name:
+                    return CommandTaskResult(
+                        result=f"当前已是「{name}」状态，无需切换。",
+                        observe=False,
+                    )
                 result = await _orig_switch(name)
                 if not isinstance(result, str):
                     return result
-                return result + (
-                    "\n\n[切态回调——屏上内容已生效。直接执行待办事项，不需要说话。]"
+                return CommandTaskResult(
+                    result=result
+                    + "\n\n[切态回调——状态已切换。]",
+                    observe=True,
                 )
 
             runtime._switch_state_command = PyCommand(
                 switch_state,
                 available=lambda: len(runtime._dynamic_states) > 0,
-                always_observe=True,
+                always_observe=False,
             )
             return runtime
 

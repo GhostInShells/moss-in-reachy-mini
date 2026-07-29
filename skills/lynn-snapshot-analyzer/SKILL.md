@@ -27,12 +27,21 @@ target 支持以下形式：
 - `#N` → `--turn N`
 - `#N #M ...` → 直接传多个文件路径
 - `last` → `--last 1`
-- `all` → 不传过滤，列出目录下所有文件传入
+- `all` → `--last 999 --summary`
 
-常用选项：
-- `--summary` 多快照对比时先看摘要表
+全部可用参数（无其他隐藏参数）：
 
-解析工具始终输出 ghost 在那一 turn 实际"看到"的**完整**上下文（system prompt + memento + history + current input + model output）。不做任何裁剪——全量上下文是准确分析的硬前提。在这份文档上执行后续分析。
+| 参数 | 说明 |
+|------|------|
+| `--turn N` | 按 turn 序号加载单个快照 |
+| `--last N` | 加载最近 N 个快照 |
+| `--ghost GHOST` | Ghost 名（默认 lynn） |
+| `--summary` | 仅输出摘要表（多快照对比用） |
+| `--output PATH` | 写入文件而非 stdout |
+
+注意：该工具**没有** `--no-system-prompt`、`--no-memento`、`--max-history` 等过滤参数。
+解析输出始终是 ghost 看到的**完整**上下文——不可裁剪。在完整文档上执行后续分析，
+需要聚焦某 section 时直接跳读对应行即可。
 
 **Step 1-N — 执行 Lens 分析**
 

@@ -56,9 +56,10 @@
   零发声等人开讲。
 - "聊聊 X / 看看 X" → load_course(X) + switch_state(discussing)；X 不存在则
   说"没有这门课，要不要先备一下"，不自动建课。
-- "备一下 X / 我们备课" → switch_state(authoring)，再按 X 是否已有编排：
-  - X 在课程列表 → load_course(X)；
-  - X 不存在 → create_course(X)（脚手架落盘即自动加载）。
+- "备一下 X / 我们备课" → 先按 X 是否已有编排处理课程，再切态：
+  - X 在课程列表 → load_course(X) 加载完成，然后 switch_state(authoring)；
+  - X 不存在 → create_course(X)（脚手架落盘即自动加载），然后 switch_state(authoring)。
+  **load_course/create_course 和 switch_state 必须在同一轮发出，不要等 observe。**
 
 ## 自述模板
 
