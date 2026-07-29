@@ -154,9 +154,6 @@ pre { background: var(--bg); padding: 10px; border-radius: 4px; overflow-x: auto
 .part-kind { font-size: 9px; font-weight: 600; text-transform: uppercase; margin-bottom: 3px; color: var(--text-dim); }
 
 /* ═══ CTML visualization ═══ */
-.ctml-toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
-.ctml-mode-btn { padding: 4px 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text-dim); cursor: pointer; font-size: 11px; }
-.ctml-mode-btn.active { background: var(--purple); color: #fff; border-color: var(--purple); }
 .ctml-channel-group { margin-bottom: 12px; }
 .ctml-channel-head { font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 4px 4px 0 0; display: inline-block; margin-bottom: 4px; background: var(--surface); }
 .ctml-cmd-card { margin-bottom: 6px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; font-size: 12px; }
@@ -539,18 +536,8 @@ function renderResponse(s) {
   const text = s.response || '';
   if (!text) return renderSub('sub-response', 'Response', true, '<div class="empty-note">(no response)</div>');
 
-  const uid = 'resp_' + s.turn_index;
   const sourceHtml = `<div class="code-block"><button class="copy-btn" onclick="copyBlock(this)">Copy</button><pre>${highlightXML(text)}</pre></div>`;
-  const visualHtml = renderCTML(text);
-
-  const body = `<div class="ctml-toolbar">
-    <button class="ctml-mode-btn active" data-mode="visual" onclick="switchCTMLMode('${uid}', 'visual', this)">Visual</button>
-    <button class="ctml-mode-btn" data-mode="source" onclick="switchCTMLMode('${uid}', 'source', this)">Source</button>
-  </div>
-  <div id="${uid}_visual" class="ctml-view">${visualHtml||'<div class="empty-note">(no CTML commands)</div>'}</div>
-  <div id="${uid}_source" class="ctml-view" style="display:none">${sourceHtml}</div>`;
-
-  return renderSub('sub-response', 'Response', true, body);
+  return renderSub('sub-response', 'Response', true, sourceHtml);
 }
 
 // ═══════════════════════════════════════════ HELPERS ═══
@@ -571,13 +558,6 @@ function switchMode(uid, mode, btn) {
   document.getElementById(uid + '_structured').style.display = mode === 'structured' ? '' : 'none';
   document.getElementById(uid + '_raw').style.display = mode === 'raw' ? '' : 'none';
   btn.parentElement.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-}
-
-function switchCTMLMode(uid, mode, btn) {
-  document.getElementById(uid + '_visual').style.display = mode === 'visual' ? '' : 'none';
-  document.getElementById(uid + '_source').style.display = mode === 'source' ? '' : 'none';
-  btn.parentElement.querySelectorAll('.ctml-mode-btn').forEach(b => b.classList.remove('active'));
   btn.classList.add('active');
 }
 
