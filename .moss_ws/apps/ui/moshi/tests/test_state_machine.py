@@ -13,9 +13,8 @@ import pytest
 from ghoshell_moss.contracts.workspace import LocalStorage
 from ghoshell_moss.core.ctml.shell.ctml_shell import new_ctml_shell
 
-from course import CourseMeta
 from framework.resources.course import COURSE_META_FILENAME, CourseResourceStorage
-from main import build_moshi_channel
+from moshi import Moshi
 
 
 # ── fakes / 播种 ────────────────────────────────────────────────────────────
@@ -69,7 +68,6 @@ _STATE_MD = {
     "authoring": "DISCIPLINE_AUTHORING",
     "narrating": "DISCIPLINE_NARRATING",
     "following": "DISCIPLINE_FOLLOWING",
-    "discussing": "DISCIPLINE_DISCUSSING",
 }
 
 
@@ -79,19 +77,6 @@ def _seed_course(courses: Path, name: str, desc: str, chapters: dict[str, str]) 
     (cdir / COURSE_META_FILENAME).write_text(_META.format(desc=desc), encoding="utf-8")
     for filename, body in chapters.items():
         (cdir / filename).write_text(body, encoding="utf-8")
-
-
-async def _build_available(storage: CourseResourceStorage) -> dict[str, CourseMeta]:
-    result: dict[str, CourseMeta] = {}
-    for info in await storage.list_infos():
-        if info.chapter_id:
-            continue
-        result[info.course_name] = CourseMeta(
-            chapter_count=info.chapter_count,
-            duration=info.total_duration,
-            description=info.description,
-        )
-    return result
 
 
 class _Harness:
@@ -146,14 +131,16 @@ async def moshi_harness(tmp_path: Path, *, multi_chapter: bool = False):
     for name, body in _STATE_MD.items():
         (states_dir / f"{name}.md").write_text(body, encoding="utf-8")
 
-    storage = CourseResourceStorage(LocalStorage(courses))
-    storage.scan()
-    available = await _build_available(storage)
-    window = FakeWindow()
-    channel = build_moshi_channel(
-        storage, available, LocalStorage(states_dir), window,
-    )
+    configs_dir = tmp_path / "configs"
+    configs_dir.mkdir()
 
+    course_storage = CourseResourceStorage(LocalStorage(courses))
+    window = FakeWindow()
+    moshi = Moshi(
+        course_storage, LocalStorage(states_dir), window, LocalStorage(configs_dir),
+    )
+    await moshi.start()
+    channel = await moshi.as_channel()
     shell = new_ctml_shell()
     shell.main_channel.import_channels(channel)
     async with shell:
@@ -172,9 +159,7 @@ async def test_startup_is_default_state(tmp_path):
 async def test_default_commands_only_plot_axis(tmp_path):
     async with moshi_harness(tmp_path) as h:
         cmds = await h.commands()
-        assert {"load_course", "switch_state"} <= cmds
-        # create_course 仅备课态可发起（"备一下 X → switch → create"唯一路径）
-        assert "create_course" not in cmds
+        assert {"load_course", "switch_state", "create_course"} <= cmds
         # 章节命令不在 default 态并入
         assert "next_chapter" not in cmds
         # stop_current_state 在 default 态被框架自动隐藏（封印靠此 + 纪律双保）
@@ -207,12 +192,11 @@ async def test_authoring_state_has_edit_file(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_narrating_chapter_commands_need_multi_chapter(tmp_path):
-    # 单章课：next/jump 由 _chapters_available 隐藏
+async def test_narrating_chapter_commands_visible_for_single_chapter(tmp_path):
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
         await h.run('<moshi:switch_state name="narrating"/>')
-        assert "next_chapter" not in await h.commands()
+        assert "next_chapter" in await h.commands()
 
 
 @pytest.mark.asyncio
@@ -253,21 +237,7 @@ async def test_narrating_context_has_overview_and_detail(tmp_path):
         assert "DISCIPLINE_NARRATING" in ctx
         assert "【当前剧本】" in ctx  # 概况
         assert "单章正文MARK_DETAIL" in ctx  # 详文留槽
-        # TODO(moss-main-rejoin) 临时 Project Ground 也进入同一真 CTML context。
-        assert "Moshi course ground" in ctx
-        assert "State: narrating" in ctx
-        assert "Chapter ID: 01-all" in ctx
 
-
-@pytest.mark.asyncio
-async def test_discussing_context_drops_detail(tmp_path):
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:switch_state name="discussing"/>')
-        ctx = await h.context_text()
-        assert "DISCIPLINE_DISCUSSING" in ctx
-        assert "【当前剧本】" in ctx  # 概况仍在
-        assert "单章正文MARK_DETAIL" not in ctx  # 详文退场（防剧透）
 
 
 # ── 框架内建 switch_state 契约 ──────────────────────────────────────────────
@@ -449,34 +419,34 @@ async def test_read_file_path_traversal_rejected(tmp_path):
         assert "越界" in result
 
 
-# ── append 命令 ──────────────────────────────────────────────────────────
+# ── extend_file 命令 ──────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_append_in_authoring_appends_to_disk(tmp_path):
-    """append 在 authoring 态可调用，末尾追加后 context 刷新。"""
+async def test_extend_file_in_authoring_appends_to_disk(tmp_path):
+    """extend_file 在 authoring 态可调用，末尾追加后 context 刷新。"""
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:append name="01-all.md" text="APPENDED"/>')
+        await h.run('<moshi:extend_file name="01-all.md">APPENDED</moshi:extend_file>')
         ctx = await h.context_text()
         assert "APPENDED" in ctx
 
 
 @pytest.mark.asyncio
-async def test_append_not_visible_outside_authoring(tmp_path):
-    """append 仅在 authoring 态可见。"""
+async def test_extend_file_not_visible_outside_authoring(tmp_path):
+    """extend_file 仅在 authoring 态可见。"""
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
         await h.run('<moshi:switch_state name="narrating"/>')
-        assert "append" not in await h.commands()
+        assert "extend_file" not in await h.commands()
 
 
 @pytest.mark.asyncio
-async def test_append_no_course_rejected(tmp_path):
-    """未加载课程时 append 返回错误。"""
+async def test_extend_file_no_course_rejected(tmp_path):
+    """未加载课程时 extend_file 返回错误。"""
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
-        result = await h.result('<moshi:append name="01-all.md" text="X"/>')
+        result = await h.result('<moshi:extend_file name="01-all.md">X</moshi:extend_file>')
         assert "未加载课程" in result
 
 
@@ -488,7 +458,7 @@ async def test_write_file_overwrites_content(tmp_path):
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:write_file name="01-all.md" content="FULL OVERWRITE"/>')
+        await h.run('<moshi:write_file name="01-all.md">FULL OVERWRITE</moshi:write_file>')
         ctx = await h.context_text()
         assert "FULL OVERWRITE" in ctx
         assert "单章正文MARK_DETAIL" not in ctx
@@ -500,7 +470,7 @@ async def test_write_file_write_without_read_succeeds(tmp_path):
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:write_file name="01-all.md" content="NO LOCK"/>')
+        await h.run('<moshi:write_file name="01-all.md">NO LOCK</moshi:write_file>')
         ctx = await h.context_text()
         assert "NO LOCK" in ctx
 
@@ -526,15 +496,15 @@ async def test_edit_file_stale_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_append_stale_rejected(tmp_path):
-    """read 后外部修改 → append 抛 StaleFileError。"""
+async def test_extend_file_stale_rejected(tmp_path):
+    """read 后外部修改 → extend_file 抛 StaleFileError。"""
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
         await h.run('<moshi:read_file name="01-all.md"/>')
         f = tmp_path / "moshi_courses" / "show" / "01-all.md"
         f.write_text("EXTERNALLY MODIFIED", encoding="utf-8")
-        result = await h.result('<moshi:append name="01-all.md" text="X"/>')
+        result = await h.result('<moshi:extend_file name="01-all.md">X</moshi:extend_file>')
         assert "外部修改" in result
 
 

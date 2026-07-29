@@ -17,12 +17,12 @@ app 侧（moshi 备课）直接构造 storage 走 bespoke 写通道。
 
 import logging
 import shutil
-import yaml
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
+import frontmatter
 from ghoshell_moss.contracts import Storage
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from ghoshell_moss.contracts.resource import (
     ResourceInfo,
@@ -32,13 +32,14 @@ from ghoshell_moss.contracts.resource import (
 )
 from ghoshell_container import IoCContainer, INSTANCE
 
-# frontmatter 切分复用通用实现（依赖方向：领域 → 通用）。
-from framework.channels.text_edit import FileEditError, _split_frontmatter
+from framework.channels.text_edit import FileEditError
 
 # 课程级元信息的物理文件名（path token `_meta` 映射到它）。
 COURSE_META_FILENAME = "COURSE.md"
 
 __all__ = [
+    "CourseMeta",
+    "ChapterMeta",
     "CourseResourceInfo",
     "CourseResourceItem",
     "CourseResourceStorage",
@@ -77,22 +78,13 @@ def precheck_content(filename: str, content: str) -> None:
     故必须在门口拦，磁盘永远不出现扫不动的文件。
     """
     stripped = content.strip()
-    fm: dict = {}
+    fm: dict[str, Any] = {}
     if stripped.startswith("---"):
-        parts = stripped.split("---", 2)
-        if len(parts) < 3:
-            raise FileEditError(
-                "内容以 --- 行开头但 frontmatter 未闭合（缺第二个 --- 行）。"
-                "补全 frontmatter，或不要以 --- 行开头。"
-            )
         try:
-            fm = yaml.safe_load(parts[1]) or {}
-        except yaml.YAMLError as e:
-            mark = getattr(e, "problem_mark", None)
-            loc = f"frontmatter 第 {mark.line + 1} 行" if mark else "frontmatter"
-            raise FileEditError(f"{loc} YAML 解析失败：{e}") from e
-        if not isinstance(fm, dict):
-            raise FileEditError("frontmatter 必须是 YAML 映射（key: value 形式）。")
+            post = frontmatter.loads(content)
+            fm = dict(post.metadata) if post.metadata else {}
+        except Exception as e:
+            raise FileEditError(f"frontmatter 解析失败：{e}") from e
     if filename == COURSE_META_FILENAME and not str(fm.get("description") or "").strip():
         raise FileEditError(
             "COURSE.md 的 frontmatter 必须含非空 description"
@@ -100,35 +92,71 @@ def precheck_content(filename: str, content: str) -> None:
         )
 
 
+# ── Domain Models ──────────────────────────────────────────────────────────
 
-# ── Meta ──────────────────────────────────────────────────────────────────
+
+class CourseMeta(BaseModel):
+    """COURSE.md 完整承载：YAML frontmatter 元信息 + markdown 正文。
+
+    frontmatter 字段（来自 COURSE.md 的 YAML 头）：
+    - name:         课程名（回退为磁盘目录名）
+    - description:  课程简介（课程列表/标题展示字段；建课时可留空）
+    - total_duration: 课程时长标注（如 "45min"），只作展示
+
+    正文字段：
+    - body:         剥离 frontmatter 后的 markdown 正文（AIOS 知识背景/大纲/表演提示）
+
+    model_config["extra"] = "allow"：frontmatter 可含额外自由字段（如 tags/author），
+    Pydantic 不丢弃、不报错，校验与序列化时保留。
+    """
+
+    name: str = Field(default="")
+    description: str = Field(default="")
+    total_duration: str = Field(default="")
+    body: str = Field(default="")
+    model_config = {"extra": "allow"}
+
+
+class ChapterMeta(BaseModel):
+    """章节模型：id 由文件名决定，元信息来自 frontmatter + body 正文。
+
+    id:
+        章节标识符，取文件名 stem（如 01-detail），不读 frontmatter。
+    title / description:
+        来自 frontmatter，均有文件名回退，零 frontmatter 章节也能入册。
+    body:
+        剥离 frontmatter 后的 markdown 正文。
+
+    model_config["extra"] = "allow"：frontmatter 可含额外自由字段，不丢弃不报错。
+    """
+
+    id: str = Field(default="")
+    title: str = Field(default="")
+    description: str = Field(default="")
+    body: str = Field(default="")
+    model_config = {"extra": "allow"}
+
+
+# ── Resource Info ──────────────────────────────────────────────────────────
 
 
 class CourseResourceInfo(ResourceInfo):
     """moshi-course 资源元信息。
 
-    一个类型覆盖两种资源：
-    - 课程级 (path={course}/_meta): course_name, total_duration, chapter_count
-    - 章节级 (path={course}/{file}): chapter_id, order
+    一条 CourseResourceInfo 代表一门完整课程：course 承载 COURSE.md 全量，
+    chapters 承载所有章节全量。
     """
 
     host: str = Field(default="workspace-courses")
     path: str = Field(default="")
     description: str = Field(default="")
 
-    # 共用
-    course_name: str = Field(default="")
-    title: str = Field(default="")
+    course: CourseMeta = Field(default_factory=CourseMeta)
+    chapters: list[ChapterMeta] = Field(default_factory=list)
 
-    # 课程级字段
-    total_duration: str = Field(default="")
-    chapter_count: int = Field(default=0)
-    # 课程 body（AIOS 知识背景），仅课程级有值
-    knowledge: str = Field(default="")
-
-    # 章节级字段
-    chapter_id: str = Field(default="")
-    order: int = Field(default=0)
+    def get_chapter(self, id: str) -> ChapterMeta | None:
+        """按 ID 取章节，无匹配返回 None。"""
+        return next((ch for ch in self.chapters if ch.id == id), None)
 
     @classmethod
     def scheme(cls) -> str:
@@ -148,10 +176,9 @@ class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
     put 场景下由调用方构造：meta.path 定位目标，content 为待写磁盘原文。
     """
 
-    def __init__(self, meta: CourseResourceInfo, content: str | None = None) -> None:
+    def __init__(self, meta: CourseResourceInfo, content: str = "") -> None:
         self._meta = meta
-        if content is not None:
-            self._content = content
+        self._content = content
 
     @classmethod
     def meta_type(cls) -> type[CourseResourceInfo]:
@@ -162,8 +189,7 @@ class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
         return self._meta
 
     async def get(self) -> str:
-        """返回文件磁盘原文（章节 md 或 COURSE.md），无文件路径时回退课程 knowledge。"""
-        return getattr(self, "_content", self._meta.knowledge)
+        return self._content
 
 
 # ── Storage ───────────────────────────────────────────────────────────────
@@ -186,7 +212,6 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         self._host = host
         self._course_storage = course_storage
         self._template_storage = template_storage
-        # Storage 无遍历 API：寻址收口在此，一次转 pathlib 作所有磁盘操作的根
         self._root: Path = course_storage.abspath()
         self._metas: list[CourseResourceInfo] = []
         self._by_path: dict[str, CourseResourceInfo] = {}
@@ -227,8 +252,9 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             f"已扫描课程 ({len(self._course_names())} 门):",
         ]
         for name in self._course_names():
-            chapters = [m for m in self._metas if m.course_name == name and m.chapter_id]
-            lines.append(f"  {name}: {len(chapters)} 章")
+            info = next((m for m in self._metas if m.course.name == name), None)
+            count = len(info.chapters) if info else 0
+            lines.append(f"  {name}: {count} 章")
         lines.append("")
         lines.append("查询: keyword 匹配 description / title")
         return "\n".join(lines)
@@ -260,7 +286,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         q = query.lower()
         result: list[CourseResourceInfo] = []
         for m in self._metas:
-            if q in m.description.lower() or q in m.title.lower():
+            if q in m.description.lower() or q in m.course.name.lower():
                 result.append(m)
                 if limit >= 0 and len(result) >= limit:
                     break
@@ -271,11 +297,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         meta = self._by_path.get(path)
         if meta is None:
             return None
-        # 注入文件路径用于 get() 时读取内容
         file_path = self._file_paths.get(path)
-        content = None
-        if file_path and file_path.exists():
-            content = file_path.read_text(encoding="utf-8")
+        if not file_path or not file_path.exists():
+            return None
+        content = file_path.read_text(encoding="utf-8")
         return CourseResourceItem(meta, content)
 
     async def put(self, item: ResourceItem[CourseResourceInfo, str]) -> str:
@@ -330,11 +355,11 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     # 建课是 course 领域专属脚手架（模板 + 双查重），留在这里。
 
     def create_course(self, name: str, description: str = "") -> None:
-        """脚手架建课：目录 + COURSE.md + 01-all.md（格式示范级占位）→ refresh。
+        """脚手架建课：目录 + COURSE.md → refresh。
 
         - description 可选，留空回退为课程名（课程身份 = 目录名，不依赖 description 反查）；
         - 模板不写草稿标记——机制不强制，AI 想标自己写；
-        - 01-all.md 与 COURSE.md 同生 ⇒ ordered_ids 永不为空。
+        - 章节通过 create_chapter 另行创建。
         """
         if not name.strip():
             raise FileEditError("课程名不能为空。")
@@ -352,12 +377,42 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         course_dir = self._root / name
         course_dir.mkdir(parents=True)
         (course_dir / COURSE_META_FILENAME).write_text(
-            self._load_template("course_meta.md").format(description=desc), encoding="utf-8"
-        )
-        (course_dir / "01-all.md").write_text(
-            self._load_template("course_chapter.md").format(name=name), encoding="utf-8"
+            self._load_template("course_meta.md").format(
+                name=name, description=desc, total_duration=""
+            ), encoding="utf-8"
         )
         self.refresh()
+
+    def create_chapter(self, course_name: str, name: str, description: str = "") -> None:
+        """在指定课程下新建章节文件（脚手架模板占位）→ refresh。
+
+        order 自增，文件名自动编为 0{order}-{name}.md。
+        AI 只需给语义名（如 "detail"、"overview"），不用数序号。
+
+        Args:
+            course_name: 课程目录名。
+            name: 章节语义名（不含序号与扩展名，如 "detail"）。
+            description: 章节简介（写入 frontmatter description）。
+        """
+        course_dir = self._root / course_name
+        if not course_dir.is_dir():
+            raise FileEditError(f"课程 '{course_name}' 不存在。请先 create_course。")
+        existing = list(course_dir.glob(f"[0-9]*-{name}.md"))
+        if existing:
+            raise FileEditError(f"章节 '{name}' 已存在（{existing[0].name}），请用 edit_file 修改而非重复创建。")
+        next_order = len(list(course_dir.glob("0*.md"))) + 1
+        filename = f"0{next_order}-{name}.md"
+        target = course_dir / filename
+        target.write_text(
+            self._load_template("course_chapter.md").format(
+                title=name, description=description
+            ),
+            encoding="utf-8",
+        )
+        self.refresh()
+
+    def course_dir(self, name: str) -> Path:
+        return self._root / name
 
     # ── scan ─────────────────────────────────────────────────────────
 
@@ -398,56 +453,67 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     def _scan_course(self, course_dir: Path, meta_file: Path) -> None:
         """扫描单个课程目录。"""
         course_name = course_dir.name
-        fm, knowledge = _split_frontmatter(meta_file.read_text())
+        raw = meta_file.read_text()
+        post = frontmatter.loads(raw)
+        fm: dict = dict(post.metadata) if post.metadata else {}
+        body = post.content.strip() if post.content else ""
+
+        name = fm.get("name") or course_name
+        description = fm.get("description") or ""
+        total_duration = str(fm.get("total_duration") or "")
 
         # 扫描章节文件（按文件名排序，0*.md）
-        chapters: list[CourseResourceInfo] = []
+        chapter_metas: list[ChapterMeta] = []
         for pos, ch_file in enumerate(sorted(course_dir.glob("0*.md")), start=1):
             # per-file 容错：单个章节坏数据只跳过该文件，不拖垮整门课
             try:
-                ch_fm, _ = _split_frontmatter(ch_file.read_text())
+                ch_raw = ch_file.read_text()
+                ch_post = frontmatter.loads(ch_raw)
+                ch_fm: dict = dict(ch_post.metadata) if ch_post.metadata else {}
+                ch_body = ch_post.content.strip() if ch_post.content else ""
             except Exception:
                 logging.getLogger("moshi.course_storage").warning(
                     "跳过无法解析的章节文件: %s", ch_file, exc_info=True
                 )
                 continue
-            # id/title/order 文件名回退：零 frontmatter 章节（单章新格式）以文件名身份入册
-            ch_id = ch_fm.get("id") or ch_file.stem
+            # id 即文件名 stem（不由 frontmatter 声明）；title 文件名回退
+            ch_id = ch_file.stem
             ch_title = ch_fm.get("title") or ch_file.stem
-            ch_order = ch_fm.get("order", pos)
+            ch_description = ch_fm.get("description") or ""
 
-            path = f"{course_name}/{ch_file.name}"
+            ch_path = f"{course_name}/{ch_file.name}"
 
-            info = CourseResourceInfo(
-                host=self._host,
-                path=path,
-                description=f"第{ch_order}章「{ch_title}」",
-                course_name=course_name,
+            chapter_metas.append(ChapterMeta(
+                id=ch_id,
                 title=ch_title,
-                chapter_id=ch_id,
-                order=ch_order,
+                description=ch_description,
+                body=ch_body,
+            ))
+            # 为 get(chapter_path) 兼容：注册轻量条目到 _by_path 和 _file_paths
+            self._by_path[ch_path] = CourseResourceInfo(
+                host=self._host,
+                path=ch_path,
+                description=f"第{pos}章「{ch_title}」",
+                course=CourseMeta(name=name),
             )
-            chapters.append(info)
-            self._metas.append(info)
-            self._by_path[path] = info
-            self._file_paths[path] = ch_file
+            self._file_paths[ch_path] = ch_file
 
-        # 课程级 meta
-        description = fm.get("description", "")
+        # 课程级 meta（章节已按文件名排序，消费方可直接遍历）
         meta_path = f"{course_name}/_meta"
         course_info = CourseResourceInfo(
             host=self._host,
             path=meta_path,
             description=description,
-            course_name=course_name,
-            title=course_name,
-            total_duration=fm.get("total_duration", ""),
-            chapter_count=len(chapters),
-            knowledge=knowledge,
+            course=CourseMeta(
+                name=name,
+                description=description,
+                total_duration=total_duration,
+                body=body,
+            ),
+            chapters=chapter_metas,
         )
         self._metas.append(course_info)
         self._by_path[meta_path] = course_info
-        # 注册 COURSE.md 文件路径：get(_meta).get() 返回磁盘原文（备课态原文视图消费）
         self._file_paths[meta_path] = meta_file
 
     def _course_names(self) -> list[str]:
@@ -455,9 +521,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         seen = set()
         names = []
         for m in self._metas:
-            if m.course_name and m.course_name not in seen and m.chapter_id == "":
-                seen.add(m.course_name)
-                names.append(m.course_name)
+            n = m.course.name
+            if n and n not in seen:
+                seen.add(n)
+                names.append(n)
         return names
 
 

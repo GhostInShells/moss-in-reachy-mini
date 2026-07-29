@@ -18,12 +18,12 @@ from pathlib import Path
 
 from PIL import Image
 
+import frontmatter
 from ghoshell_moss.contracts.resource import ResourceRegistry
 from framework.resources.course import (
     CourseResourceInfo,
     CourseResourceStorage,
     COURSE_META_FILENAME,
-    _split_frontmatter,
 )
 
 __all__ = ["export_course", "import_course", "BUNDLE_FORMAT"]
@@ -107,31 +107,30 @@ async def export_course(
     """
     # 获取所有资源并筛选课程
     all_infos = await storage.list_infos()
-    course_metas = [m for m in all_infos if m.course_name == name and not m.chapter_id]
-    if not course_metas:
+    matches = [m for m in all_infos if m.course.name == name]
+    if not matches:
         raise ValueError(f"课程 '{name}' 不存在")
-    course_meta = course_metas[0]
+    course_meta = matches[0]
 
-    chapters = [m for m in all_infos if m.course_name == name and m.chapter_id]
-    chapters.sort(key=lambda m: m.order)
+    chapters = course_meta.chapters  # 扫描时已有序
 
     # 读 COURSE.md 原文（含 frontmatter）
     course_item = await storage.get(f"{name}/_meta")
     if course_item is None:
         raise ValueError(f"课程 '{name}' 元文件无法读取")
     course_raw = await course_item.get()
-    course_fm, _ = _split_frontmatter(course_raw)
+    course_fm = dict(frontmatter.loads(course_raw).metadata or {})
 
     # 读所有章节原文
     chapter_files: dict[str, str] = {}  # filename → raw content
     all_text = course_raw
     for ch in chapters:
-        item = await storage.get(ch.path)
+        ch_path = f"{name}/{ch.id}.md"
+        item = await storage.get(ch_path)
         if item is None:
             continue
         raw = await item.get()
-        filename = ch.path.split("/", 1)[-1]
-        chapter_files[filename] = raw
+        chapter_files[f"{ch.id}.md"] = raw
         all_text += "\n" + raw
 
     # 提取 locator 并收集素材
@@ -205,12 +204,12 @@ async def export_course(
         },
         "chapters": [
             {
-                "id": ch.chapter_id,
-                "order": ch.order,
+                "id": ch.id,
+                "order": idx,
                 "title": ch.title,
-                "file": ch.path.split("/", 1)[-1],
+                "file": f"{ch.id}.md",
             }
-            for ch in chapters
+            for idx, ch in enumerate(chapters, start=1)
         ],
         "assets": manifest_assets,
     }
@@ -281,10 +280,7 @@ async def import_course(
 
         # 2. 检查已存在
         all_infos = await storage.list_infos()
-        existing = [
-            m for m in all_infos
-            if m.course_name == course_name and not m.chapter_id
-        ]
+        existing = [m for m in all_infos if m.course.name == course_name]
         if existing and not force:
             raise ValueError(
                 f"课程 '{course_name}' 已存在，使用 force=True 覆盖"

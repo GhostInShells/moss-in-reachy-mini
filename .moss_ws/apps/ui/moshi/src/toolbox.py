@@ -735,11 +735,8 @@ class BundlePane(QWidget):
         self._courses.clear()
         self._clear_course_rows()
 
-        course_metas = [
-            m for m in infos
-            if m.course_name and not m.chapter_id
-        ]
-        course_metas.sort(key=lambda m: m.course_name)
+        course_metas = [m for m in infos if m.course.name]
+        course_metas.sort(key=lambda m: m.course.name)
 
         if not course_metas:
             placeholder = QLabel("还没有课程")
@@ -749,8 +746,8 @@ class BundlePane(QWidget):
             return
 
         for i, meta in enumerate(course_metas):
-            self._courses[meta.course_name] = meta.description or ""
-            btn = QPushButton(meta.course_name)
+            self._courses[meta.course.name] = meta.course.description or ""
+            btn = QPushButton(meta.course.name)
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(
@@ -763,7 +760,7 @@ class BundlePane(QWidget):
                 f"  color: {theme.ACCENT_BLUE}; }}"
             )
             btn.clicked.connect(
-                lambda checked, n=meta.course_name: self._select_course(n)
+                lambda checked, n=meta.course.name: self._select_course(n)
             )
             self._course_col.insertWidget(i, btn)
 

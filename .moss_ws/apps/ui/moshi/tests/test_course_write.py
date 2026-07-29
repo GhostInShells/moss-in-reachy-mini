@@ -6,6 +6,8 @@
 在 host 侧 tests/framework_channels/test_editor.py 覆盖。
 """
 
+from pathlib import Path
+
 import pytest
 from ghoshell_moss.contracts.workspace import LocalStorage
 
@@ -18,36 +20,14 @@ from framework.resources.course import (
 )
 
 
+_TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+
+
 @pytest.fixture
 def storage(tmp_path):
-    """真 storage：LocalStorage 指向 tmp_path/moshi_courses，与生产构造路径一致。"""
+    """真 storage：模板读生产目录，课程数据走 tmp_path。"""
     course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
-    template_storage = LocalStorage(tmp_path).sub_storage("templates")
-    template_storage.put("course_meta.md", """---
-description: {description}
----
-
-## 大纲
-
-（与人商定后 edit 本节）
-
-## 素材索引
-
-| 语义名 | locator | 说明 |
-|--------|---------|------|
-
-## 表演提示
-
-（课程特有）
-""".encode("utf-8"))
-    template_storage.put("course_chapter.md", """# {name}
-
-（剧本详文）
-
-## 示例节标题
-
-（待填）
-""".encode("utf-8"))
+    template_storage = LocalStorage(_TEMPLATES_DIR)
     st = CourseResourceStorage(course_storage, template_storage=template_storage)
     st.scan()
     return st
@@ -62,12 +42,12 @@ def test_precheck_free_content_ok():
 
 
 def test_precheck_unclosed_frontmatter():
-    with pytest.raises(FileEditError, match="未闭合"):
-        precheck_content("01-all.md", "---\ntitle: x\nbody without close")
+    # python-frontmatter 不抛错——未闭合 --- 视为无 frontmatter，内容合法
+    precheck_content("01-all.md", "---\ntitle: x\nbody without close")
 
 
 def test_precheck_bad_yaml():
-    with pytest.raises(FileEditError, match="YAML"):
+    with pytest.raises(FileEditError, match="frontmatter 解析失败"):
         precheck_content("01-all.md", "---\ntitle: : :\n---\nbody")
 
 
@@ -87,13 +67,11 @@ def test_precheck_meta_with_description_ok():
 async def test_create_course_scaffolds(storage):
     storage.create_course("demo", "一个演示课程")
     infos = await storage.list_infos()
-    metas = [i for i in infos if not i.chapter_id]
-    assert any(m.course_name == "demo" for m in metas)
-    demo_meta = next(m for m in metas if m.course_name == "demo")
+    assert any(m.course.name == "demo" for m in infos)
+    demo_meta = next(m for m in infos if m.course.name == "demo")
     assert demo_meta.description == "一个演示课程"
-    # 01-all.md 同生 → 有章节
-    chaps = [i for i in infos if i.course_name == "demo" and i.chapter_id]
-    assert len(chaps) == 1
+    # create_course 不自动创建章节
+    assert len(demo_meta.chapters) == 0
 
 
 @pytest.mark.asyncio
@@ -109,6 +87,44 @@ async def test_create_course_same_description_no_longer_conflicts(storage):
     storage.create_course("c1", "同一句描述")
     # 同描述不同课程名不抛错（身份 = 目录名，description 只作展示）
     storage.create_course("c2", "同一句描述")
+
+
+# ── create_chapter ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_create_chapter_success(storage):
+    storage.create_course("ch_test", "章节测试")
+    storage.create_chapter("ch_test", "intro")
+    infos = await storage.list_infos()
+    course = next(m for m in infos if m.course.name == "ch_test")
+    assert len(course.chapters) == 1
+    assert course.chapters[0].id == "01-intro"
+
+
+@pytest.mark.asyncio
+async def test_create_chapter_duplicate_name_rejected(storage):
+    storage.create_course("ch_dup", "重复测试")
+    storage.create_chapter("ch_dup", "intro")
+    with pytest.raises(FileEditError, match="已存在"):
+        storage.create_chapter("ch_dup", "intro")
+
+
+@pytest.mark.asyncio
+async def test_create_chapter_duplicate_with_double_digit_prefix(storage):
+    """手动写入 11-intro.md 模拟 10+ 章场景，验证 [0-9]* 能匹配多位数前缀。"""
+    storage.create_course("ch_many", "多章测试")
+    course_dir = storage.course_dir("ch_many")
+    (course_dir / "11-intro.md").write_text("---\ntitle: intro\n---\n# intro\n\n正文", encoding="utf-8")
+    storage.scan()
+    with pytest.raises(FileEditError, match="已存在"):
+        storage.create_chapter("ch_many", "intro")
+
+
+@pytest.mark.asyncio
+async def test_create_chapter_course_not_found(storage):
+    with pytest.raises(FileEditError, match="不存在"):
+        storage.create_chapter("ghost", "intro")
 
 
 # ── 资源级 put / delete / locator 回读 ───────────────────────────────────────

@@ -1,5 +1,7 @@
 ---
+name: {name}
 description: {description}
+total_duration: {total_duration}
 ---
 
 ## 大纲
