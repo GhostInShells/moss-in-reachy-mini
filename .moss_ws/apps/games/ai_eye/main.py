@@ -27,6 +27,9 @@ import sys
 import time
 from typing import Optional
 
+import aiohttp
+import cv2
+import numpy as np
 import pygame
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPainter
@@ -53,6 +56,9 @@ _EYE_MARGIN_X = 14
 _EYE_MARGIN_Y = 12
 # Supersample factor: render at N× then smoothscale down → anti-aliased curves.
 _SS = 2
+# Vision infer HTTP API
+_VISION_INFER_URL = "http://127.0.0.1:19876"
+_FACE_DETECT_INTERVAL = 0.3  # seconds between face detection requests
 
 # Expressions: (dilation, blink_interval, lid_resting, lid_droop)
 PRESETS = {
@@ -143,6 +149,9 @@ _VOICE_TIMEOUT_SECS: float = 30.0  # auto-reset if no voice msg for this long
 _gomoku_state: str = ""  # human_moved | ai_moved | game_over
 _gomoku_flash_t: float = 0.0  # timer for brief expression flashes
 _face_update_count: int = 0  # debug: how many face updates received
+# Camera + face tracking state
+_tracking_enabled: bool = True  # pause_tracking() / resume_tracking() toggle
+_cap: Optional[cv2.VideoCapture] = None  # persistent camera handle
 
 # ── Channel ────────────────────────────────────────────────────────────────
 
@@ -242,6 +251,23 @@ async def idle() -> str:
     return "Idle."
 
 
+@channel.build.command()
+async def pause_tracking() -> str:
+    """Pause automatic face→eye tracking. Ghost calls this when it wants to control gaze."""
+    global _tracking_enabled
+    _tracking_enabled = False
+    return "Face tracking paused. Ghost has gaze control."
+
+
+@channel.build.command()
+async def resume_tracking() -> str:
+    """Resume automatic face→eye tracking."""
+    global _tracking_enabled, _auto_gaze
+    _tracking_enabled = True
+    _auto_gaze = True
+    return "Face tracking resumed."
+
+
 @channel.build.context_messages
 async def context() -> list:
     return [
@@ -253,10 +279,11 @@ async def context() -> list:
         "Expressions: neutral, curious, surprised, focused, sleepy, thinking, speaking",
         "TIP: Use your eyes! Set expression to 'thinking' while reasoning, "
         "'speaking' while talking, blink after big realizations.",
-        "Face tracking: call <apps.sensors_vision:pause_tracking /> to take over gaze, "
-        "<apps.sensors_vision:resume_tracking /> to restore.",
-        f"Voice attention: {'listening' if _voice_attention else 'idle'}. "
-        "Eyes auto-snap to center + curious when user speaks (PTT).",
+        "Face tracking: call <apps.games_ai_eye:pause_tracking /> to take over gaze, "
+        "<apps.games_ai_eye:resume_tracking /> to restore. "
+        f"Camera: {'tracking' if _tracking_enabled else 'paused'} | "
+        f"face#: {_face_update_count}",
+        f"Voice attention: {'listening' if _voice_attention else 'idle'}. ",
     ]
 
 
@@ -641,6 +668,94 @@ def _init_display() -> None:
     _widget.show()
 
 
+# ── Camera + face tracking (vision_infer HTTP bridge) ──────────────────────
+
+
+def _init_camera(camera_index: int = 0) -> bool:
+    """Open a persistent camera handle. Green light stays on."""
+    global _cap
+    if _cap is not None and _cap.isOpened():
+        _cap.release()
+    _cap = cv2.VideoCapture(camera_index)
+    if not _cap.isOpened():
+        _cap = None
+        return False
+    _cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    _cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    return True
+
+
+def _grab_jpeg() -> Optional[tuple[bytes, int, int]]:
+    """Grab one frame from the camera, return (jpeg_bytes, width, height) or None."""
+    if _cap is None or not _cap.isOpened():
+        return None
+    ret, frame = _cap.read()
+    if not ret:
+        return None
+    h, w = frame.shape[:2]
+    _, jpeg = cv2.imencode(".jpg", frame)
+    return jpeg.tobytes(), w, h
+
+
+def _release_camera() -> None:
+    global _cap
+    if _cap is not None:
+        _cap.release()
+        _cap = None
+
+
+async def _face_track_loop():
+    """Background loop: capture frame → vision_infer /detect → update gaze.
+
+    Runs as long as the window is alive. Posts JPEG frames to vision_infer's
+    HTTP API every ~0.3s, parses the face bbox, and updates the global gaze
+    target for the render loop to lerp toward."""
+    global _look_x, _look_y, _auto_gaze, _face_update_count
+
+    _init_camera(0)
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            while _widget is not None and _widget.is_running():
+                if not _tracking_enabled or _voice_attention:
+                    await asyncio.sleep(_FACE_DETECT_INTERVAL)
+                    continue
+
+                result = _grab_jpeg()
+                if result is None:
+                    await asyncio.sleep(0.1)
+                    continue
+
+                jpeg, fw, fh = result
+                try:
+                    async with session.post(
+                        f"{_VISION_INFER_URL}/detect?face=1&gesture=0",
+                        data=jpeg,
+                        timeout=aiohttp.ClientTimeout(total=2),
+                    ) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            faces = data.get("faces", [])
+                            if faces:
+                                _face_update_count += 1
+                                x1, y1, x2, y2 = faces[0]["bbox"]
+                                cx = (x1 + x2) / 2.0 / fw
+                                cy = (y1 + y2) / 2.0 / fh
+                                # Mirror X: camera faces the user, so left/right
+                                # in the raw frame is opposite to the user's perspective.
+                                _look_x = 1.0 - max(0.0, min(1.0, cx))
+                                _look_y = max(0.0, min(1.0, cy))
+                                _auto_gaze = False
+                            else:
+                                _auto_gaze = True  # no face → resume idle drift
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError):
+                    pass  # vision_infer not ready or transient error
+
+                await asyncio.sleep(_FACE_DETECT_INTERVAL)
+    finally:
+        _release_camera()
+
+
 # ── Game Loop ──────────────────────────────────────────────────────────────
 
 
@@ -818,33 +933,17 @@ async def main(matrix: Matrix):
 
     _unsub_gomoku = matrix.session.sub_stream("gomoku/state", _on_gomoku_state)
 
-    # Subscribe to vision/face stream — direct face tracking from vision app
-    # Payload format: "cx,cy" (normalized 0..1, comma-separated)
-    def _on_vision_face(sample):
-        global _look_x, _look_y, _auto_gaze, _face_update_count
-        _face_update_count += 1
-        if _voice_attention:
-            return  # voice attention overrides face tracking
-        try:
-            coords = sample.payload.decode().split(",")
-            _look_x = max(0.0, min(1.0, float(coords[0])))
-            _look_y = max(0.0, min(1.0, float(coords[1])))
-            _auto_gaze = False  # disable idle drift when tracking a face
-        except (ValueError, IndexError):
-            pass
-
-    _unsub_vision = matrix.session.sub_stream("vision/face", _on_vision_face)
-
+    # Start face tracking: camera → vision_infer HTTP → gaze updates
+    # Runs as a background asyncio task alongside the game and channel loops.
     loop = asyncio.get_running_loop()
+    face_task = loop.create_task(_face_track_loop())
     game_task = loop.create_task(game_loop())
-    # provide_channel already returns an asyncio.Task (created on the matrix's
-    # event loop), so we must not wrap it in create_task again.
     channel_task = matrix.provide_channel(channel)
 
     # Exit when EITHER the window closes (user hit ESC / closed it) OR the
     # ghost clears the channel — whichever happens first.
     done, pending = await asyncio.wait(
-        {game_task, channel_task}, return_when=asyncio.FIRST_COMPLETED
+        {face_task, game_task, channel_task}, return_when=asyncio.FIRST_COMPLETED
     )
     for t in pending:
         t.cancel()
@@ -856,7 +955,6 @@ async def main(matrix: Matrix):
 
     _unsub_voice()
     _unsub_gomoku()
-    _unsub_vision()
     if _widget is not None:
         _widget.close()
 

@@ -9,7 +9,8 @@ cd .moss_ws/apps/games/ai_eye
 uv sync
 ```
 
-Dependencies: `pygame>=2.5.0`, `PySide6>=6.5.0`, `ghoshell-moss[host]`(dependencies/ 下 wheel)、
+Dependencies: `pygame>=2.5.0`, `PySide6>=6.5.0`, `opencv-python-headless>=4.8.0`,
+`aiohttp>=3.9.0`, `ghoshell-moss[host]`(dependencies/ 下 wheel)、
 `lynn-project`(workspace 根 editable,提供 `framework.desktop`)。
 
 启动时调用 `framework.desktop.register_window("games/ai_eye")` 上报窗口,
@@ -36,11 +37,23 @@ and blitted into the Qt window each frame.
 - `thinking()` — shortcut: thinking expression + auto-gaze drift
 - `speaking()` — shortcut: speaking expression (dilated, fast blinks)
 - `idle()` — back to neutral with auto-gaze drift
+- `pause_tracking()` — pause auto face→eye tracking (ghost takes over gaze)
+- `resume_tracking()` — resume auto face→eye tracking
+
+## Face Tracking
+
+ai_eye 自带摄像头采集（OpenCV `cv2.VideoCapture`），每 ~0.3s 抓一帧 JPEG 通过
+`aiohttp` POST 到 `vision_infer`（`127.0.0.1:19876`）的 `/detect` 端点做人脸检测。
+检测到人脸后直接将 bbox 中心归一化为 gaze 坐标，驱动眼球跟随人脸移动。
+检测不到人脸时自动恢复 idle gaze drift。
+
+- `pause_tracking()` / `resume_tracking()` 控制启停
+- Voice attention（PTT 录音）时自动暂停 face tracking，锁 gaze 在中心
+- vision_infer 未就绪时静默跳过，不影响眼球渲染
 
 ## Stream Subscriptions
 
 - `voice/state` — switches to "curious" expression + center gaze when user speaks (PTT)
-- `vision/face` — tracks face position from vision app for natural gaze following
 - `gomoku/state` — reacts to game events (thinking on human move, speaking on AI move, surprised on game over)
 
 ## Auto-behavior
