@@ -795,7 +795,7 @@
             textStyle: { color: '#f1f5f9', fontSize: 24, fontWeight: 'bold' },
             subtextStyle: { color: '#cbd5e1', fontSize: 18 },
           },
-          grid: { top: 90, bottom: 40, left: 50, right: 30 },
+          grid: { top: 90, bottom: 40, left: 50, right: 30, containLabel: true },
           barMaxWidth: 48,
           legend: { textStyle: { color: '#cbd5e1', fontSize: 17, fontWeight: 'bold' } },
           bar: {
@@ -874,12 +874,30 @@
           }
           if (n > 0) {
             var BAR = 48, GAP = 14, MARGIN = 80;
-            var idealW = Math.ceil(n * BAR + (n - 1) * GAP + MARGIN);
-            idealW = Math.max(420, Math.min(idealW, w));
+            // 类目标签宽度估算(CJK≈fontSize px/字,拉丁≈一半):槽宽取
+            // max(柱宽+间距, 标签宽);标签超过 140px 上限则靠 break 换行。
+            var xa = (opt.xAxis && opt.xAxis[0]) || {};
+            var cats = (xa.type !== 'value' && xa.data) ? xa.data : [];
+            var maxLabelPx = 0;
+            for (var ci = 0; ci < cats.length; ci++) {
+              var s = String(cats[ci]), px = 0;
+              for (var k = 0; k < s.length; k++) px += s.charCodeAt(k) > 255 ? 20 : 11;
+              if (px > maxLabelPx) maxLabelPx = px;
+            }
+            var SLOT = Math.max(BAR + GAP, Math.min(maxLabelPx, 140) + 12);
+            // 上限取舞台格宽度而非 host 当前宽度——host 被上次收缩过就撑不回去
+            var win = host.closest('.focus-win');
+            var maxW = w;
+            if (win && win.parentElement) maxW = Math.max(w, win.parentElement.clientWidth - 28);
+            var idealW = Math.ceil(n * SLOT + MARGIN);
+            idealW = Math.max(420, Math.min(idealW, maxW));
+            if (cats.length) {
+              var labelW = Math.max(40, Math.floor((idealW - MARGIN) / n) - 8);
+              c.setOption({ xAxis: { axisLabel: { interval: 0, width: labelW, overflow: 'break' } } });
+            }
             host.style.width = idealW + 'px';
             host.__ecW = idealW;
             c.resize({ width: idealW, height: h });
-            var win = host.closest('.focus-win');
             if (win) { win.style.width = (idealW + 28) + 'px'; win.style.height = 'fit-content'; }
           }
         }
