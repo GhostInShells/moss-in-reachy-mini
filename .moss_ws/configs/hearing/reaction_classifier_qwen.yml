@@ -1,0 +1,15 @@
+# Qwen(Ollama)后端连接参数(仅 backend=qwen 时生效;backend 开关在 reaction_classifier.yml)。
+# 改模型前先跑 eval: moss script run filler_bucket_eval -- --backend qwen
+
+# Ollama API 端点。
+#   环境变量: export REACTION_CLASSIFIER_URL=http://192.168.1.14:11434/api/chat
+#   默认值:   http://localhost:11434/api/chat
+url: $REACTION_CLASSIFIER_URL
+# 分类模型。qwen2.5:3b 首选(80.9% 准确率 p50~400ms),低配设备可降级 1.5b(59.1% p50~278ms)。
+#   环境变量: export REACTION_CLASSIFIER_MODEL=qwen2.5:3b
+#   默认值:   qwen2.5:3b
+model: $REACTION_CLASSIFIER_MODEL
+# 单次分类硬超时(秒)。3b p50~301ms / p90~342ms,1.2s 覆盖生产进程 CPU 忙时的长尾。
+timeout: 1.2
+# 模型常驻内存时长(冷启动 ~9s 会砸在垫话这个场景上)。
+keep_alive: 30m

@@ -1,17 +1,9 @@
-# 第一反应分类器后端连接(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。
-# 改这里即改行为,改完需 invalidate ConfigStore 或重启。改模型前先跑 eval。
+# 第一反应分类器调度层:总开关 + 后端选择。改这里即改行为,改完需 invalidate ConfigStore 或重启。
+# 后端各自的参数在同级 reaction_classifier_qwen.yml / reaction_classifier_stella.yml。
 
 # 分类器开关;false 则恒回退中性模板,不调后端。
 enabled: true
-# Ollama API 端点。
-#   环境变量: export REACTION_CLASSIFIER_URL=http://192.168.1.14:11434/api/chat
-#   默认值:   http://localhost:11434/api/chat
-url: $REACTION_CLASSIFIER_URL
-# 分类模型。qwen2.5:3b 首选(80.9% 准确率 p50~400ms),低配设备可降级 1.5b(59.1% p50~278ms)。
-#   环境变量: export REACTION_CLASSIFIER_MODEL=qwen2.5:3b
-#   默认值:   qwen2.5:3b
-model: $REACTION_CLASSIFIER_MODEL
-# 单次分类硬超时(秒)。3b p50~401ms,0.8s 覆盖 p90 正常调用,仅网络抖动才回退。
-timeout: 0.8
-# 模型常驻内存时长(冷启动 ~9s 会砸在垫话这个场景上)。
-keep_alive: 30m
+# 分类器后端。qwen: LLM 理解型(需 GPU,改桶 desc 即时生效) | stella: embedding 匹配型(纯 CPU, ~18ms)。
+#   环境变量: export REACTION_CLASSIFIER_BACKEND=stella
+#   默认值:   qwen
+backend: $REACTION_CLASSIFIER_BACKEND

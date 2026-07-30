@@ -1,0 +1,12 @@
+# Stella embedding 后端参数(仅 backend=stella 时生效;backend 开关在 reaction_classifier.yml)。
+# 匹配库是同级 reaction_entries.csv;改阈值前先跑 eval --sweep-threshold。
+
+# embedding 模型名,SentenceTransformer 可加载;首次使用自动从 HF 下载 ~400MB。
+model_name: infgrad/stella-base-zh-v3-1792d
+# cosine 阈值(归一化向量),低于则回退中性兜底。981 条集扫阈定值(2026-07-30):
+# 0.55 为拐点,precision 72.4% / coverage 98%,accuracy 无损;再高覆盖率快速下滑。
+threshold: 0.55
+# 推理设备。
+device: cpu
+# 单次分类硬超时(秒)。生产进程 CPU 忙时(TTS 播放中)单句编码可冲过 800ms。
+timeout: 1.2

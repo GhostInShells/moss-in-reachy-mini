@@ -1,50 +1,53 @@
-"""反应桶评测:带标注测试集 → 活 policy 层分类 → 准确率/混淆对/延迟报告。
+"""反应桶评测:CSV 标注集 → 分层 80/20 split → 活 policy 层分类 → 报告。
 
-支持三种模式:
-  --mode 1d-5   5 生产桶(一维,当前默认)
-  --mode 1d-23  23 细桶(一维,细粒度对比)
-  --mode 2d     二维桶(类型×情绪,倾向方案)
-  --mode all    跑全部三种并出对比表
+数据源是 configs/hearing/reaction_entries.csv(项目唯一反应分类标注源,
+兼 Stella 匹配库)。加载后按 bucket_code 分层 80/20 split(固定 seed),
+qwen/stella 都只在同一 held-out 20% 上评测——同一把尺子,数字可比。
+Stella 匹配库只注入 80% 训练子集,held-out 句子绝不进匹配库(评审数据
+泄露教训,靠机制保证而非人工自觉)。
 
-支持模型覆盖:
-  --model qwen2.5:1.5b  (默认,读 reaction_classifier.yml)
-  --model qwen2.5:3b
+注意:115 条 × 20% ≈ 23 条 held-out,当前数字只是冒烟测试(链路通、
+量级不离谱),不构成 A/B 结论。标注集扩到 ~1000 条后再下判断。
 
-用法: moss script run filler_bucket_eval -- --mode all
+历史:1d-23/2d 模式已死——其配置类与 yml 资产在 e809fc2f(2026-07-23
+1D-7 定稿)删除。CSV 的 fine_code 列保留(细桶分辨力、NEG 拆桶验证力),
+将来要复活细桶评测从 git 恢复资产即可。
+
+用法:
+  moss script run filler_bucket_eval -- --backend stella
+  moss script run filler_bucket_eval -- --backend qwen --model qwen2.5:3b
+  moss script run filler_bucket_eval -- --backend stella --sweep-threshold
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import csv
+import random
 import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from ghoshell_moss.contracts import LocalWorkspace
 from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.environment import Environment
 
 from framework.mindflow.hearing_nucleus.policy import (
-    ReactionBuckets2DConfig,
-    ReactionBuckets23Config,
+    QwenClassifierConfig,
     ReactionBucketsConfig,
-    ReactionClassifierConfig,
 )
 from framework.mindflow.hearing_nucleus.policy.reaction.qwen_ollama import QwenReactionClassifier
-from framework.mindflow.hearing_nucleus.policy.reaction.qwen_2d import QwenTwoDimClassifier
-
-from dataset import (
-    C7_MAP,
-    EMOTION_MAP,
-    EVAL_SET,
-    TYPE_MAP,
-    to_emotion_label,
-    to_production_label,
-    to_type_label,
+from framework.mindflow.hearing_nucleus.policy.reaction.stella import (
+    ENTRIES_CONF_NAME,
+    StellaClassifier,
 )
 
 _EVAL_TIMEOUT = 20.0
+# split 固定 seed:qwen/stella 必须跑同一份 held-out,别改
+_SPLIT_SEED = 20260730
+_HELD_OUT_RATIO = 0.2
 
 
 def _store() -> YamlConfigStore:
@@ -52,8 +55,47 @@ def _store() -> YamlConfigStore:
 
 
 @dataclass
+class Entry:
+    text: str
+    fine: str  # 可为空(新增条目允许只标生产桶)
+    bucket: str
+
+
+def _load_csv(store: YamlConfigStore) -> list[Entry]:
+    path = Path(store.get_config_path(ENTRIES_CONF_NAME)).with_suffix(".csv")
+    entries: list[Entry] = []
+    with open(path, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            text = (row.get("user_text") or "").strip()
+            bucket = (row.get("bucket_code") or "").strip()
+            fine = (row.get("fine_code") or "").strip()
+            if text and bucket:
+                entries.append(Entry(text=text, fine=fine, bucket=bucket))
+    if not entries:
+        raise SystemExit(f"标注集为空: {path}")
+    return entries
+
+
+def _split(entries: list[Entry]) -> tuple[list[Entry], list[Entry]]:
+    """按 bucket_code 分层 80/20 split(固定 seed),保证每桶在 held-out 有代表。"""
+    by_bucket: dict[str, list[Entry]] = defaultdict(list)
+    for e in entries:
+        by_bucket[e.bucket].append(e)
+    rng = random.Random(_SPLIT_SEED)
+    train: list[Entry] = []
+    held: list[Entry] = []
+    for code in sorted(by_bucket):
+        group = list(by_bucket[code])
+        rng.shuffle(group)
+        k = max(1, round(len(group) * _HELD_OUT_RATIO))
+        held.extend(group[:k])
+        train.extend(group[k:])
+    return train, held
+
+
+@dataclass
 class EvalResult:
-    mode: str
+    backend: str
     model: str
     total: int = 0
     correct: int = 0
@@ -65,7 +107,7 @@ class EvalResult:
 
 def _print_result(r: EvalResult, buckets: list[str]) -> None:
     print(f"\n{'='*60}")
-    print(f"mode={r.mode}  model={r.model}  buckets={buckets}")
+    print(f"backend={r.backend}  model={r.model}  buckets={buckets}")
     if r.total == 0:
         print("(no data)")
         return
@@ -95,202 +137,118 @@ def _print_result(r: EvalResult, buckets: list[str]) -> None:
             print(f"  [{exp}->{got}] {text}")
 
 
+def _build_classifier(
+    store: YamlConfigStore,
+    backend: str,
+    model: str | None,
+    train: list[Entry],
+):
+    """按 backend 构造分类器 + 展示名。stella 只注入 80% 训练子集做匹配库。"""
+    if backend == "stella":
+        return StellaClassifier(
+            store, entries=[(e.text, e.bucket) for e in train]
+        ), "stella"
+    conf_clf = store.get(QwenClassifierConfig)
+    clf = QwenReactionClassifier(store, timeout=_EVAL_TIMEOUT, model=model)
+    return clf, model or conf_clf.model
+
+
 async def _run_1d(
     store: YamlConfigStore,
-    buckets_config_class: type,
+    backend: str,
     model: str | None,
-    label_map: dict | None,
-    mode_name: str,
+    train: list[Entry],
+    held: list[Entry],
 ) -> EvalResult:
-    """通用 1D eval: 对每个 utterance 调用 classifier.classify() 比对期望标签。
-
-    :param buckets_config_class: ReactionBucketsConfig 或 ReactionBuckets23Config
-    :param label_map: fine→expected_label 映射;None 则直接用 fine label(23 桶模式)
-    """
-    conf_clf = store.get(ReactionClassifierConfig)
-    buckets_conf = store.get(buckets_config_class)
-    buckets = buckets_conf.buckets
+    """1D 生产桶 eval: 对 held-out 每条调用 classifier.classify() 比对 bucket_code。"""
+    buckets = store.get(ReactionBucketsConfig).buckets
     prod_labels = sorted(buckets.keys())
 
-    clf = QwenReactionClassifier(
-        store, timeout=_EVAL_TIMEOUT, model=model,
-    )
+    clf, model_name = _build_classifier(store, backend, model, train)
     await clf.warmup()
+    if backend == "stella" and not clf.enabled:
+        raise SystemExit("Stella warmup 失败(见上方 warning)")
 
-    result = EvalResult(mode=mode_name, model=model or conf_clf.model)
+    result = EvalResult(backend=backend, model=model_name)
 
-    for text, expected_fine in EVAL_SET:
-        expected = label_map(expected_fine) if label_map else expected_fine
+    for e in held:
         t0 = time.monotonic()
-        got = await clf.classify(text, buckets)
+        got = await clf.classify(e.text, buckets)
         latency = time.monotonic() - t0
         result.latencies.append(latency)
         result.total += 1
 
-        ok = got == expected
-        result.per_bucket[expected][1] += 1
+        ok = got == e.bucket
+        result.per_bucket[e.bucket][1] += 1
         if ok:
-            result.per_bucket[expected][0] += 1
+            result.per_bucket[e.bucket][0] += 1
             result.correct += 1
         else:
-            result.confusions[(expected, got or "<none>")] += 1
-            result.errors.append((text, expected, got or "<none>"))
+            result.confusions[(e.bucket, got or "<none>")] += 1
+            result.errors.append((e.text, e.bucket, got or "<none>"))
         mark = "  " if ok else "✗ "
-        print(f"{mark}{expected:<12} -> {(got or '<none>'):<12} {latency*1000:6.0f}ms  {text}")
+        print(f"{mark}{e.bucket:<12} -> {(got or '<none>'):<12} {latency*1000:6.0f}ms  {e.text}")
 
     _print_result(result, prod_labels)
     return result
 
 
-async def _run_2d(
-    store: YamlConfigStore, model: str | None
-) -> EvalResult:
-    """二维 eval: type 准确率 + emotion 准确率 + 联合准确率。"""
-    conf_clf = store.get(ReactionClassifierConfig)
-    conf_2d = store.get(ReactionBuckets2DConfig)
-    type_buckets = conf_2d.type_dim
-    emotion_buckets = conf_2d.emotion_dim
-    type_labels = sorted(type_buckets.keys())
-    emotion_labels = sorted(emotion_buckets.keys())
+async def _sweep_threshold(
+    store: YamlConfigStore, train: list[Entry], held: list[Entry]
+) -> None:
+    """Stella 阈值扫描:0.3-0.8 step 0.05,输出精度-覆盖率表。
 
-    clf = QwenTwoDimClassifier(
-        store, timeout=_EVAL_TIMEOUT, model=model,
+    同一实例只 warmup 一次(模型/条目矩阵不重载),逐阈值重跑 held-out。
+    已知妥协:匹配库是 80% 训练子集,生产用全量库,分数只高不低,
+    曲线选的阈值有轻微低估,可接受。
+    """
+    buckets = store.get(ReactionBucketsConfig).buckets
+    clf = StellaClassifier(
+        store, entries=[(e.text, e.bucket) for e in train], threshold=0.0
     )
     await clf.warmup()
+    if not clf.enabled:
+        raise SystemExit("Stella warmup 失败,无法扫阈(见上方 warning)")
 
-    result = EvalResult(mode="2d", model=model or conf_clf.model)
-    # 2D 用两个维度的独立计数
-    result.per_bucket = {}  # override to custom structure
-    type_ok = defaultdict(lambda: [0, 0])
-    emotion_ok = defaultdict(lambda: [0, 0])
-    joint_correct = 0
-
-    for text, expected_fine in EVAL_SET:
-        exp_type = to_type_label(expected_fine)
-        exp_emotion = to_emotion_label(expected_fine)
-
-        t0 = time.monotonic()
-        got_type, got_emotion = await clf.classify_2d(text, type_buckets, emotion_buckets)
-        latency = time.monotonic() - t0
-        result.latencies.append(latency)
-        result.total += 1
-
-        type_hit = got_type == exp_type
-        emotion_hit = got_emotion == exp_emotion
-        joint = type_hit and emotion_hit
-
-        type_ok[exp_type][1] += 1
-        emotion_ok[exp_emotion][1] += 1
-        if type_hit:
-            type_ok[exp_type][0] += 1
-        if emotion_hit:
-            emotion_ok[exp_emotion][0] += 1
-        if joint:
-            joint_correct += 1
-            result.correct += 1
-
-        if not (type_hit and emotion_hit):
-            result.errors.append((
-                text,
-                f"{exp_type}/{exp_emotion}",
-                f"{got_type or '<none>'}/{got_emotion or '<none>'}",
-            ))
-        mark = "  " if joint else "✗ "
-        print(
-            f"{mark}"
-            f"T:{exp_type:<10} -> {(got_type or '<none>'):<10} "
-            f"E:{exp_emotion:<10} -> {(got_emotion or '<none>'):<10} "
-            f"{latency*1000:6.0f}ms  {text}"
-        )
-
-    # Print type and emotion dimension results
     print(f"\n{'='*60}")
-    print(f"mode=2d  model={model or conf_clf.model}")
-    lat = sorted(result.latencies)
-    p50 = lat[len(lat) // 2] * 1000
-    p90 = lat[int(len(lat) * 0.9)] * 1000
-    pmax = lat[-1] * 1000
-
-    type_acc = sum(c for c, _ in type_ok.values()) / result.total
-    emotion_acc = sum(c for c, _ in emotion_ok.values()) / result.total
-    joint_acc = joint_correct / result.total
-
-    print(f"type_acc={type_acc:.1%}  emotion_acc={emotion_acc:.1%}  joint_acc={joint_acc:.1%}")
-    print(f"latency p50={p50:.0f}ms  p90={p90:.0f}ms  max={pmax:.0f}ms")
-
-    print("\n--- 类型维 ---")
-    for code in type_labels:
-        c, t = type_ok[code]
-        if t:
-            print(f"  {code:<12} {c}/{t}")
-    print("\n--- 情绪维 ---")
-    for code in emotion_labels:
-        c, t = emotion_ok[code]
-        if t:
-            print(f"  {code:<12} {c}/{t}")
-
-    if result.errors:
-        print(f"\n--- 错例 ({len(result.errors)}条) ---")
-        for text, exp, got in result.errors[:20]:
-            print(f"  [{exp}->{got}] {text}")
-        if len(result.errors) > 20:
-            print(f"  ... 还有 {len(result.errors)-20} 条")
-
-    # Store sub-accuracies on result for comparison table
-    result._type_acc = type_acc
-    result._emotion_acc = emotion_acc
-    result._joint_acc = joint_acc
-    return result
-
-
-def _comparison_table(results: list[EvalResult]) -> None:
-    """多模式多模型对比表。"""
-    print("\n" + "=" * 80)
-    print("综合对比")
-    print("=" * 80)
-
-    models = sorted(set(r.model for r in results))
-    modes = sorted(set(r.mode for r in results), key=lambda m: (
-        0 if "1d-7" in m else 1 if "1d-23" in m else 2
-    ))
-
-    # Header
-    header_cols = ["model"] + modes
-    col_w = max(16, (80 - 8) // len(modes))
-    header = f"{'model':<8}" + "".join(f"{m:>{col_w}}" for m in modes)
-    print(header)
-    print("-" * len(header))
-
-    for model in models:
-        row = f"{model:<8}"
-        for mode in modes:
-            r = next((r for r in results if r.mode == mode and r.model == model), None)
-            if r is None:
-                row += f"{'N/A':>{col_w}}"
-            elif mode == "2d":
-                ta = getattr(r, "_type_acc", 0)
-                ea = getattr(r, "_emotion_acc", 0)
-                ja = getattr(r, "_joint_acc", 0)
-                row += f"{'T'+format(ta,'.0%')+'/E'+format(ea,'.0%')+'/J'+format(ja,'.0%'):>{col_w}}"
-            else:
-                acc = r.correct / r.total if r.total else 0
-                lat = sorted(r.latencies)
-                p50 = lat[len(lat)//2]*1000 if lat else 0
-                row += f"{acc:.1%} p50={p50:.0f}ms".rjust(col_w)
-        print(row)
-    print()
+    print(f"Stella 阈值扫描  train={len(train)}  held-out={len(held)}")
+    print(f"{'threshold':>10} {'coverage':>10} {'precision':>10} {'accuracy':>10}")
+    thresholds = [round(0.30 + 0.05 * i, 2) for i in range(11)]  # 0.30..0.80
+    for t in thresholds:
+        clf.threshold = t
+        answered = 0
+        correct = 0
+        for e in held:
+            got = await clf.classify(e.text, buckets)
+            if got is not None:
+                answered += 1
+                if got == e.bucket:
+                    correct += 1
+        total = len(held)
+        coverage = answered / total if total else 0.0
+        precision = correct / answered if answered else 0.0
+        accuracy = correct / total if total else 0.0
+        print(f"{t:>10.2f} {coverage:>10.1%} {precision:>10.1%} {accuracy:>10.1%}")
+    print(
+        "\ncoverage=非 None 率(回退率=1-coverage), precision=答了的里对的比例,"
+        " accuracy=对的/全部(None 计错)"
+    )
 
 
 def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="反应桶评测: 1D vs 2D 对比")
+    p = argparse.ArgumentParser(description="反应桶评测: qwen/stella 后端 held-out 对比")
     p.add_argument(
-        "--mode", default="all",
-        choices=["1d-7", "1d-23", "2d", "all"],
-        help="评测模式 (default: all)",
+        "--backend", default="qwen",
+        choices=["qwen", "stella"],
+        help="分类器后端 (default: qwen)",
     )
     p.add_argument(
         "--model", default=None,
-        help="模型覆盖,如 qwen2.5:3b (默认读 reaction_classifier.yml)",
+        help="模型覆盖,如 qwen2.5:3b,仅 qwen 后端 (默认读 reaction_classifier.yml)",
+    )
+    p.add_argument(
+        "--sweep-threshold", action="store_true",
+        help="Stella 阈值扫描 0.3-0.8 step 0.05,输出精度-覆盖率表(仅 stella 后端)",
     )
     return p.parse_args()
 
@@ -298,38 +256,20 @@ def _parse_args() -> argparse.Namespace:
 async def main() -> int:
     args = _parse_args()
     store = _store()
-    conf_clf = store.get(ReactionClassifierConfig)
 
-    models = [args.model] if args.model else [conf_clf.model]
-    modes = [args.mode] if args.mode != "all" else ["1d-7", "1d-23", "2d"]
+    entries = _load_csv(store)
+    train, held = _split(entries)
+    print(f"标注集 {len(entries)} 条 → train {len(train)} / held-out {len(held)} (seed={_SPLIT_SEED})")
+    if len(held) < 50:
+        print("⚠ held-out 不足 50 条:数字只是冒烟测试,不构成 A/B 结论")
 
-    all_results: list[EvalResult] = []
+    if args.sweep_threshold:
+        if args.backend != "stella":
+            raise SystemExit("--sweep-threshold 仅 stella 后端有意义,加 --backend stella")
+        await _sweep_threshold(store, train, held)
+        return 0
 
-    for mode in modes:
-        for model in models:
-            print(f"\n{'#'*60}")
-            print(f"# mode={mode}  model={model}")
-            print(f"{'#'*60}")
-
-            if mode == "1d-7":
-                r = await _run_1d(
-                    store, ReactionBucketsConfig, model,
-                    label_map=to_production_label, mode_name="1d-7",
-                )
-                all_results.append(r)
-            elif mode == "1d-23":
-                r = await _run_1d(
-                    store, ReactionBuckets23Config, model,
-                    label_map=None, mode_name="1d-23",
-                )
-                all_results.append(r)
-            elif mode == "2d":
-                r = await _run_2d(store, model)
-                all_results.append(r)
-
-    if len(all_results) > 1:
-        _comparison_table(all_results)
-
+    await _run_1d(store, args.backend, args.model, train, held)
     return 0
 
 
