@@ -21,6 +21,8 @@ __all__ = [
     "InterjectWordsConfig",
     "StopWordsConfig",
     "ReactionClassifierConfig",
+    "QwenClassifierConfig",
+    "StellaClassifierConfig",
 ]
 
 # configs 下的听觉打磨区子目录。改这里即整体挪窝,conf_name 随之走。
@@ -95,15 +97,14 @@ class StopWordsConfig(ConfigType):
 
 
 class ReactionClassifierConfig(ConfigType):
-    """分类器后端连接参数(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。
+    """分类器调度层配置:总开关 + 后端选择。
 
-    url/model/backend 支持环境变量覆盖: 在 YAML 中写成 $REACTION_CLASSIFIER_URL /
-    $REACTION_CLASSIFIER_MODEL / $REACTION_CLASSIFIER_BACKEND, 框架自动解析。
-    未设置环境变量时回退到代码默认值。
+    后端各自的连接/模型参数拆在独立配置(QwenClassifierConfig/StellaClassifierConfig,
+    一后端一 yml)——新增后端只需新配置类 + 新 yml + factory 注册,不动本类。
+    backend 支持环境变量覆盖: YAML 中写 $REACTION_CLASSIFIER_BACKEND,
+    框架自动解析;未设置时回退到代码默认值。
     """
 
-    _DEFAULT_URL: ClassVar[str] = "http://localhost:11434/api/chat"
-    _DEFAULT_MODEL: ClassVar[str] = "qwen2.5:3b"
     _DEFAULT_BACKEND: ClassVar[str] = "qwen"
 
     enabled: bool = Field(
@@ -115,6 +116,29 @@ class ReactionClassifierConfig(ConfigType):
         description="分类器后端: qwen(LLM 理解型,需 GPU) | stella(embedding 匹配型,纯 CPU)。"
         "支持环境变量 $REACTION_CLASSIFIER_BACKEND 覆盖,按部署硬件条件切换。",
     )
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return f"{_HEARING}/reaction_classifier"
+
+    def resolve(self, environ: dict[str, str] | None = None) -> "ReactionClassifierConfig":
+        resolved = super().resolve(environ=environ)
+        # 环境变量未设置时 $VAR 原样保留,回退到代码默认值
+        if resolved.backend.startswith("$"):
+            resolved.backend = self._DEFAULT_BACKEND
+        return resolved
+
+
+class QwenClassifierConfig(ConfigType):
+    """Qwen(Ollama)后端连接参数(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。
+
+    url/model 支持环境变量覆盖: 在 YAML 中写成 $REACTION_CLASSIFIER_URL /
+    $REACTION_CLASSIFIER_MODEL, 框架自动解析。未设置环境变量时回退到代码默认值。
+    """
+
+    _DEFAULT_URL: ClassVar[str] = "http://localhost:11434/api/chat"
+    _DEFAULT_MODEL: ClassVar[str] = "qwen2.5:3b"
+
     url: str = Field(
         default=_DEFAULT_URL,
         description="Ollama API 端点。支持环境变量 $REACTION_CLASSIFIER_URL 覆盖。",
@@ -124,39 +148,50 @@ class ReactionClassifierConfig(ConfigType):
         description="分类用模型名。改模型前先跑 eval,别凭感觉。支持环境变量 $REACTION_CLASSIFIER_MODEL 覆盖。",
     )
     timeout: float = Field(
-        default=0.6,
+        default=1.2,
         description="单次分类硬超时(秒)。垫话是来掩盖延迟的,自己不能变成延迟。",
     )
     keep_alive: str = Field(
         default="30m",
         description="模型常驻内存时长,冷启动 ~9s 会砸在首句垫话上。",
     )
-    stella_model_name: str = Field(
-        default="infgrad/stella-base-zh-v3-1792d",
-        description="Stella 后端 embedding 模型名(仅 backend=stella 时生效)。",
-    )
-    stella_threshold: float = Field(
-        default=0.5,
-        description="Stella 后端 cosine 阈值,低于则返回 None 走中性兜底。"
-        "前提是归一化向量;上线前用 eval --sweep-threshold 曲线定值。",
-    )
-    stella_device: str = Field(
-        default="cpu",
-        description="Stella 后端推理设备(仅 backend=stella 时生效)。",
-    )
 
     @classmethod
     def conf_name(cls) -> str:
-        return f"{_HEARING}/reaction_classifier"
+        return f"{_HEARING}/reaction_classifier_qwen"
 
-    def resolve(self, environ: dict[str, str] | None = None) -> "ReactionClassifierConfig":
+    def resolve(self, environ: dict[str, str] | None = None) -> "QwenClassifierConfig":
         resolved = super().resolve(environ=environ)
         # 环境变量未设置时 $VAR 原样保留,回退到代码默认值
         if resolved.url.startswith("$"):
             resolved.url = self._DEFAULT_URL
         if resolved.model.startswith("$"):
             resolved.model = self._DEFAULT_MODEL
-        if resolved.backend.startswith("$"):
-            resolved.backend = self._DEFAULT_BACKEND
         return resolved
+
+
+class StellaClassifierConfig(ConfigType):
+    """Stella embedding 后端参数(stella-classifier feature, 2026-07-30)。"""
+
+    model_name: str = Field(
+        default="infgrad/stella-base-zh-v3-1792d",
+        description="Embedding 模型名,SentenceTransformer 可加载;首次使用自动从 HF 下载 ~400MB。",
+    )
+    threshold: float = Field(
+        default=0.55,
+        description="Cosine 阈值,低于则返回 None 走中性兜底。"
+        "前提是归一化向量;改值前用 eval --sweep-threshold 曲线定。",
+    )
+    device: str = Field(
+        default="cpu",
+        description="推理设备。",
+    )
+    timeout: float = Field(
+        default=1.2,
+        description="单次分类硬超时(秒)。生产进程 CPU 忙时(TTS 播放中)单句编码可冲过 800ms。",
+    )
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return f"{_HEARING}/reaction_classifier_stella"
 

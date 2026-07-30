@@ -5,8 +5,8 @@ description: Stella embedding 检索作为 Qwen 之外的第二个 ReactionClass
   CODE。
 milestone: null
 priority: P1
-status: in-progress
-status_note: 标注集已扩到 981 条(7 桶均衡,人工过目);待 981 条上重跑 A/B + 扫阈定最终阈值
+status: completed
+status_note: M1 全链路验收通过:A/B定评(qwen 77.0% vs stella 70.9%/p50 40ms)、扫阈0.55、实机11句全命中;配置已按后端拆分支撑横向拓展
 title: Stella Embedding 反应分类器
 updated: '2026-07-30'
 ---
@@ -51,9 +51,10 @@ updated: '2026-07-30'
 - `src/framework/mindflow/hearing_nucleus/policy/reaction/classifier.py` — `ReactionClassifier` ABC
 - `src/framework/mindflow/hearing_nucleus/policy/reaction/qwen_ollama.py` — 现有 Qwen 实现（参考）
 - `src/framework/mindflow/hearing_nucleus/policy/reaction/policy.py` — `BucketReactionPolicy`（不需改）
-- `src/framework/mindflow/hearing_nucleus/policy/config.py` — `ReactionClassifierConfig`（需扩展）
+- `src/framework/mindflow/hearing_nucleus/policy/config.py` — `ReactionClassifierConfig`（调度层：enabled+backend）+ `QwenClassifierConfig` / `StellaClassifierConfig`（按后端拆分，2026-07-30）
 - `src/framework/mindflow/hearing_nucleus/nucleus.py` — `HearingNucleusMeta.factory()`（需改分发逻辑）
-- `.moss_ws/configs/hearing/reaction_classifier.yml` — 分类器配置（需加 backend + Stella 字段）
+- `.moss_ws/configs/hearing/reaction_classifier.yml` — 调度层配置（enabled + backend）
+- `.moss_ws/configs/hearing/reaction_classifier_qwen.yml` / `reaction_classifier_stella.yml` — 各后端参数（一后端一 yml）
 - `.moss_ws/.env` — 环境变量（需加 `REACTION_CLASSIFIER_BACKEND`）
 - `.moss_ws/scripts/filler_bucket_eval/main.py` — 评测脚本（需加 `--backend`，数据源切 CSV）
 - `.moss_ws/scripts/filler_bucket_eval/dataset.py` — 现有 115 条标注（导出 CSV 后 `EVAL_SET` 退役，映射表保留）
@@ -112,15 +113,14 @@ CSV 里过期/多余的桶自动被忽略，不参与竞争。这保证返回的
 REACTION_CLASSIFIER_BACKEND=qwen   # qwen | stella
 ```
 
-**reaction_classifier.yml 新增：**
+**reaction_classifier.yml（调度层）：**
 ```yaml
 backend: $REACTION_CLASSIFIER_BACKEND
-
-# Stella 后端（仅 backend=stella 时生效）
-stella_model_name: infgrad/stella-base-zh-v3-1792d
-stella_threshold: 0.5
-stella_device: cpu
 ```
+
+后端各自的参数按「一后端一 yml」拆分（2026-07-30 重构，见 Implementation Notes）：
+`reaction_classifier_qwen.yml`（url/model/timeout/keep_alive）、
+`reaction_classifier_stella.yml`（model_name/threshold/device/timeout）。
 
 Stella 的模型名/阈值/设备放 YAML 而非 .env——这些是稳定配置，不像后端选择那样需要按部署切换。
 
@@ -275,6 +275,12 @@ CSV 条目在 `warmup()` 时全量编码为向量矩阵。`classify()` 只编码
 
 ## Implementation Notes
 
+- **配置按后端拆分（2026-07-30，落地后重构）**：`ReactionClassifierConfig` 原混装
+  qwen/stella 字段（stella_ 前缀区分），拆为调度层（enabled+backend，yml 不变名）+
+  `QwenClassifierConfig`（reaction_classifier_qwen.yml）+ `StellaClassifierConfig`
+  （reaction_classifier_stella.yml，字段去 stella_ 前缀）。timeout 各持一份（两后端
+  延迟差 7.5 倍，共享值本是妥协）。横向拓展路径：新后端 = 新配置类 + 新 yml +
+  factory `_backends` 注册一行。env 变量名不变
 - **冒烟结果（2026-07-30，115 条 CSV，seed=20260730，held-out 23 条——仅链路验证，
   不构成 A/B 结论）**：stella 16/23=69.6% p50 46ms；qwen 3b 21/23=91.3% p50 307ms。
   扫阈曲线拐点在 0.55（coverage 91.3% / precision 76.2%），阈值维持 0.5 待扩集后再定

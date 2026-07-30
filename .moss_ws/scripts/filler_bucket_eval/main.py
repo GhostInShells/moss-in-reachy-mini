@@ -35,8 +35,8 @@ from ghoshell_moss.contracts.configs import YamlConfigStore
 from ghoshell_moss.core.blueprint.environment import Environment
 
 from framework.mindflow.hearing_nucleus.policy import (
+    QwenClassifierConfig,
     ReactionBucketsConfig,
-    ReactionClassifierConfig,
 )
 from framework.mindflow.hearing_nucleus.policy.reaction.qwen_ollama import QwenReactionClassifier
 from framework.mindflow.hearing_nucleus.policy.reaction.stella import (
@@ -148,7 +148,7 @@ def _build_classifier(
         return StellaClassifier(
             store, entries=[(e.text, e.bucket) for e in train]
         ), "stella"
-    conf_clf = store.get(ReactionClassifierConfig)
+    conf_clf = store.get(QwenClassifierConfig)
     clf = QwenReactionClassifier(store, timeout=_EVAL_TIMEOUT, model=model)
     return clf, model or conf_clf.model
 

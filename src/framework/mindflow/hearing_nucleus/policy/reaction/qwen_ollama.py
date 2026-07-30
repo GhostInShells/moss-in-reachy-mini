@@ -19,7 +19,10 @@ import urllib.request
 
 from ghoshell_moss.contracts.configs import ConfigStore
 
-from framework.mindflow.hearing_nucleus.policy.config import ReactionClassifierConfig
+from framework.mindflow.hearing_nucleus.policy.config import (
+    QwenClassifierConfig,
+    ReactionClassifierConfig,
+)
 from framework.mindflow.hearing_nucleus.policy.reaction.classifier import ReactionClassifier
 
 __all__ = ["QwenReactionClassifier", "build_classify_system"]
@@ -59,14 +62,14 @@ class QwenReactionClassifier(ReactionClassifier):
     ):
         """包装本地 Qwen(Ollama)分类器。
 
-        :param configs: ConfigStore,从中读取 ReactionClassifierConfig
-            (2026-07-19 收编,原 FILLER_* env 退役)。
+        :param configs: ConfigStore,读取 ReactionClassifierConfig(总开关)与
+            QwenClassifierConfig(url/model/timeout/keep_alive)。
         :param timeout: 可选的超时覆盖(eval 等场景需不同超时),不传则用 config。
         :param model: 可选的模型覆盖,不传则用 config。
         :param keep_alive: 可选的常驻时长覆盖,不传则用 config。
         """
-        conf = configs.get(ReactionClassifierConfig)
-        self._enabled = conf.enabled
+        self._enabled = configs.get(ReactionClassifierConfig).enabled
+        conf = configs.get(QwenClassifierConfig)
         self._url = conf.url
         self._model = model if model is not None else conf.model
         self._timeout = timeout if timeout is not None else conf.timeout
@@ -87,7 +90,7 @@ class QwenReactionClassifier(ReactionClassifier):
             _log.warning(
                 "Reaction 分类器 warmup 失败: URL=%s model=%s. "
                 "分类器将在首次使用时冷启动,第一句话可能超时回退到中性 filler。"
-                "检查: ollama serve 是否运行 / ollama list 是否有 %s / 配置 configs/hearing/reaction_classifier.yml 是否正确",
+                "检查: ollama serve 是否运行 / ollama list 是否有 %s / 配置 configs/hearing/reaction_classifier_qwen.yml 是否正确",
                 self._url,
                 self._model,
                 self._model,
@@ -137,7 +140,7 @@ class QwenReactionClassifier(ReactionClassifier):
                     f"\n模型 '{self._model}' 不存在。请检查:\n"
                     f"  (1) ollama pull {self._model} 拉取模型\n"
                     f"  (2) ollama list 查看已有模型\n"
-                    f"  (3) 修改配置 configs/hearing/reaction_classifier.yml 的 model 字段"
+                    f"  (3) 修改配置 configs/hearing/reaction_classifier_qwen.yml 的 model 字段"
                 )
             elif e.code == 405:
                 hint = f"\nOllama 端点返回 405,请确认 URL 是否正确: {self._url}"
@@ -155,7 +158,7 @@ class QwenReactionClassifier(ReactionClassifier):
                 f"URL={self._url}\n"
                 f"请确认:\n"
                 f"  (1) ollama serve 已启动\n"
-                f"  (2) URL 配置正确 (configs/hearing/reaction_classifier.yml)"
+                f"  (2) URL 配置正确 (configs/hearing/reaction_classifier_qwen.yml)"
             ) from e
         return data.get("message", {}).get("content", "")
 

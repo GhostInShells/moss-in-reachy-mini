@@ -22,7 +22,10 @@ from pathlib import Path
 from ghoshell_moss.contracts.configs import ConfigStore
 from ghoshell_moss.contracts.logger import get_moss_logger
 
-from framework.mindflow.hearing_nucleus.policy.config import ReactionClassifierConfig
+from framework.mindflow.hearing_nucleus.policy.config import (
+    ReactionClassifierConfig,
+    StellaClassifierConfig,
+)
 from framework.mindflow.hearing_nucleus.policy.reaction.classifier import ReactionClassifier
 
 __all__ = ["StellaClassifier", "ENTRIES_CONF_NAME", "load_entries_csv"]
@@ -57,17 +60,18 @@ class StellaClassifier(ReactionClassifier):
     ):
         """Stella embedding 匹配分类器。__init__ 只记录配置,不加载模型。
 
-        :param configs: ConfigStore,读取 ReactionClassifierConfig 的 stella_* 字段;
+        :param configs: ConfigStore,读取 ReactionClassifierConfig(总开关)与
+            StellaClassifierConfig(model_name/threshold/device/timeout);
             也用于解析 CSV 的 workspace configs 路径(不用 Path(__file__) 拼)。
         :param entries: 可选的条目覆盖 [(text, bucket_code)],eval 注入 80% 训练
             子集用(held-out 绝不进匹配库);不传则 warmup 加载全量 CSV。
         :param threshold: 可选的阈值覆盖,扫阈模式用;不传则用 config。
         """
-        conf = configs.get(ReactionClassifierConfig)
-        self._enabled = conf.enabled
-        self._model_name = conf.stella_model_name
-        self._threshold = threshold if threshold is not None else conf.stella_threshold
-        self._device = conf.stella_device
+        self._enabled = configs.get(ReactionClassifierConfig).enabled
+        conf = configs.get(StellaClassifierConfig)
+        self._model_name = conf.model_name
+        self._threshold = threshold if threshold is not None else conf.threshold
+        self._device = conf.device
         self._timeout = conf.timeout
         # get_config_path 给的是 <configs>/<name>.yml,换后缀得 CSV 的绝对路径
         self._csv_path = Path(
