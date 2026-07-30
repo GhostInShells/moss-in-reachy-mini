@@ -228,6 +228,8 @@ class Moshi:
     # ── context ────────────────────────────────────────────────────────────
 
     async def _context_messages(self) -> list[Message]:
+        # 每次实时从 storage 拉（纯内存，零 I/O），确保 UI 导入后模型也能发现新课
+        self.available_courses = list(await self._course_storage.list_infos())
         if self.current_course:
             course_line = f"【当前课程】{self._course_name()}（{len(self.current_course.chapters)}章）"
         else:
