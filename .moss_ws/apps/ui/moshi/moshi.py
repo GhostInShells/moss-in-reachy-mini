@@ -343,9 +343,12 @@ class Moshi:
         - 课程已加载（【当前课程】不是"无"），否则返回"未加载课程，无法定位文件"。
         - name 在【可编辑文件】清单中，否则返回"文件不存在"。
         - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
-        - **首次操作该文件或不确定磁盘内容时，先调用 read_file(name, for_edit=True)
-          读取磁盘原文。** SEARCH 段从 read_file 返回的内容中逐字复制——不从 context、
-          不从记忆。上轮刚读过该文件且内容未变的，可直接写入。
+        - **默认直接调用，不需要先 read_file。** SEARCH 段从上下文 <moshi_chapter>
+          的正文中逐字复制——它就是最新磁盘内容，写后自动刷新。
+          仅两种情况先 read_file(name, for_edit=True)：改 frontmatter
+          （<moshi_chapter> 不含文件头部 `---` 元数据）、改非当前章节的文件。
+        - 返回"0 处/多处/在 read 后被外部修改"报错 → read_file(name, for_edit=True)
+          刷新 → 下一轮重试。
         - text__ 只写屏上确认过的内容——不润色、不扩写、不补全。
         - locator 只用屏上出现过的，不编造。
 
@@ -356,7 +359,7 @@ class Moshi:
             格式：
               <![CDATA[
               <<<<<<< SEARCH
-              原文（从 read_file 返回的磁盘内容逐字复制，含空行与标点）
+              原文（从 <moshi_chapter> 或 read_file 返回内容逐字复制，含空行与标点）
               =======
               新文（逐字）
               >>>>>>> REPLACE
@@ -378,6 +381,10 @@ class Moshi:
     async def read_file(self, name: str, for_edit: bool = False) -> Observe:
         """读取课程文件的当前磁盘内容。
 
+        当前章正文已在上下文 <moshi_chapter> 中，日常编辑不需要先读。
+        本命令只用于三种情况：edit/extend 报错后刷新、读 frontmatter、
+        读非当前章节的文件。
+
         :param name: 文件名，取自【可编辑文件】清单中的文件名。
         :param for_edit: 为 True 时表示本次读取是为了下一轮写入（edit_file/extend_file/write_file），
             返回内容前会附加写入提醒。用户表达了写入意图时设为 True。
@@ -390,8 +397,10 @@ class Moshi:
             return Observe.new(f"读取失败：{e}")
         if for_edit:
             text = (
-                "## ⚠️ 这是写入前的读取，下一轮请直接调用 edit_file/extend_file/write_file。\n"
-                '不要分析文件内容、不要提建议、不要问"从哪开始"——用户让你改，你就改。\n\n'
+                "## ⚠️ 这是写入前的读取，下一轮直接调用 edit_file/extend_file/write_file，"
+                "SEARCH 段从下方内容逐字复制。\n"
+                '不要分析、不要提建议、不要反问——用户让你改，你就改。\n'
+                "写完在屏上给一份改动点摘要（每处一行，不贴原文），嘴上一句收束。\n\n"
                 + text
             )
         return Observe.new(text)
@@ -400,8 +409,8 @@ class Moshi:
         """在文件末尾追加内容。
 
         - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
-        - **首次操作该文件或不确定磁盘内容时，先调用 read_file(name, for_edit=True)
-          读取磁盘原文。** 上轮刚读过该文件且内容未变的，可直接追加。
+        - 默认直接调用，不需要先 read_file。返回"在 read 后被外部修改"报错 →
+          read_file(name, for_edit=True) 刷新 → 下一轮重试。
 
         :param name: 文件名，取自【可编辑文件】清单中的文件名。
         :param text__: 要追加的文本内容（纯文本，将在文件末尾新增一行）。
