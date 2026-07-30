@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 37;
+  var VER = 38;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -213,6 +213,9 @@
     }
   }
 
+  // 帧率节流：MacBook Air 集成 GPU 撑不住 60fps Canvas 全量重绘，
+  // 降到 ~30fps（33ms 间隔）对星河动画几乎看不出差异。
+  var FRAME_MS = 33;
   function frame(now) {
     if (window.__mossHomeOrbVer !== myVer) return;
     // 同一帧的重复回调只跑一个且不再排队：watchdog 补挂多余循环时在此自然衰减回单循环
@@ -220,6 +223,9 @@
     window.__mossHomeOrbLastNow = now;
     requestAnimationFrame(frame);
     window.__mossHomeOrbTick = Date.now();
+    // 帧率节流：距上次绘制不足 FRAME_MS 时只续期 rAF、不绘制
+    if (now - (window.__mossHomeOrbLastDraw || 0) < FRAME_MS) return;
+    window.__mossHomeOrbLastDraw = now;
     // 单帧绘制异常不许杀死循环（rAF 已重排队，下一帧重试）
     var _t0 = performance.now();
     try { drawFrame(now); } catch (e) {}
