@@ -300,14 +300,16 @@ class MoshiWindow(QMainWindow):
         height: int = 800,
         check_interval_ms: int = 1000,
         slots: tuple[StreamSlot, ...] = DEFAULT_SLOTS,
-        fullscreen: bool = True,
+        fullscreen: bool = False,
     ):
         super().__init__()
         self.setWindowTitle(title)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-        self.resize(width, height)  # 退出全屏后的恢复尺寸
+        self.resize(width, height)  # 退出最大化/全屏后的恢复尺寸
         if fullscreen:
             self.setWindowState(Qt.WindowState.WindowFullScreen)
+        else:
+            self.setWindowState(Qt.WindowState.WindowMaximized)
         self.slots = slots
 
         central = QWidget()
