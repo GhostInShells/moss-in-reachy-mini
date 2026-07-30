@@ -5,6 +5,7 @@ description = "AI 眼球 — pygame 图形化身,AI 通过 Channel 控制注视/
 requires-python = ">=3.12"
 dependencies = [
     "pygame>=2.5.0",
+    "PySide6>=6.5.0",
     "ghoshell-moss",
     "ghoshell-moss[host]",
     "lynn-project",
