@@ -20,8 +20,10 @@ class ReactionClassifier(ABC):
         """把用户话分到 ``buckets`` 的一个 CODE。
 
         :param buckets: 当前桶定义(由上层经 ConfigStore 从 buckets.yml 读取后传入),
-            每桶含 desc/egs 供构建判别 prompt。实现应据此表构建分类目标,
-            桶改了分类目标随之改,不缓存过期的桶集。
+            每桶含 desc/egs。理解型后端(如 Qwen)据 desc/egs 构建判别 prompt;
+            匹配型后端(如 Stella)只消费键集合作候选集过滤,desc/egs 不参与匹配。
+            两者都须满足:桶改了分类目标随之改,不缓存过期的桶集,
+            且返回值必是 buckets 的键之一。
         :return: 命中的桶 CODE(buckets 的键之一);超时/出错/未命中返回 None,
             由上层回退中性模板。
         """

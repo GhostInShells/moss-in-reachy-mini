@@ -97,16 +97,23 @@ class StopWordsConfig(ConfigType):
 class ReactionClassifierConfig(ConfigType):
     """分类器后端连接参数(2026-07-19 收编,原 FILLER_OLLAMA_URL 等 env 退役)。
 
-    url/model 支持环境变量覆盖: 在 YAML 中写成 $REACTION_CLASSIFIER_URL /
-    $REACTION_CLASSIFIER_MODEL, 框架自动解析。未设置环境变量时回退到代码默认值。
+    url/model/backend 支持环境变量覆盖: 在 YAML 中写成 $REACTION_CLASSIFIER_URL /
+    $REACTION_CLASSIFIER_MODEL / $REACTION_CLASSIFIER_BACKEND, 框架自动解析。
+    未设置环境变量时回退到代码默认值。
     """
 
     _DEFAULT_URL: ClassVar[str] = "http://localhost:11434/api/chat"
     _DEFAULT_MODEL: ClassVar[str] = "qwen2.5:3b"
+    _DEFAULT_BACKEND: ClassVar[str] = "qwen"
 
     enabled: bool = Field(
         default=True,
         description="是否启用分类器;False 则 classify 恒返回 None(全回退中性模板)。",
+    )
+    backend: str = Field(
+        default=_DEFAULT_BACKEND,
+        description="分类器后端: qwen(LLM 理解型,需 GPU) | stella(embedding 匹配型,纯 CPU)。"
+        "支持环境变量 $REACTION_CLASSIFIER_BACKEND 覆盖,按部署硬件条件切换。",
     )
     url: str = Field(
         default=_DEFAULT_URL,
@@ -124,6 +131,19 @@ class ReactionClassifierConfig(ConfigType):
         default="30m",
         description="模型常驻内存时长,冷启动 ~9s 会砸在首句垫话上。",
     )
+    stella_model_name: str = Field(
+        default="infgrad/stella-base-zh-v3-1792d",
+        description="Stella 后端 embedding 模型名(仅 backend=stella 时生效)。",
+    )
+    stella_threshold: float = Field(
+        default=0.5,
+        description="Stella 后端 cosine 阈值,低于则返回 None 走中性兜底。"
+        "前提是归一化向量;上线前用 eval --sweep-threshold 曲线定值。",
+    )
+    stella_device: str = Field(
+        default="cpu",
+        description="Stella 后端推理设备(仅 backend=stella 时生效)。",
+    )
 
     @classmethod
     def conf_name(cls) -> str:
@@ -136,5 +156,7 @@ class ReactionClassifierConfig(ConfigType):
             resolved.url = self._DEFAULT_URL
         if resolved.model.startswith("$"):
             resolved.model = self._DEFAULT_MODEL
+        if resolved.backend.startswith("$"):
+            resolved.backend = self._DEFAULT_BACKEND
         return resolved
 

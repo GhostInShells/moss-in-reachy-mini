@@ -31,6 +31,7 @@ from ghoshell_moss.core.blueprint.mindflow import (
 
 from framework.mindflow.hearing_nucleus.policy import (
     BucketReactionPolicy,
+    ReactionClassifierConfig,
     SubstringStopWordMatcher,
     WordPoolInterjectPolicy,
 )
@@ -42,6 +43,7 @@ from framework.mindflow.hearing_nucleus.policy.contracts import (
 from framework.mindflow.hearing_nucleus.policy.reaction.qwen_ollama import (
     QwenReactionClassifier,
 )
+from framework.mindflow.hearing_nucleus.policy.reaction.stella import StellaClassifier
 from framework.mindflow.hearing_nucleus.signal import HearingSignal
 from framework.topics.hearing import HearingTopic
 from framework.mindflow.hearing_nucleus.arbitration_adapter import ArbitrationAdapter, IntentSlot
@@ -316,8 +318,22 @@ class HearingNucleusMeta(NucleusMeta):
         matrix = container.force_fetch(Matrix)
         cache = matrix.session.cache
 
-        # Reaction policy: Qwen 分类 → 桶查表 → CTML logos
-        classifier = QwenReactionClassifier(configs)
+        # Reaction policy: 分类(qwen/stella 按 backend 分发)→ 桶查表 → CTML logos
+        _backends = {
+            "qwen": QwenReactionClassifier,
+            "stella": StellaClassifier,
+        }
+        conf = configs.get(ReactionClassifierConfig)
+        classifier_cls = _backends.get(conf.backend)
+        if classifier_cls is None:
+            # 静默回退会掩盖 .env 拼写错误,必须出声
+            get_moss_logger().warning(
+                "未知的 reaction classifier backend %r,回退 qwen(合法值: %s)",
+                conf.backend,
+                sorted(_backends),
+            )
+            classifier_cls = QwenReactionClassifier
+        classifier = classifier_cls(configs)
         reaction = BucketReactionPolicy(
             classifier,
             configs,

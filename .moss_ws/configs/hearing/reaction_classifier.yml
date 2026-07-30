@@ -3,6 +3,10 @@
 
 # 分类器开关;false 则恒回退中性模板,不调后端。
 enabled: true
+# 分类器后端。qwen: LLM 理解型(需 GPU,改桶 desc 即时生效) | stella: embedding 匹配型(纯 CPU, ~18ms)。
+#   环境变量: export REACTION_CLASSIFIER_BACKEND=stella
+#   默认值:   qwen
+backend: $REACTION_CLASSIFIER_BACKEND
 # Ollama API 端点。
 #   环境变量: export REACTION_CLASSIFIER_URL=http://192.168.1.14:11434/api/chat
 #   默认值:   http://localhost:11434/api/chat
@@ -12,6 +16,15 @@ url: $REACTION_CLASSIFIER_URL
 #   默认值:   qwen2.5:3b
 model: $REACTION_CLASSIFIER_MODEL
 # 单次分类硬超时(秒)。3b p50~401ms,0.8s 覆盖 p90 正常调用,仅网络抖动才回退。
-timeout: 0.8
+timeout: 1.2
 # 模型常驻内存时长(冷启动 ~9s 会砸在垫话这个场景上)。
 keep_alive: 30m
+
+# --- Stella 后端(仅 backend=stella 时生效)--- #
+# embedding 模型名,SentenceTransformer 可加载;首次使用自动从 HF 下载 ~400MB。
+stella_model_name: infgrad/stella-base-zh-v3-1792d
+# cosine 阈值(归一化向量),低于则回退中性兜底。981 条集扫阈定值(2026-07-30):
+# 0.55 为拐点,precision 72.4% / coverage 98%,accuracy 无损;再高覆盖率快速下滑。
+stella_threshold: 0.55
+# 推理设备。
+stella_device: cpu
