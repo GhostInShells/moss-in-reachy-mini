@@ -685,6 +685,30 @@
     }
   }
 
+  // 节点标签对比度修正:模型常在源码里自配浅色底(classDef/style fill),
+  // 主题的 nodeTextColor(近白)压不住 → 白字浅底糊成一团。渲染后按每个
+  // 节点形状的实际 fill 亮度,把标签翻成深/浅色。半透明 fill 按叠在深色
+  // 玻璃底上折算。
+  function fixDiagramContrast(box) {
+    var nodes = box.querySelectorAll('g.node');
+    for (var i = 0; i < nodes.length; i++) {
+      var shape = nodes[i].querySelector('rect, polygon, circle, ellipse, path');
+      if (!shape) continue;
+      var m = getComputedStyle(shape).fill.match(/rgba?\(([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)(?:[, /]+([\d.]+))?\)/);
+      if (!m) continue;
+      var a = m[4] === undefined ? 1 : +m[4];
+      var lum = (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) * a + 18 * (1 - a);
+      var color = lum > 150 ? '#181c38' : '#f2f4ff';
+      var labels = nodes[i].querySelectorAll('.nodeLabel, .label span, .label p, text, tspan');
+      for (var j = 0; j < labels.length; j++) {
+        labels[j].style.color = color;
+        if (labels[j].tagName === 'text' || labels[j].tagName === 'tspan') {
+          labels[j].setAttribute('fill', color);
+        }
+      }
+    }
+  }
+
   // ── 结构图:Mermaid 乐观重渲染 ──
   // 流式期源码随时残缺:src 变化只记时间戳,稳定 160ms 后才重 parse;
   // parse 失败保留上一帧合法 SVG(不闪错误块),等下次 src 变化再试。
@@ -708,16 +732,19 @@
           startOnLoad: false,
           theme: 'dark',
           fontFamily: FONT,
-          fontSize: 24,
+          fontSize: 32,
           // gantt 少行时天然扁,调大条高/字号让 intrinsic 比例不至于razor-thin
           gantt: { barHeight: 26, barGap: 8, topPadding: 44, leftPadding: 96, fontSize: 14, sectionFontSize: 14 },
-          // flowchart:收紧间距减少横向撑开,降低 CSS max-width 等比压缩幅度
-          flowchart: { nodeSpacing: 30, rankSpacing: 40, padding: 12 },
+          // flowchart:间距与 32px 字号成比例;wrappingWidth 放宽让节点横向舒展,
+          // 避免长标签折成窄高条、整图竖长后被格高等比压小
+          flowchart: { nodeSpacing: 34, rankSpacing: 44, padding: 12, wrappingWidth: 340 },
           themeVariables: {
             darkMode: true,
             background: 'transparent',
             fontFamily: FONT,
-            fontSize: 24,
+            // 必须带单位:纯数字生成非法 CSS `font-size:24` 被浏览器忽略,
+            // flowchart 等按 themeVariables 取字号的图会退回 16px 默认值
+            fontSize: '32px',
             primaryColor: '#4a57b8',
             primaryTextColor: '#f2f4ff',
             primaryBorderColor: '#8c9aff',
@@ -730,7 +757,7 @@
             nodeBorder: '#8c9aff',
             clusterBkg: 'rgba(60,70,140,0.35)',
             clusterBorder: '#5f6cc0',
-            edgeLabelBackground: 'rgba(20,24,48,0.7)',
+            edgeLabelBackground: 'transparent',
             // 冷色同族调色板(靛/紫/蓝/青/teal),贴星河毛玻璃气质;
             // 旧 rainbow(含橙红绿)在 mindmap/pie 上扎眼、破坏统一感。
             cScale0: '#5865d6', cScale1: '#7b5fd0', cScale2: '#9d5cc4',
@@ -760,7 +787,10 @@
         window.mermaid.render(id, src, st.measure).then(function (out) {
           d.busy = false;
           d.done = src;
-          if (d.src === src) box.innerHTML = out.svg;
+          if (d.src === src) {
+            box.innerHTML = out.svg;
+            fixDiagramContrast(box);
+          }
         }).catch(function () {
           d.busy = false;
           d.done = src;

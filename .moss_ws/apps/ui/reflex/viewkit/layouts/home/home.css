@@ -227,8 +227,8 @@
       image/timer 双向贴内容;video 贴 16:9;text/folder 定宽贴排版、
       高随内容(短则收拢,长则封顶滚动);web/panel 充满格(页面自适应无空边)。 */
 .focus-slot {
-  --cw: min(1080px, 86vw);
-  --ch: min(70vh, 640px);
+  --cw: min(1440px, 88vw);
+  --ch: min(76vh, 860px);
   width: var(--cw);
   display: flex;
   flex-wrap: wrap;
@@ -246,27 +246,27 @@
 .focus-slot[data-stage-count="2"],
 .focus-slot[data-stage-count="3"],
 .focus-slot[data-stage-count="4"] {
-  --cw: calc(min(1400px, 92vw) / 2 - 10px);
+  --cw: calc(min(1600px, 96vw) / 2 - 10px);
   width: calc(var(--cw) * 2 + 20px);
 }
 .focus-slot[data-stage-count="3"],
 .focus-slot[data-stage-count="4"] {
-  --ch: calc(min(78vh, 800px) / 2 - 10px);
+  --ch: calc(min(84vh, 880px) / 2 - 10px);
 }
 /* 有卫星在场:舞台上限收一档,给环带留呼吸空间——
    堆叠只许边边角角,不许盖住卫星内容(用户拍板) */
 .focus-slot[data-has-aux="1"] {
-  --cw: min(880px, 62vw);
-  --ch: min(58vh, 540px);
+  --cw: min(1180px, 68vw);
+  --ch: min(64vh, 720px);
 }
 .focus-slot[data-has-aux="1"][data-stage-count="2"],
 .focus-slot[data-has-aux="1"][data-stage-count="3"],
 .focus-slot[data-has-aux="1"][data-stage-count="4"] {
-  --cw: calc(min(1200px, 78vw) / 2 - 10px);
+  --cw: calc(min(1320px, 84vw) / 2 - 10px);
 }
 .focus-slot[data-has-aux="1"][data-stage-count="3"],
 .focus-slot[data-has-aux="1"][data-stage-count="4"] {
-  --ch: calc(min(70vh, 700px) / 2 - 10px);
+  --ch: calc(min(74vh, 760px) / 2 - 10px);
 }
 /* 舞台格:固定几何的容器,窗在格内居中(窗贴内容时格的余量不显形) */
 .stage-cell {
@@ -310,9 +310,9 @@
 .stage-cell[data-stage-kind="chart"] .focus-win {
   min-height: 220px;
 }
-/* 自适应分型 · 结构图:定宽贴排版、高随图伸缩(同 text) */
+/* 自适应分型 · 结构图:吃满格宽(图是等比 contain,窗越宽字越大)、高随图伸缩 */
 .stage-cell[data-stage-kind="diagram"] .focus-win {
-  width: min(100%, 860px);
+  width: 100%;
   height: fit-content;
   min-height: 140px;
 }
@@ -366,15 +366,26 @@
 }
 /* 定宽断循环:flex item 若 shrink-to-fit,会与 svg 的 max-width:100% 互指塌缩为 0 */
 .diagram-svg { width: 100%; }
-/* SVG 有 viewBox,同时限宽(窗宽)与限高(格高减留边)→ 等比 contain;
-   !important 覆写 mermaid 打在 svg 上的内联 width/height,放行等比缩放 */
+/* SVG 有 viewBox,同时限宽(窗宽)与限高(格高减留边)→ 等比 contain,允许放大;
+   flowchart 的 intrinsic 尺寸不随测量容器变(仅 240~400px 宽),不放大就是窗中一小条。
+   !important 全套覆写 mermaid 打在 svg 上的内联 width 与 max-width:<intrinsic>px
+   (内联样式优先级高于普通样式表声明,不覆写则永远放不大)。
+   高触顶时盒被撑成满宽,内容靠 preserveAspectRatio 等比居中,视觉即 contain */
 .diagram-svg svg {
   display: block;
   margin: 0 auto;
-  max-width: 100%;
-  max-height: calc(var(--ch, 9999px) - 56px);
-  width: auto !important;
+  width: 100% !important;
   height: auto !important;
+  max-width: 100% !important;
+  max-height: calc(var(--ch, 9999px) - 56px);
+}
+/* 边标签背景透明:mermaid 把 edgeLabelBackground 折算成 rgba(x,0.5) 打在
+   .labelBkg 上,传 'transparent' 会折算出 rgba(0,0,0,0.5) 黑块,只能 CSS 压掉 */
+.diagram-svg .labelBkg,
+.aux-diagram .labelBkg,
+.diagram-svg .edgeLabel,
+.aux-diagram .edgeLabel {
+  background-color: transparent !important;
 }
 /* 数据图:ECharts 挂载点充满窗(init 需要非零尺寸);stage chart 窗宽由 JS 动态调整 */
 .chart-body {
