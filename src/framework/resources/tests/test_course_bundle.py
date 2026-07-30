@@ -65,6 +65,12 @@ def test_extract_locators_chinese_path():
     assert _extract_locators(text) == {"pil-image://workspace-assets/溪流.png"}
 
 
+def test_extract_locators_fullwidth_parens():
+    """全角括号中的 locator 正确提取，不含尾部 ）。"""
+    text = "（pil-image://workspace-assets/e1e3b60218dd）"
+    assert _extract_locators(text) == {"pil-image://workspace-assets/e1e3b60218dd"}
+
+
 # ── 真链路往返 ───────────────────────────────────────────────────────────────
 
 

@@ -35,7 +35,7 @@ BUNDLE_FORMAT = "moss-course-bundle"
 # Locator extraction — matches scheme://host/path in markdown bodies.
 # Excludes moshi-course (self-referential, not a bundleable asset).
 _SCHEME_PATTERN = "pil-image|local-webm|local-audio|local-video"
-_LOCATOR_RE = re.compile(rf"(?:{_SCHEME_PATTERN})://[^\s<>\"')]+")
+_LOCATOR_RE = re.compile(rf"(?:{_SCHEME_PATTERN})://[^\s<>\"')）】]+")
 
 # Storage directory layout relative to workspace.assets().
 # Mirrors the ResourceMeta.__init__ defaults in manifests/resources.py
