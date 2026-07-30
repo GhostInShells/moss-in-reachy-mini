@@ -140,6 +140,12 @@ class WokeConfig(ConfigType):
         default="",
         description="static fact injected as percept (e.g. system readiness state)",
     )
+    stale_timeout: float = Field(
+        default=60.0,
+        description="seconds the woke impulse stays consumable before being silently "
+        "dropped; raise this if slow startup makes the greeting expire before the "
+        "brain is ready",
+    )
 
     @classmethod
     def conf_name(cls) -> str:
@@ -293,6 +299,7 @@ class LifecycleNucleus(Nucleus):
             *messages,
             hint=hint,
             description="Ghost woke up",
+            stale_timeout=self._config.stale_timeout,
         )
 
     # =====================================================================
