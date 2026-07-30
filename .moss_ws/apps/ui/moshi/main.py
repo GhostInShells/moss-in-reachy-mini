@@ -231,11 +231,11 @@ async def _run():
         signal = LifecycleSignal(kind=KIND_APP_READY).to_signal(
             "MOSHI app 已就绪。",
             hint=(
-                "MOSHI 四态课堂导演系统已就绪，向用户介绍它的能力和使用方法。\n\n"
-                "舞台主窗：在屏幕上展示四态（默认态/创作/AI讲/跟随讲）和各态用途，"
-                "以及操作方式——对 Ghost 说话即可切换（\"备课\"/\"开始讲\"/\"讨论一下\"/\"继续讲\"）。\n"
-                "并陈列当前可加载的剧本（见 context 中的【可加载剧本】列表），"
-                "引导用户说\"加载 XX 课\"或\"开始上课\"。"
+                "MOSHI 课堂导演系统已就绪。\n\n"
+                "注意：app 刚完成启动，屏幕当前是空的。history 里出现过的任何渲染画面"
+                "都已随重启清空——不存在\"已经在屏上\"的内容，本轮必须重新发出渲染命令。\n\n"
+                "按 default 态「入场」条款铺开欢迎页（内容清单以该条款为准），"
+                "再用一句话引导用户按口令招呼你。"
             ),
             description="moshi:ready",
             priority=Priority.NOTICE,
