@@ -32,7 +32,8 @@ def test_read_nonexistent_file_raises(editor: FileEditor):
 # ── edit ─────────────────────────────────────────────────────────────────
 
 def test_edit_replaces_content(editor: FileEditor):
-    editor.edit("01-all.md", "<<<<<<< SEARCH\nMARKER\n=======\nREPLACED\n>>>>>>> REPLACE")
+    loc = editor.edit("01-all.md", "<<<<<<< SEARCH\nMARKER\n=======\nREPLACED\n>>>>>>> REPLACE")
+    assert loc == "文首"
     text = editor.read("01-all.md")
     assert "REPLACED" in text
     assert "MARKER" not in text

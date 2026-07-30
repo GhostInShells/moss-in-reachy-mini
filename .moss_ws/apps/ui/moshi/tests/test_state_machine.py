@@ -247,7 +247,7 @@ async def test_switch_same_state_is_noop(tmp_path):
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         msg = await h.result('<moshi:switch_state name="authoring"/>')
-        assert "already running" in msg
+        assert "当前已是" in msg
 
 
 @pytest.mark.asyncio
@@ -313,15 +313,17 @@ async def test_glyph_two_axes_compose(tmp_path):
 
 @pytest.mark.asyncio
 async def test_edit_file_in_authoring_writes_to_disk(tmp_path):
-    # edit_file 在 authoring 态可调用，写后刷新 storage + course 闭包。
+    # edit_file 在 authoring 态可调用，写后刷新 storage + course 闭包，返回成功回执。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        await h.run(
+        result = await h.result(
             '<moshi:edit_file name="01-all.md">'
             "<![CDATA[\n<<<<<<< SEARCH\n单章正文MARK_DETAIL\n=======\n单章正文UPDATED\n>>>>>>> REPLACE\n]]>"
             "</moshi:edit_file>"
         )
+        assert "✅ 已写入 01-all.md" in result
+        assert "## 大纲行标题" in result
         # context 写后已刷新
         ctx = await h.context_text()
         assert "单章正文UPDATED" in ctx
@@ -423,11 +425,12 @@ async def test_read_file_path_traversal_rejected(tmp_path):
 
 @pytest.mark.asyncio
 async def test_extend_file_in_authoring_appends_to_disk(tmp_path):
-    """extend_file 在 authoring 态可调用，末尾追加后 context 刷新。"""
+    """extend_file 在 authoring 态可调用，末尾追加后 context 刷新，返回成功回执。"""
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:extend_file name="01-all.md">APPENDED</moshi:extend_file>')
+        result = await h.result('<moshi:extend_file name="01-all.md">APPENDED</moshi:extend_file>')
+        assert "✅ 已追加到 01-all.md" in result
         ctx = await h.context_text()
         assert "APPENDED" in ctx
 
@@ -454,11 +457,12 @@ async def test_extend_file_no_course_rejected(tmp_path):
 
 @pytest.mark.asyncio
 async def test_write_file_overwrites_content(tmp_path):
-    """write_file 整写覆盖文件，写后 context 刷新。"""
+    """write_file 整写覆盖文件，写后 context 刷新，返回成功回执。"""
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:write_file name="01-all.md">FULL OVERWRITE</moshi:write_file>')
+        result = await h.result('<moshi:write_file name="01-all.md">FULL OVERWRITE</moshi:write_file>')
+        assert "✅ 已整写 01-all.md" in result
         ctx = await h.context_text()
         assert "FULL OVERWRITE" in ctx
         assert "单章正文MARK_DETAIL" not in ctx

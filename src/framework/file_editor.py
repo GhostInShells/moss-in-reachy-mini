@@ -41,8 +41,11 @@ class FileEditor:
         self._last_read[name] = f.stat().st_mtime
         return text
 
-    def edit(self, name: str, text__: str) -> None:
+    def edit(self, name: str, text__: str) -> str:
         """SEARCH/REPLACE 局部替换，写前做乐观锁检查。
+
+        Returns:
+            替换位置所在的节标题（全文无标题时为「文首」），供成功回执播报。
 
         Raises:
             StaleFileError: read 后文件被外部修改。
@@ -68,6 +71,7 @@ class FileEditor:
             )
         f.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
         self._last_read[name] = f.stat().st_mtime
+        return hits[0]
 
     def append(self, name: str, text: str) -> None:
         """文件末尾追加内容，写前做乐观锁检查。

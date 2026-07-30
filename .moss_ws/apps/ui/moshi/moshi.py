@@ -337,7 +337,7 @@ class Moshi:
             self.current_chapter = None
             self._refresh_glyph()
 
-    async def edit_file(self, name: str, *, text__) -> Observe | None:
+    async def edit_file(self, name: str, *, text__) -> Observe:
         """将屏上已确认的内容写入课程文件。
 
         - 课程已加载（【当前课程】不是"无"），否则返回"未加载课程，无法定位文件"。
@@ -347,6 +347,8 @@ class Moshi:
           的正文中逐字复制——它就是最新磁盘内容，写后自动刷新。
           仅两种情况先 read_file(name, for_edit=True)：改 frontmatter
           （<moshi_chapter> 不含文件头部 `---` 元数据）、改非当前章节的文件。
+        - **写入结果（成功回执或报错）下一轮才到达。** 本轮发出命令后不要宣称
+          "写完了/改好了"——等下一轮看到 ✅ 回执再播报改动点。
         - 返回"0 处/多处/在 read 后被外部修改"报错 → read_file(name, for_edit=True)
           刷新 → 下一轮重试。
         - text__ 只写屏上确认过的内容——不润色、不扩写、不补全。
@@ -370,13 +372,14 @@ class Moshi:
         if not self._editor:
             return Observe.new("尚未加载课程。请先 load_course。")
         try:
-            self._editor.edit(name, text__)
+            loc = self._editor.edit(name, text__)
         except StaleFileError as e:
             return Observe.new(f"未修改：{e}")
         except FileEditError as e:
             return Observe.new(f"未修改：{e}")
         await self._refresh_course()
-        return None
+        loc_label = loc if loc == "文首" else f"## {loc}"
+        return Observe.new(f"✅ 已写入 {name}：替换 1 处（位于 {loc_label}）。")
 
     async def read_file(self, name: str, for_edit: bool = False) -> Observe:
         """读取课程文件的当前磁盘内容。
@@ -384,6 +387,9 @@ class Moshi:
         当前章正文已在上下文 <moshi_chapter> 中，日常编辑不需要先读。
         本命令只用于三种情况：edit/extend 报错后刷新、读 frontmatter、
         读非当前章节的文件。
+
+        **返回内容下一轮才到达。** 发出本命令的这一轮你还没有读到任何内容——
+        不要在同一轮说"读到了/文件里写着…"，更不要编造文件内容。
 
         :param name: 文件名，取自【可编辑文件】清单中的文件名。
         :param for_edit: 为 True 时表示本次读取是为了下一轮写入（edit_file/extend_file/write_file），
@@ -400,17 +406,19 @@ class Moshi:
                 "## ⚠️ 这是写入前的读取，下一轮直接调用 edit_file/extend_file/write_file，"
                 "SEARCH 段从下方内容逐字复制。\n"
                 '不要分析、不要提建议、不要反问——用户让你改，你就改。\n'
-                "写完在屏上给一份改动点摘要（每处一行，不贴原文），嘴上一句收束。\n\n"
+                "写入回执（✅）到达后，再在屏上给改动点摘要（每处一行，不贴原文），嘴上一句收束。\n\n"
                 + text
             )
         return Observe.new(text)
 
-    async def extend_file(self, name: str, *, text__) -> Observe | None:
+    async def extend_file(self, name: str, *, text__) -> Observe:
         """在文件末尾追加内容。
 
         - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
         - 默认直接调用，不需要先 read_file。返回"在 read 后被外部修改"报错 →
           read_file(name, for_edit=True) 刷新 → 下一轮重试。
+        - **写入结果（成功回执或报错）下一轮才到达。** 本轮不要宣称"写完了"，
+          等下一轮看到 ✅ 回执再播报。
 
         :param name: 文件名，取自【可编辑文件】清单中的文件名。
         :param text__: 要追加的文本内容（纯文本，将在文件末尾新增一行）。
@@ -426,13 +434,15 @@ class Moshi:
         except FileEditError as e:
             return Observe.new(f"未修改：{e}")
         await self._refresh_course()
-        return None
+        return Observe.new(f"✅ 已追加到 {name} 末尾（{len(text__)} 字符）。")
 
-    async def write_file(self, name: str, *, text__) -> Observe | None:
+    async def write_file(self, name: str, *, text__) -> Observe:
         """整写覆盖课程文件。
 
         - 仅用于整文件重写场景（如新课脚手架生成完整正文）。日常局部修改请用 edit_file。
         - 用户确认后再调用。
+        - **写入结果（成功回执或报错）下一轮才到达。** 本轮不要宣称"写完了"，
+          等下一轮看到 ✅ 回执再播报。
 
         :param name: 文件名，取自【可编辑文件】清单中的文件名。
         :param text__: 新的文件全文（覆盖写入，非局部替换）。
@@ -444,7 +454,7 @@ class Moshi:
         except FileEditError as e:
             return Observe.new(f"未修改：{e}")
         await self._refresh_course()
-        return None
+        return Observe.new(f"✅ 已整写 {name}（全文 {len(text__)} 字符）。")
 
     async def next_chapter(self) -> Observe:
         """推进到下一章。"""
