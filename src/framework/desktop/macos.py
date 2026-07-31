@@ -57,6 +57,8 @@ class MacOSDesktopUI(DesktopUI):
                     index=i,
                     width=frame.size.width,
                     height=frame.size.height,
+                    frame_x=frame.origin.x,
+                    frame_y=to_top_left_y(frame.origin.y, frame.size.height),
                     avail_x=vis.origin.x,
                     avail_y=to_top_left_y(vis.origin.y, vis.size.height),
                     avail_width=vis.size.width,

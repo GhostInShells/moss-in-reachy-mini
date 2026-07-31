@@ -34,11 +34,18 @@ class WindowInfo:
 
 @dataclass
 class ScreenInfo:
-    """一块显示器。avail_* 是可用区域(排除菜单栏/Dock),top-left 坐标系。"""
+    """一块显示器。
+
+    frame_x/y 是屏幕完整区域左上角在全局坐标系中的位置（主屏左上角为原点）。
+    avail_* 是可用区域（排除菜单栏/Dock），同为全局坐标。
+    本屏局部坐标 = 全局坐标 - (frame_x, frame_y)。
+    """
 
     index: int
     width: float
     height: float
+    frame_x: float
+    frame_y: float
     avail_x: float
     avail_y: float
     avail_width: float

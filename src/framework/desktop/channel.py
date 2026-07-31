@@ -218,11 +218,23 @@ class DesktopChannel:
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
         return f"'{app}' {position}: {_fmt_win(win)} → {_fmt_frame(x, y, w, h)}"
 
-    async def set_frame(self, app: str, x: float, y: float, width: float, height: float):
+    async def set_frame(
+        self, app: str, x: float, y: float, width: float, height: float, screen: int = -1
+    ):
         """像素级移动+缩放目标主窗口(平滑动画)。坐标系:主屏左上角为原点。
 
         返回"旧 frame → 新 frame"的变更记录。撤销移动用 move_back。
+
+        :param screen: 目标屏幕序号,-1 = 全局坐标(主屏左上角原点,默认);
+            >=0 = x/y 相对该屏左上角(本屏局部坐标),内部自动换算为全局坐标。
         """
+        if screen >= 0:
+            screens = await asyncio.to_thread(self.ui.screens)
+            if screen >= len(screens):
+                raise RuntimeError(f"屏幕 {screen} 不存在,当前共 {len(screens)} 块")
+            s = screens[screen]
+            x = s.frame_x + x
+            y = s.frame_y + y
         pid = await asyncio.to_thread(self._resolve, app)
         win = await self._window_of(pid)
         self._remember(app, win)
@@ -301,10 +313,12 @@ class DesktopChannel:
                 if s.main
                 else f"screen {s.index}(位于主屏{screen_relation(s, main)})"
             )
+            local_x = s.avail_x - s.frame_x
+            local_y = s.avail_y - s.frame_y
             lines.append(
-                f"{tag}: {s.width:.0f}x{s.height:.0f}"
-                f"(可用区 x={s.avail_x:.0f} y={s.avail_y:.0f} "
-                f"{s.avail_width:.0f}x{s.avail_height:.0f})"
+                f"{tag}: {s.width:.0f}x{s.height:.0f}, "
+                f"可用区 x {local_x:.0f}~{local_x + s.avail_width:.0f}"
+                f" y {local_y:.0f}~{local_y + s.avail_height:.0f}"
             )
 
         moss = self._moss_windows()
@@ -313,17 +327,19 @@ class DesktopChannel:
         seen_registry: set[str] = set()
         for w in self.ui.windows():
             geo = f"({w.x:.0f},{w.y:.0f}) {w.width:.0f}x{w.height:.0f}"
+            on_screen = screen_at(w.x + w.width / 2, w.y + w.height / 2, screens)
+            screen_tag = f"[screen {on_screen.index}] " if on_screen else ""
             if w.pid in pid_to_fullname:
-                lines.append(f"- [moss:{pid_to_fullname[w.pid]}] {w.owner} {geo}")
+                lines.append(f"- [moss:{pid_to_fullname[w.pid]}] {w.owner} {screen_tag}{geo}")
                 continue
             entry = next(
                 (a for a in self.registry.values() if a.window_name in w.owner), None
             )
             if entry is not None:
                 seen_registry.add(entry.id)
-                lines.append(f"- [id:{entry.id}] {w.owner} {geo}")
+                lines.append(f"- [id:{entry.id}] {w.owner} {screen_tag}{geo}")
             else:
-                lines.append(f"- {w.owner} {geo} [未纳管,不可操作]")
+                lines.append(f"- {w.owner} {screen_tag}{geo} [未纳管,不可操作]")
 
         launchable = [
             f"{a.id}({a.window_name})"

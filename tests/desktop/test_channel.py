@@ -138,6 +138,7 @@ def _screen(index, x, y, w, h, main=False):
 
     return ScreenInfo(
         index=index, width=w, height=h,
+        frame_x=x, frame_y=y,
         avail_x=x, avail_y=y, avail_width=w, avail_height=h, main=main,
     )
 
