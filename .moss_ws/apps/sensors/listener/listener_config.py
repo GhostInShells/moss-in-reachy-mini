@@ -33,6 +33,18 @@ class ListenerConfig(ConfigType):
         default=5.0,
         description="静音防丢失兜底(秒)。持续静音超此阈值强制结束当前 utterance。",
     )
+    onset_rms_threshold: float = Field(
+        default=0.01,
+        ge=0.0,
+        description="能量 onset 归一化 RMS 阈值(0~1)。gate 开时 PCM 能量连续过阈即提前发 "
+        "kind=started(不等首个带字 ASR partial, 兑现 started=物理开口事件的契约)。"
+        "0=关闭, 回退到首 partial 才发 started。",
+    )
+    onset_min_ms: float = Field(
+        default=60.0,
+        ge=0.0,
+        description="能量 onset 防抖: 连续过阈达此时长(毫秒)才触发, 低于阈值即重置累计。",
+    )
     deliberate_mode: Literal["ptt", "always_open", "free_talk"] = Field(
         default="ptt",
         description="deliberate 判定模式: ptt=启动被动听/按住说话(隐私安全默认); "
