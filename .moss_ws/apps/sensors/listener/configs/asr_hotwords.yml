@@ -23,6 +23,7 @@ reachymini:
   - Reachy Mini
 moshi:
   - 备课
+  - 魔师
 home_layout:
   - 柱状图
   - 折线图
@@ -32,4 +33,3 @@ home_layout:
   - mermaid
   - reflex
   - ping
-  - 魔师

@@ -63,6 +63,21 @@ _SINGLE_CHAPTER = """# all
 单章正文MARK_DETAIL
 """
 
+_META_WITH_MATERIALS = """---
+description: {desc}
+---
+
+## 大纲
+
+一行大纲
+
+## 素材索引
+
+| 语义名 | locator | 说明 |
+|--------|---------|------|
+| 叶子图 | pil-image://materials/leaf.jpg | 开场主视觉 |
+"""
+
 _STATE_MD = {
     "default": "DISCIPLINE_DEFAULT",
     "authoring": "DISCIPLINE_AUTHORING",
@@ -71,10 +86,16 @@ _STATE_MD = {
 }
 
 
-def _seed_course(courses: Path, name: str, desc: str, chapters: dict[str, str]) -> None:
+def _seed_course(
+    courses: Path,
+    name: str,
+    desc: str,
+    chapters: dict[str, str],
+    meta: str | None = None,
+) -> None:
     cdir = courses / name
     cdir.mkdir(parents=True)
-    (cdir / COURSE_META_FILENAME).write_text(_META.format(desc=desc), encoding="utf-8")
+    (cdir / COURSE_META_FILENAME).write_text(meta or _META.format(desc=desc), encoding="utf-8")
     for filename, body in chapters.items():
         (cdir / filename).write_text(body, encoding="utf-8")
 
@@ -113,7 +134,12 @@ class _Harness:
 
 
 @asynccontextmanager
-async def moshi_harness(tmp_path: Path, *, multi_chapter: bool = False):
+async def moshi_harness(
+    tmp_path: Path,
+    *,
+    multi_chapter: bool = False,
+    meta_body: str | None = None,
+):
     courses = tmp_path / "moshi_courses"
     if multi_chapter:
         _seed_course(
@@ -122,9 +148,12 @@ async def moshi_harness(tmp_path: Path, *, multi_chapter: bool = False):
                 "01-a.md": "# a\n\n## s1\n\n第一章正文\n",
                 "02-b.md": "# b\n\n## s2\n\n第二章正文\n",
             },
+            meta=meta_body,
         )
     else:
-        _seed_course(courses, "show", "单章课程", {"01-all.md": _SINGLE_CHAPTER})
+        _seed_course(
+            courses, "show", "单章课程", {"01-all.md": _SINGLE_CHAPTER}, meta=meta_body
+        )
 
     states_dir = tmp_path / "states"
     states_dir.mkdir()
@@ -477,6 +506,118 @@ async def test_write_file_write_without_read_succeeds(tmp_path):
         await h.run('<moshi:write_file name="01-all.md">NO LOCK</moshi:write_file>')
         ctx = await h.context_text()
         assert "NO LOCK" in ctx
+
+
+# ── COURSE.md 课程元数据编辑 ──────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_editable_manifest_includes_course_meta(tmp_path):
+    # AC#1：<moshi_editable> 清单含 COURSE.md 条目，标注"课程元数据"。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        ctx = await h.context_text()
+        assert "COURSE.md" in ctx
+        assert "课程元数据" in ctx
+
+
+@pytest.mark.asyncio
+async def test_edit_course_meta_searches_from_overview_body(tmp_path):
+    # AC#2 + AC#3：SEARCH 从 <moshi_overview> 正文（素材索引表一行）逐字复制能一次
+    # 命中落盘；写后 context 的 <moshi_overview> 刷新显示改动内容（storage 重扫生效）。
+    async with moshi_harness(
+        tmp_path, meta_body=_META_WITH_MATERIALS.format(desc="单章课程")
+    ) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        # overview 正文含素材索引表行（【当前剧本】合成头在文件之外，不进 SEARCH）
+        ctx = await h.context_text()
+        assert "pil-image://materials/leaf.jpg" in ctx
+        result = await h.result(
+            '<moshi:edit_file name="COURSE.md">'
+            "<![CDATA[\n<<<<<<< SEARCH\n"
+            "| 叶子图 | pil-image://materials/leaf.jpg | 开场主视觉 |\n"
+            "=======\n"
+            "| 叶子图 | pil-image://materials/leaf.jpg | 开场主视觉 · 已定稿 |\n"
+            ">>>>>>> REPLACE\n]]>"
+            "</moshi:edit_file>"
+        )
+        assert "✅ 已写入 COURSE.md" in result
+        # 磁盘已落盘
+        disk = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
+        assert "开场主视觉 · 已定稿" in disk
+        # 写后 context 刷新（<moshi_overview> 重扫生效）
+        ctx2 = await h.context_text()
+        assert "开场主视觉 · 已定稿" in ctx2
+
+
+@pytest.mark.asyncio
+async def test_read_course_meta_returns_full_content(tmp_path):
+    # AC#1：read_file 接受 COURSE.md，返回含 frontmatter 的全文供 SEARCH 逐字复制。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        result = await h.result('<moshi:read_file name="COURSE.md"/>')
+        assert "description: 单章课程" in result
+        assert "一行大纲" in result
+
+
+@pytest.mark.asyncio
+async def test_edit_course_meta_corrupt_frontmatter_rejected(tmp_path):
+    # AC#5：COURSE.md 写盘被预检拦下——REPLACE 把 frontmatter 改成坏 YAML 时拒写且报错明确。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        before = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
+        result = await h.result(
+            '<moshi:edit_file name="COURSE.md">'
+            "<![CDATA[\n<<<<<<< SEARCH\n"
+            "description: 单章课程\n"
+            "=======\n"
+            "description: : :\n"
+            ">>>>>>> REPLACE\n]]>"
+            "</moshi:edit_file>"
+        )
+        assert "未修改" in result
+        assert "frontmatter" in result
+        # 磁盘未变
+        after = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
+        assert after == before
+
+
+@pytest.mark.asyncio
+async def test_write_course_meta_empty_description_rejected(tmp_path):
+    # AC#5：整写 COURSE.md 缺 description 被预检拒写且报错明确，磁盘不变。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        before = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
+        result = await h.result(
+            '<moshi:write_file name="COURSE.md">'
+            "<![CDATA[\n---\ntitle: x\n---\nbody\n]]>"
+            "</moshi:write_file>"
+        )
+        assert "未修改" in result
+        assert "description" in result
+        after = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
+        assert after == before
+
+
+@pytest.mark.asyncio
+async def test_write_course_meta_with_description_succeeds(tmp_path):
+    # 整写 COURSE.md 保留非空 description → 预检放行，落盘并刷新 overview。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        result = await h.result(
+            '<moshi:write_file name="COURSE.md">'
+            "<![CDATA[\n---\ndescription: 整写课程\n---\n\n## 大纲\n\n整写大纲\n]]>"
+            "</moshi:write_file>"
+        )
+        assert "✅ 已整写 COURSE.md" in result
+        ctx = await h.context_text()
+        assert "整写大纲" in ctx
 
 
 # ── 乐观锁 ───────────────────────────────────────────────────────────────
