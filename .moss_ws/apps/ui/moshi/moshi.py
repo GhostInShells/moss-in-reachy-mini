@@ -68,7 +68,8 @@ class Moshi:
         channel = PyChannel(
             name="moshi",
             description=(
-                "moshi 导演 app——课堂状态机 + 课程剧情两轴。"
+                "moshi 导演 app——「魔师」（会魔法的老师）是它的中文别名，人类称「魔师」即指它。"
+                "课堂状态机 + 课程剧情两轴。"
                 "行为纪律由当前状态注入（moshi_state），口令与出口见其中的出口表。"
             ),
         )
