@@ -91,7 +91,7 @@ html.home-focused .home-root::after {
   isolation: isolate;
 }
 /* 焦点窗比基底更透一档:底色减淡 + blur 减半,让常驻星河/轨道真正透进来
-   (辅点卡浮在星河密集区,保持基底浊度以保内容可读) */
+   (浮卡浮在星河密集区,保持基底浊度以保内容可读) */
 .glass-win.focus-win {
   background: rgba(14, 16, 34, 0.35);
   -webkit-backdrop-filter: blur(8px) saturate(1.2);
@@ -206,8 +206,8 @@ html.home-focused .home-root::after {
   box-shadow: 0 0 10px rgba(88, 245, 200, 0.65);
 }
 
-/* ── 焦点区（焦点大窗居中 + 辅点窗绝对定位散布）── */
-/* 焦点区本身放行点击穿透:轨道常驻,空白处点击落到底下 chip;实体窗/辅点各自收回 */
+/* ── 焦点区（焦点大窗居中 + 浮卡绝对定位散布）── */
+/* 焦点区本身放行点击穿透:轨道常驻,空白处点击落到底下 chip;实体窗/浮卡各自收回 */
 .home-focus-area {
   position: absolute;
   inset: 0;
@@ -219,7 +219,7 @@ html.home-focused .home-root::after {
 }
 .focus-slot {
   pointer-events: auto;
-  /* 舞台压在卫星层之上:卫星是背景陪衬,与 web 常驻层(z4 盖顶)深度语义一致 */
+  /* 舞台压在浮卡层之上:浮卡是背景陪衬,与 web 常驻层(z4 盖顶)深度语义一致 */
   position: relative;
   z-index: 2;
 }
@@ -240,7 +240,7 @@ html.home-focused .home-root::after {
   align-items: center;
   gap: 20px;
 }
-/* 空台(浮卡在场但无舞台窗):收拢成心核附近的虚位,卫星环着心核浮 */
+/* 空台(浮卡在场但无舞台窗):收拢成心核附近的虚位,浮卡环着心核浮 */
 .focus-slot[data-stage-count="0"] {
   width: 40vmin;
   height: 40vmin;
@@ -255,21 +255,6 @@ html.home-focused .home-root::after {
 .focus-slot[data-stage-count="3"],
 .focus-slot[data-stage-count="4"] {
   --ch: calc(min(84vh, 880px) / 2 - 10px);
-}
-/* 有卫星在场:舞台上限收一档,给环带留呼吸空间——
-   堆叠只许边边角角,不许盖住卫星内容(用户拍板) */
-.focus-slot[data-has-aux="1"] {
-  --cw: min(1180px, 68vw);
-  --ch: min(64vh, 720px);
-}
-.focus-slot[data-has-aux="1"][data-stage-count="2"],
-.focus-slot[data-has-aux="1"][data-stage-count="3"],
-.focus-slot[data-has-aux="1"][data-stage-count="4"] {
-  --cw: calc(min(1320px, 84vw) / 2 - 10px);
-}
-.focus-slot[data-has-aux="1"][data-stage-count="3"],
-.focus-slot[data-has-aux="1"][data-stage-count="4"] {
-  --ch: calc(min(74vh, 760px) / 2 - 10px);
 }
 /* 舞台格:固定几何的容器,窗在格内居中(窗贴内容时格的余量不显形) */
 .stage-cell {
@@ -445,7 +430,7 @@ html.home-focused .home-root::after {
   white-space: nowrap;
 }
 
-/* 辅点网页预览座位:固定高度,真 iframe 由常驻层贴上来,只读不可交互 */
+/* 浮卡网页预览座位:固定高度,真 iframe 由常驻层贴上来,只读不可交互 */
 .aux-web {
   position: relative;
   width: 100%;
@@ -475,7 +460,7 @@ html.home-focused .home-root::after {
 }
 .web-frame.wf-aux {
   border-radius: 12px;
-  pointer-events: none;          /* 只读预览:点击穿透到辅点卡 */
+  pointer-events: none;          /* 只读预览:点击穿透到浮卡 */
   box-shadow: 0 8px 24px rgba(0, 0, 5, 0.45);
 }
 .wf-iframe {
@@ -553,7 +538,7 @@ html.home-focused .home-root::after {
 .aux-blocked-glyph { width: 26px; height: 26px; color: rgba(200, 207, 248, 0.6); }
 .aux-blocked-glyph svg { width: 100%; height: 100%; }
 
-/* ── 辅点窗散布层（JS 每帧定位 .aux-slot）── */
+/* ── 浮卡散布层（JS 每帧定位 .aux-slot）── */
 .home-aux-layer {
   position: absolute;
   inset: 0;
@@ -579,7 +564,7 @@ html.home-focused .home-root::after {
   padding: 16px;
   cursor: pointer;
   transition: border-color 0.25s, box-shadow 0.25s;
-  /* 去 backdrop-filter blur:辅点卡面积小,位置偏,
+  /* 去 backdrop-filter blur:浮卡面积小,位置偏,
      blur 的 GPU 开销与数量成正比(每卡一个独立合成层);
      改不透明底色伪毛玻璃,视觉差异不可感知 */
   -webkit-backdrop-filter: none;
@@ -617,7 +602,7 @@ html.home-focused .home-root::after {
   border-radius: 12px;
   box-shadow: 0 8px 24px rgba(0, 0, 5, 0.45);
 }
-/* 辅点视频预览:静音自动播放,点击穿透到卡片触发聚焦 */
+/* 浮卡视频预览:静音自动播放,点击穿透到卡片触发聚焦 */
 .aux-video {
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -632,7 +617,7 @@ html.home-focused .home-root::after {
 .aux-video-glyph svg { width: 100%; height: 100%; }
 .aux-hint { font-size: 12px; color: rgba(170, 178, 225, 0.6); }
 
-/* 辅点结构图:截取上部渐隐示意「还有更多」,同 aux-clamp 模式 */
+/* 浮卡结构图:截取上部渐隐示意「还有更多」,同 aux-clamp 模式 */
 .aux-diagram {
   max-height: 220px;
   overflow: hidden;
@@ -641,14 +626,14 @@ html.home-focused .home-root::after {
   pointer-events: none;
 }
 .aux-diagram svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
-/* 辅点数据图:固定高度小图(覆盖 .chart-body 的 100%) */
+/* 浮卡数据图:固定高度小图(覆盖 .chart-body 的 100%) */
 .aux-chart {
   width: 100%;
   height: 170px;
   pointer-events: none;
 }
 
-/* 辅点文件夹卡:紧凑条目网格,溢出用渐隐示意「还有更多」 */
+/* 浮卡文件夹卡:紧凑条目网格,溢出用渐隐示意「还有更多」 */
 .aux-folder-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -724,7 +709,7 @@ html.home-focused .home-root::after {
   letter-spacing: 0.32em;
   color: rgba(180, 188, 235, 0.65);
 }
-/* 辅点卡里的倒计时:同一走字逻辑,尺寸收敛到卡片内 */
+/* 浮卡里的倒计时:同一走字逻辑,尺寸收敛到卡片内 */
 .aux-timer {
   display: flex;
   flex-direction: column;
