@@ -1,4 +1,4 @@
-"""Home 组件构建器 —— 顶栏、轨道、毛玻璃窗、焦点区、辅点卡。
+"""Home 组件构建器 —— 顶栏、轨道、毛玻璃窗、焦点区、浮卡。
 
 全部是接收 layout state 类(cls)的纯构建函数,自身不持有状态。
 """
@@ -200,7 +200,7 @@ def web_layer(cls) -> rx.Component:
     """常驻 web iframe 层:与焦点/全景无关地一直挂载。
 
     iframe 重载只有两个浏览器级触发点——卸载与换父。此层保证两者都不发生:
-    焦点窗/辅点卡只渲染空座位([data-web-seat]),orb.js 每帧把容器
+    焦点窗/浮卡只渲染空座位([data-web-seat]),orb.js 每帧把容器
     translate/resize 到座位几何;找不到座位(全景/拒嵌/隐藏)则 visibility 隐藏。
     """
     return rx.box(
@@ -266,7 +266,7 @@ def _panel_body(cls, item) -> rx.Component:
 
 def _timer_body(cls) -> rx.Component:
     # JS 驱动(deadline 制走字):data-timer 桥值变化时重置,归零脉冲。
-    # 显示元素用 data 属性寻址(非 id):焦点窗与辅点卡都可承载,tickTimer 全量刷。
+    # 显示元素用 data 属性寻址(非 id):焦点窗与浮卡都可承载,tickTimer 全量刷。
     return rx.box(
         rx.text("--:--", class_name="timer-display", custom_attrs={"data-timer-display": "1"}),
         rx.text("", class_name="timer-label", custom_attrs={"data-timer-label": "1"}),
@@ -299,7 +299,7 @@ def _stage_cell(cls, item) -> rx.Component:
 
 
 def _aux_card(cls, item) -> rx.Component:
-    """辅点小窗:一个非焦点内容实例,纯内容无头部——点击聚焦,关闭由 AI 命令驱动。
+    """浮卡:一个非焦点内容实例,纯内容无头部——点击聚焦,关闭由 AI 命令驱动。
     外层槽由 JS 定位,内层卡做入场动画。"""
     return rx.box(
         rx.box(
@@ -319,7 +319,7 @@ def _aux_card(cls, item) -> rx.Component:
                     ),
                     (
                         "diagram",
-                        # 辅点也走同一套 tickDiagram 渲染,尺寸由 CSS clamp
+                        # 浮卡也走同一套 tickDiagram 渲染,尺寸由 CSS clamp
                         rx.box(
                             rx.box(class_name="diagram-svg"),
                             class_name="aux-diagram",
@@ -335,7 +335,7 @@ def _aux_card(cls, item) -> rx.Component:
                     ),
                     (
                         "video",
-                        # 内容即界面:辅点直接播放静音预览(pointer-events 关掉,
+                        # 内容即界面:浮卡直接播放静音预览(pointer-events 关掉,
                         # 点击落在卡片上触发聚焦),聚焦后主窗有声播放
                         rx.box(
                             rx.video(
@@ -457,11 +457,10 @@ def focus_area(cls) -> rx.Component:
             class_name="focus-slot",
             custom_attrs={
                 "data-stage-count": cls.stage_count.to_string(),
-                "data-has-aux": cls.has_aux,
             },
         ),
         rx.box(
-            # 浮卡在前:占稳槽位 0(右上),卫星增减不挪它(空间记忆)
+            # 浮卡在前:占稳槽位 0(右上),浮卡增减不挪它(空间记忆)
             rx.foreach(cls.float_panes, lambda item: _aux_card(cls, item)),
             rx.cond(
                 cls.stage_count > 0,

@@ -1,6 +1,7 @@
 ---
 title: {title}
 description: {description}
+status: draft
 ---
 
 # {title}

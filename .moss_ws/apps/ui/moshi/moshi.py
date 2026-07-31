@@ -210,6 +210,30 @@ class Moshi:
             detail = f"第{self._chapter_pos(chap)}章「{chap.title}」\n\n{body.strip()}"
         return Message.new("moshi_chapter").with_content(detail)
 
+    async def _chapters_index(self) -> Message | None:
+        if not self.current_course or len(self.current_course.chapters) <= 1:
+            return None
+        lines = []
+        for ch in self.current_course.chapters:
+            pos = self._chapter_pos(ch)
+            glyph = self._status_glyph(ch.status)
+            desc = ch.description or ""
+            if desc:
+                lines.append(f"  {glyph} 第{pos}章「{ch.title}」 — {desc}")
+            else:
+                lines.append(f"  {glyph} 第{pos}章「{ch.title}」")
+        return Message.new("moshi_chapters_index").with_content(
+            "【全部章节】\n" + "\n".join(lines)
+        )
+
+    @staticmethod
+    def _status_glyph(status: str) -> str:
+        if status == "completed":
+            return "✓"
+        if status == "draft":
+            return "◇"
+        return "✎"
+
     def _editable_manifest(self) -> Message:
         lines = []
         for ch in self.current_course.chapters:
@@ -259,6 +283,8 @@ class Moshi:
         msgs = [self._state_discipline("authoring")]
         if self.current_course:
             msgs.append(await self._overview())
+            if (idx := await self._chapters_index()) is not None:
+                msgs.append(idx)
             if (d := await self._detail()) is not None:
                 msgs.append(d)
             msgs.append(self._editable_manifest())

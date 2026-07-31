@@ -7,11 +7,13 @@ status: stable
 
 Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:命令名 .../>`
 
+舞台内容居中展示;其余内容以浮卡形式散布在舞台周围。
+
 ## 注意力与编排
 
 体量三级决定入台行为:
 - **舞台级**: video, web_url — 独占大窗
-- **并列级**: text, image, diagram, chart, folder, agenda — 2~4 窗自动平铺,其余为卫星窗
+- **并列级**: text, image, diagram, chart, folder, agenda — 2~4 窗自动平铺,其余为浮卡
 - **悬浮级**: note, timer, float_panel — 永不进舞台,浮卡常驻
 
 焦点自动推导: 新内容等级≥当前焦点即上台;舞台级到场必抢台;并列级不打断舞台级。
@@ -23,7 +25,7 @@ Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:命令名 .../>`
 窗口闪跳(pulse)或柔光(glow),几秒后自动消退,不改焦点/布局/boost。
 - `<apps.ui_reflex:set_ping t="text:0"/>` pulse: 弹跳两下,默认模式
 - `<apps.ui_reflex:set_ping t="chart:0 glow"/>` glow: 柔和呼吸光
-- 卫星窗(未上台窗口)同样生效;重复同值重发也触发
+- 浮卡(未上台窗口)同样生效;重复同值重发也触发
 - 适用: 指出某窗口但不切焦点、新内容到齐提醒查看、依次引导视线
 - 不适用: 需要用户仔细看 → 用 focus; 需要持续强调 → 用 boost
 

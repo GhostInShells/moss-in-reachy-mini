@@ -9,8 +9,8 @@
   几何上从球的上缘外侧经过,永远不被真正遮挡。
   canvas 里画同参数的椭圆轨道线,后段被球体遮住、前段明亮——3D 感由轨道线承担。
 - 有焦点时,焦点窗以毛玻璃大窗居于屏幕正中(与心核同心),
-  其余内容实例成为辅点小窗,环绕焦点窗按「槽位 + 种子抖动」散布——
-  永不重叠、带缓慢漂浮,同一实例的位置稳定(空间记忆)。
+  其余内容实例成为浮卡,环绕焦点窗散布。
+  
 
 内容模型(内容即实例):
 - 每类内容一个列表字段(texts / images / videos / web_urls),
@@ -27,9 +27,9 @@
   活跃即常驻浮卡——全景态也浮着,不需要焦点。
 - focus 是唯一存储的注意力指针,舞台构成由纯函数推导(_stage_ids):
   焦点实例上台;tile 焦点时按 arrival 最近的同级实例补足平铺;
-  其余内容实例降为卫星辅点。
+  其余内容实例降为浮卡。
 - 内容冒头按等级:新实例等级 ≥ 焦点所在等级才抢焦点(视频到场抢台,
-  文本在视频台下进场即卫星);实例被删除后焦点钳到同类末尾,
+  文本在视频台下到场即浮卡);实例被删除后焦点钳到同类末尾,
   同类清空则按 arrival 晋升最近实例(浮卡永不晋升)。
 - boost 是实例级 override(AI 语义命令「放大/并排」):1 个实例 id
   独占舞台,2 个空格分隔并排分屏,清空恢复纯推导;失效 id 自动清理。
@@ -291,7 +291,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
             return []
         if tier == "stage":
             return [self.focus]
-        # tile:焦点 + 按 arrival 最近的其他 tile 实例,补足 TILE_CAP(溢出者即卫星)
+        # tile:焦点 + 按 arrival 最近的其他 tile 实例,补足 TILE_CAP(溢出者即浮卡)
         chosen = {self.focus}
         for iid in reversed(self.arrival):
             if len(chosen) >= TILE_CAP:
@@ -342,7 +342,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         return len(self._stage_ids())
 
     # ── 常驻 web iframe 层(seat 模式)──
-    # iframe 永不卸载/换父(那是仅有的两个浏览器重载触发点):焦点窗/辅点卡只
+    # iframe 永不卸载/换父(那是仅有的两个浏览器重载触发点):焦点窗/浮卡只
     # 渲染空座位,iframe 全部住在常驻层里,由 orb.js 每帧贴到座位几何上。
     def _web_slots(self) -> list[WebSlot]:
         return [
@@ -371,7 +371,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         ]
 
     def _aux_panes(self) -> list[AuxItem]:
-        """降级卫星 = 非舞台的内容实例(悬浮级另走 float_panes,永不在此)。"""
+        """浮卡 = 非舞台的内容实例(悬浮级另走 float_panes,永不在此)。"""
         labels = {p.id: p.label for p in self.panes}
         on_stage = set(self._stage_ids())
         items = []
@@ -435,14 +435,6 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
     @rx.var(deps=_SCENE_DEPS)
     def float_panes(self) -> list[AuxItem]:
         return self._float_panes()
-
-    def _has_aux(self) -> str:
-        """有卫星在场("1"/""):舞台上限收一档,给环带留呼吸空间。"""
-        return "1" if (self._aux_panes() or self._float_panes()) else ""
-
-    @rx.var(deps=_SCENE_DEPS)
-    def has_aux(self) -> str:
-        return self._has_aux()
 
     # ── LayoutMixin 覆写:通用 reducer 之后做跨字段联动 ──
     def apply_event(self, event: EventModel) -> None:
@@ -545,7 +537,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         """内容冒头 + 焦点修复。直接改 self,快照由事后全量投影同步。
 
         - 冒头按等级:新内容实例到达(AppendEvent),其体量等级 ≥ 焦点所在
-          等级才抢焦点(视频到场抢台;文本在视频台下进场即卫星)。
+          等级才抢焦点(视频到场抢台;文本在视频台下到场即浮卡)。
         - 修复:焦点实例被删(remove/pop/clear)后索引悬空,
           钳到同类末尾实例;同类清空则按 arrival 晋升最近实例,
           没有才回全景。

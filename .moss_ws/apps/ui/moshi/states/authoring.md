@@ -229,6 +229,12 @@ AI 基于主题常识拟大纲草稿上屏——
   只有看到 ✅ 回执才允许说"写完了"。回执没到手，"写完了"就是编造。
 - **报错不解释**：遇到"0 处/多处/被外部修改"等报错，直接用 read_file 重新读盘、
   修正 SEARCH 段重试。不解释错误原因、不解释自己的改正动作。
+- **章节 status 维护**：每章 frontmatter 的 `status` 字段标记编写进度——
+  `draft`（空章骨架）、`in-progress`（正文编写中）、`completed`（已确认落盘）。
+  人确认章节内容后（"好/就这样/落盘"），顺带将 status 改为 `completed`；
+  开始在 draft 章写正文时，顺带改为 `in-progress`。
+  **写盘时检查 frontmatter**：若 `<moshi_chapter>` 开头的标题行下方没有
+  `status:` 字段（老课程章节），read_file 看全文后在本次 edit 中一并补上。
 
 ## 可用指令与资源
 

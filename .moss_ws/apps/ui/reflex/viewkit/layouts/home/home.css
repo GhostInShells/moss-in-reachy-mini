@@ -579,6 +579,11 @@ html.home-focused .home-root::after {
   padding: 16px;
   cursor: pointer;
   transition: border-color 0.25s, box-shadow 0.25s;
+  /* 去 backdrop-filter blur:辅点卡面积小,位置偏,
+     blur 的 GPU 开销与数量成正比(每卡一个独立合成层);
+     改不透明底色伪毛玻璃,视觉差异不可感知 */
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 .aux-card:hover {
   border-color: rgba(140, 160, 255, 0.45);

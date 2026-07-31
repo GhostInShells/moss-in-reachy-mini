@@ -124,6 +124,9 @@ class ChapterMeta(BaseModel):
         章节标识符，取文件名 stem（如 01-detail），不读 frontmatter。
     title / description:
         来自 frontmatter，均有文件名回退，零 frontmatter 章节也能入册。
+    status:
+        章节状态：draft（空章节）/ in-progress（有内容未确认）/ completed（确认落盘）。
+        来自 frontmatter；缺失时默认为 in-progress（向前兼容老课程）。
     body:
         剥离 frontmatter 后的 markdown 正文。
 
@@ -133,6 +136,7 @@ class ChapterMeta(BaseModel):
     id: str = Field(default="")
     title: str = Field(default="")
     description: str = Field(default="")
+    status: str = Field(default="")
     body: str = Field(default="")
     model_config = {"extra": "allow"}
 
@@ -480,6 +484,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             ch_id = ch_file.stem
             ch_title = ch_fm.get("title") or ch_file.stem
             ch_description = ch_fm.get("description") or ""
+            ch_status = ch_fm.get("status") or "in-progress"
 
             ch_path = f"{course_name}/{ch_file.name}"
 
@@ -487,6 +492,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
                 id=ch_id,
                 title=ch_title,
                 description=ch_description,
+                status=ch_status,
                 body=ch_body,
             ))
             # 为 get(chapter_path) 兼容：注册轻量条目到 _by_path 和 _file_paths

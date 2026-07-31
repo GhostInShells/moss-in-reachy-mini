@@ -16,7 +16,7 @@ WEB_BLOCKED_PREFIX = "blocked://"
 
 # 体量等级:占地大小的内在属性(与「醒目程度」正交,后者归瞬时强调机制)
 TIER_RANK = {"stage": 2, "tile": 1, "float": 0}
-# 并列级共享舞台的平铺上限(3 窗上二下一、4 窗 2×2),溢出时最旧的降卫星
+# 并列级共享舞台的平铺上限(3 窗上二下一、4 窗 2×2),溢出时最旧的降为浮卡
 TILE_CAP = 4
 
 
@@ -61,7 +61,7 @@ class ChipView(BaseModel):
 
 
 class AuxItem(BaseModel):
-    """辅点窗视图:一个非焦点的内容实例(推导,不存储)。"""
+    """浮卡视图:一个非焦点的内容实例(推导,不存储)。"""
 
     id: str  # "kind:index"
     kind: str
@@ -73,7 +73,7 @@ class AuxItem(BaseModel):
     blocked: bool = False  # web 实例:站点拒绝内嵌
     folder_path: str = ""
     folder_missing: bool = False
-    folder_entries: list[FolderEntry] = []  # 辅点卡截取前几条,非全量
+    folder_entries: list[FolderEntry] = []  # 浮卡截取前几条,非全量
 
 
 class WebSlot(BaseModel):
@@ -143,8 +143,8 @@ DEFAULT_PANES = [
     PaneSpec(id="note", label="便签", kind="note", tier="float"),
 ]
 
-# pane 类型 id → 承载内容实例的 list 字段;冒头/角标/辅点全部由这张表推导
-# (panel 类 pane 与 timer 无内容列表,不在此表:永不产生辅点,shrink 即收回轨道)
+# pane 类型 id → 承载内容实例的 list 字段;冒头/角标全部由这张表推导
+# (panel 类 pane 与 timer 无内容列表,不在此表:永不产生浮卡,shrink 即收回轨道)
 PANE_CONTENT_FIELDS = {
     "text": "texts",
     "image": "images",

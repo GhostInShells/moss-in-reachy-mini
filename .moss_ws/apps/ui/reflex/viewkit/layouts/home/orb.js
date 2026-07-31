@@ -11,14 +11,14 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 40;
+  var VER = 42;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
 
   // ── 焦点窗弹出起点 ──
   // 统一从「焦点 pane 的 icon 实时位置」推导，点击与自动冒头走同一条路：
-  // layoutOrbit 每帧记录各 chip 屏幕坐标；辅点卡点击另记点击位置（此时轨道已隐藏）。
+  // layoutOrbit 每帧记录各 chip 屏幕坐标；浮卡点击另记点击位置（此时轨道已隐藏）。
   // win-pop 元素挂载瞬间（MutationObserver，先于首帧绘制）把起点写入 CSS 变量。
   var CHIP_POS = {};
   if (window.__mossPopClick) document.removeEventListener('click', window.__mossPopClick, true);
@@ -213,9 +213,8 @@
     }
   }
 
-  // 帧率节流：MacBook Air 集成 GPU 撑不住 60fps Canvas 全量重绘，
-  // 降到 ~30fps（33ms 间隔）对星河动画几乎看不出差异。
-  var FRAME_MS = 33;
+  // rAF 原生帧率驱动：不再做全局节流。重活（tickDiagram/tickChart/tickPanel）
+  // 已移入独立的 slowTick interval，不跟 Canvas 绘制争抢单帧预算。
   function frame(now) {
     if (window.__mossHomeOrbVer !== myVer) return;
     // 同一帧的重复回调只跑一个且不再排队：watchdog 补挂多余循环时在此自然衰减回单循环
@@ -223,9 +222,6 @@
     window.__mossHomeOrbLastNow = now;
     requestAnimationFrame(frame);
     window.__mossHomeOrbTick = Date.now();
-    // 帧率节流：距上次绘制不足 FRAME_MS 时只续期 rAF、不绘制
-    if (now - (window.__mossHomeOrbLastDraw || 0) < FRAME_MS) return;
-    window.__mossHomeOrbLastDraw = now;
     // 单帧绘制异常不许杀死循环（rAF 已重排队，下一帧重试）
     var _t0 = performance.now();
     try { drawFrame(now); } catch (e) {}
@@ -318,7 +314,7 @@
     ctx.fillRect(0, 0, W, H);
 
     // ── 后段：被球体遮住的部分先画 ──
-    ctx.globalCompositeOperation = 'lighter';
+    // ctx.globalCompositeOperation = 'lighter';  -- 试验:换默认 source-over 省 GPU
     if (orbitEl) {
       ringPass(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.a, 1.0, 0.16, false);
       ringComets(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.c, t, false, 3, 0.14);
@@ -328,14 +324,14 @@
     ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.30 + pulse * 0.2, false);
     ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.20, false);
     ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, false, 2, 1);
-    ctx.globalCompositeOperation = 'source-over';
+    // ctx.globalCompositeOperation = 'source-over';
     drawDust(ctx, cx, cy, R, t, dt, false);
 
     // ── 球体 ──
     var wob = cur.wobble * (0.6 + pulse * 0.8);
 
     // 外层柔膜（加色混合、反相扰动）
-    ctx.globalCompositeOperation = 'lighter';
+    // ctx.globalCompositeOperation = 'lighter';  -- 试验:换默认 source-over 省 GPU
     ctx.beginPath();
     var STEPS = 60;
     for (var s = 0; s <= STEPS; s++) {
@@ -350,7 +346,7 @@
     ctx.closePath();
     ctx.fillStyle = rgba(cur.b, 0.16 + pulse * 0.08);
     ctx.fill();
-    ctx.globalCompositeOperation = 'source-over';
+    // ctx.globalCompositeOperation = 'source-over';
 
     // 主膜：多重正弦扰动的闭合曲线
     ctx.beginPath();
@@ -375,7 +371,7 @@
     ctx.strokeStyle = rgba(cur.a, 0.5 + pulse * 0.3);
     ctx.stroke();
 
-    ctx.globalCompositeOperation = 'lighter';
+    // ctx.globalCompositeOperation = 'lighter';  -- 试验:换默认 source-over 省 GPU
 
     // 内部能量丝：从核心涌向膜面的弧线，数量/亮度随 mood 与 pulse
     var na = Math.max(1, cur.fil | 0);
@@ -418,11 +414,11 @@
     ctx.lineWidth = 2.2;
     ctx.strokeStyle = rgba(cur.c, 0.16 + pulse * 0.18);
     ctx.stroke();
-    ctx.globalCompositeOperation = 'source-over';
+    // ctx.globalCompositeOperation = 'source-over';
 
     // ── 前段 ──
     drawDust(ctx, cx, cy, R, t, dt, true);
-    ctx.globalCompositeOperation = 'lighter';
+    // ctx.globalCompositeOperation = 'lighter';  -- 试验:换默认 source-over 省 GPU
     ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.42 + pulse * 0.25, true);
     ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.28, true);
     ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, true, 2, 1);
@@ -455,7 +451,7 @@
       ctx.strokeStyle = rgba(cur.c, 0.5 * s3.life);
       ctx.stroke();
     }
-    ctx.globalCompositeOperation = 'source-over';
+    // ctx.globalCompositeOperation = 'source-over';
 
     ctx.globalAlpha = 1;
 
@@ -477,15 +473,9 @@
     layoutWebFrames();
     wireWebLoading();
     tickClock();
-    tickPanel();
     tickTimer();
     tickScroll();
     tickPing();
-    tickDiagram();
-    tickChart();
-    tickChartAction();
-    // 动态帧率:idle 且无焦点时降到 ~15fps,心核慢速呼吸无需 30fps
-    FRAME_MS = (mood === 'idle' && !focused) ? 66 : 33;
   }
 
   function _tickPerf() {
@@ -595,7 +585,7 @@
       }
       window.__mossHomeTimer = st;
     }
-    // data 属性寻址:焦点窗与辅点卡的显示元素全量刷(同一时刻可能各有一份)
+    // data 属性寻址:焦点窗与浮卡的显示元素全量刷(同一时刻可能各有一份)
     var disps = document.querySelectorAll('[data-timer-display]');
     if (!disps.length) return;
     var labs = document.querySelectorAll('[data-timer-label]');
@@ -740,19 +730,19 @@
           startOnLoad: false,
           theme: 'dark',
           fontFamily: FONT,
-          fontSize: 32,
+          fontSize: 28,
           // gantt 少行时天然扁,调大条高/字号让 intrinsic 比例不至于razor-thin
           gantt: { barHeight: 26, barGap: 8, topPadding: 44, leftPadding: 96, fontSize: 14, sectionFontSize: 14 },
-          // flowchart:间距与 32px 字号成比例;wrappingWidth 放宽让节点横向舒展,
+          // flowchart:间距与 28px 字号成比例;wrappingWidth 放宽让节点横向舒展,
           // 避免长标签折成窄高条、整图竖长后被格高等比压小
-          flowchart: { nodeSpacing: 34, rankSpacing: 44, padding: 12, wrappingWidth: 340 },
+          flowchart: { nodeSpacing: 50, rankSpacing: 60, padding: 18, wrappingWidth: 420 },
           themeVariables: {
             darkMode: true,
             background: 'transparent',
             fontFamily: FONT,
             // 必须带单位:纯数字生成非法 CSS `font-size:24` 被浏览器忽略,
             // flowchart 等按 themeVariables 取字号的图会退回 16px 默认值
-            fontSize: '32px',
+            fontSize: '28px',
             primaryColor: '#4a57b8',
             primaryTextColor: '#f2f4ff',
             primaryBorderColor: '#8c9aff',
@@ -1088,7 +1078,7 @@
   }
 
   // ── 常驻 web 层贴座位：iframe 永不卸载/换父（那是仅有的两个浏览器重载触发点）──
-  // 焦点窗/辅点卡只渲染空座位 [data-web-seat]，此处每帧把 #home-web-layer 里的
+  // 焦点窗/浮卡只渲染空座位 [data-web-seat]，此处每帧把 #home-web-layer 里的
   // 容器 translate/resize 到座位几何上；找不到座位（全景/拒嵌）→ visibility 隐藏。
   // 座位换位置（焦点切换）只是容器移动 + iframe 重排缩放，页面绝不重载。
   // 内部按固定设计宽排版、整体缩放到座位宽：页面横向撑满、只留纵向滚动
@@ -1187,7 +1177,7 @@
       }
     }
   }
-  // ── 辅点窗散布：舞台外围椭圆环带按角度分布 + 实例种子抖动 + 缓慢漂浮 ──
+  // ── 浮卡散布：舞台外围椭圆环带按角度分布 + 实例种子抖动 + 缓慢漂浮 ──
   // 四角/上/下/左右全用（底部输入条是开发临时物，不留白）；角度槽位按 DOM
   // 顺序指派、同一实例位置稳定（空间记忆）；堆叠可接受（用户拍板），
   // 超出槽位数绕圈复用，靠种子抖动与圈间错位自然散开。
@@ -1217,12 +1207,12 @@
         fx0 = fr.left; fx1 = fr.right; fy0 = fr.top; fy1 = fr.bottom;
       }
     }
-    var M = 40;                          // 舞台与辅点窗的间距
+    var M = 80;                          // 舞台与浮卡的间距
     var CW = 360;                        // 卡片兜底宽度（实宽量 offsetWidth,视频卡更宽）
     var cx = (fx0 + fx1) / 2, cy = (fy0 + fy1) / 2;
     // 角度槽位（屏幕坐标 y 向下）：右上、左上、右中、左中、正上、右下、左下、正下。
     // 下半圈垫底：屏幕下方有字幕/输入等其他 UI，尽量最后才占。
-    // 槽 0 = 右上，浮卡（timer）在 DOM 前排恒占它——卫星增减不挪浮卡。
+    // 槽 0 = 右上，浮卡（timer）在 DOM 前排恒占它——浮卡增减不挪浮卡。
     var ANG = [-0.85, Math.PI + 0.85, 0, Math.PI, -Math.PI / 2,
                0.85, Math.PI - 0.85, Math.PI / 2];
     // 左右带余量决定横向缩放（带越窄卡越小，不压舞台）
@@ -1272,6 +1262,14 @@
       window.__mossPopObs.observe(document.body, { childList: true, subtree: true });
     } catch (e) {}
     requestAnimationFrame(frame);
+    // 图表/面板不跟 Canvas 争抢单帧预算，独立低速 interval
+    window.__mossHomeOrbSlowTick = setInterval(function () {
+      if (window.__mossHomeOrbVer !== myVer) { clearInterval(window.__mossHomeOrbSlowTick); return; }
+      try { tickDiagram(); } catch (e) {}
+      try { tickChart(); } catch (e) {}
+      try { tickChartAction(); } catch (e) {}
+      try { tickPanel(); } catch (e) {}
+    }, 250);
   }
   if (document.body) boot();
   else document.addEventListener('DOMContentLoaded', boot);
