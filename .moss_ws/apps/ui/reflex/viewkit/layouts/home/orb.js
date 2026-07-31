@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 38;
+  var VER = 40;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -69,7 +69,7 @@
     speaking:  { a: [255, 196, 130], b: [186, 92, 118], c: [255, 238, 200], breath: 2.8, ring: 0.13, wobble: 0.42, dust: 54, energy: 0.72, fil: 6, bias: 0.7 },
     executing: { a: [84, 226, 175],  b: [22, 142, 132], c: [190, 255, 220], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7, bias: 0 }
   };
-  var MAX_DUST = 72;
+  var MAX_DUST = 40;
   var YF = 0.46;              // 轨道纵向压扁率（canvas 轨道线与 DOM 图标共用）
   var BALL = 0.145;           // 球体半径系数（须 < YF * 轨道半径系数，保证后侧图标不被挡）
 
@@ -110,12 +110,12 @@
   // 倾斜椭圆轨道的半边（front=true 画前段），亮度随深度渐变。
   // stroke 批量化：按透明度分 16 档（每半边实际落 ~8 档），同档段合并进
   // 一条 path 一次 stroke——96 次 stroke/环 → ≤8 次，深度渐变肉眼无差。
-  var RING_BUCKETS = 16;
+  var RING_BUCKETS = 8;
   var ringSegs = [];
   for (var _rb = 0; _rb < RING_BUCKETS; _rb++) ringSegs.push([]);
 
   function ringPass(ctx, cx, cy, R, cosP, sinP, color, width, alphaMax, front) {
-    var steps = 96, prev = null, prevD = 0;
+    var steps = 48, prev = null, prevD = 0;
     for (var b = 0; b < RING_BUCKETS; b++) ringSegs[b].length = 0;
     for (var i = 0; i <= steps; i++) {
       var a = (i / steps) * 6.283;
@@ -263,7 +263,7 @@
     scale = lerp(scale, focused ? 0.78 : 1, 0.06);
     alpha = lerp(alpha, focused ? 0.72 : 1, 0.06);
 
-    var dpr = Math.min(window.devicePixelRatio || 1, 1);
+    var dpr = Math.min(window.devicePixelRatio || 1, 0.75);
     var W = window.innerWidth, H = window.innerHeight;
     var _cw = W * dpr | 0, _ch = H * dpr | 0;
     if (canvas.width !== _cw || canvas.height !== _ch) {
@@ -337,7 +337,7 @@
     // 外层柔膜（加色混合、反相扰动）
     ctx.globalCompositeOperation = 'lighter';
     ctx.beginPath();
-    var STEPS = 90;
+    var STEPS = 60;
     for (var s = 0; s <= STEPS; s++) {
       var th = (s / STEPS) * 6.283;
       var rr = R * (1.10
@@ -466,6 +466,12 @@
       dot.style.boxShadow = '0 0 10px ' + rgba(cur.a, 0.8);
     }
 
+    // 聚焦态：dim 遮罩压住背景光晕，暂停 CSS blur 动画省 GPU
+    if (focused !== window.__mossHomeFocused) {
+      window.__mossHomeFocused = focused;
+      document.documentElement.classList.toggle('home-focused', focused);
+    }
+
     layoutOrbit(now, t, cosP, sinP);
     layoutAux(t);
     layoutWebFrames();
@@ -478,6 +484,8 @@
     tickDiagram();
     tickChart();
     tickChartAction();
+    // 动态帧率:idle 且无焦点时降到 ~15fps,心核慢速呼吸无需 30fps
+    FRAME_MS = (mood === 'idle' && !focused) ? 66 : 33;
   }
 
   function _tickPerf() {
