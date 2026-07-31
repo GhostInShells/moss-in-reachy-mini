@@ -94,6 +94,8 @@ class Moshi:
         authoring_state.command()(self.read_file)
         authoring_state.command()(self.extend_file)
         authoring_state.command()(self.write_file)
+        authoring_state.command()(self.next_chapter)
+        authoring_state.command()(self.jump_chapter)
 
         default_state.startup(self._default_startup)
         default_state.command()(self.create_course)
