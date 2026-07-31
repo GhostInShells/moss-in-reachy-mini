@@ -9,9 +9,15 @@ from ghoshell_moss.core.concepts.command import CommandTaskResult, Observe, PyCo
 from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
 
-from framework.channels.text_edit import FileEditError
+from framework.channels.text_edit import FileEditError, parse_search_replace_block
 from framework.file_editor import FileEditor, StaleFileError
-from framework.resources.course import ChapterMeta, CourseResourceInfo, CourseResourceStorage
+from framework.resources.course import (
+    COURSE_META_FILENAME,
+    ChapterMeta,
+    CourseResourceInfo,
+    CourseResourceStorage,
+    precheck_content,
+)
 from src.browse_channel import build_browse_channel
 
 STATE_GLYPHS = {
@@ -235,13 +241,47 @@ class Moshi:
         return "✎"
 
     def _editable_manifest(self) -> Message:
-        lines = []
+        lines = [f"  {COURSE_META_FILENAME}  ← 课程元数据（大纲/素材索引/角色音色/表演提示）"]
         for ch in self.current_course.chapters:
             fname = f"{ch.id}.md"
             lines.append(f"  {fname}  ← 第{self._chapter_pos(ch)}章「{ch.title}」")
         return Message.new("moshi_editable").with_content(
             "【可编辑文件】edit_file 时 name 参数填写文件名：\n" + "\n".join(lines)
         )
+
+    def _precheck_meta_write(self, name: str, text__: str, mode: str) -> None:
+        """COURSE.md 写前预检：frontmatter 损坏或 description 为空时拒写。
+
+        仅课程元数据承重文件做领域校验——正文章节由 <moshi_chapter> 纪律保证。
+        FileEditor 是通用编辑器、不承载 course 领域规则，预检收敛在命令层，
+        复用 framework.resources.course.precheck_content（资源 put 层同一套规则）。
+
+        三种写法的"写后内容"在内存里算出（不落盘；不经 FileEditor._last_read，
+        不污染现有乐观锁语义）：
+          edit:   当前磁盘内容.replace(SEARCH, REPLACE, 1)
+          extend: 当前磁盘内容 + 追加文本
+          write:  text__ 全文
+        """
+        if name != COURSE_META_FILENAME:
+            return
+        try:
+            current = (
+                self._course_storage.course_dir(self._course_name())
+                / COURSE_META_FILENAME
+            ).read_text(encoding="utf-8")
+        except OSError:
+            return  # 读盘失败放行，由 edit/append/write 本体报错
+        if mode == "edit":
+            try:
+                old_text, new_text = parse_search_replace_block(text__)
+            except FileEditError:
+                return  # 块解析失败由 edit 本体报错，预检放行
+            prospective = current.replace(old_text, new_text, 1)
+        elif mode == "extend":
+            prospective = current + text__
+        else:  # "write"
+            prospective = text__
+        precheck_content(name, prospective)
 
     async def _lecture_ctx(self, state_name: str, with_detail: bool) -> list[Message]:
         msgs = [self._state_discipline(state_name)]
@@ -371,11 +411,17 @@ class Moshi:
         """将屏上已确认的内容写入课程文件。
 
         - 课程已加载（【当前课程】不是"无"），否则返回"未加载课程，无法定位文件"。
-        - name 在【可编辑文件】清单中，否则返回"文件不存在"。
+        - name 在【可编辑文件】清单中（含 COURSE.md 课程元数据），否则返回"文件不存在"。
         - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
-        - **默认直接调用，不需要先 read_file。** SEARCH 段从上下文 <moshi_chapter>
-          的正文中逐字复制——它就是最新磁盘内容，写后自动刷新。
-          仅两种情况先 read_file(name, for_edit=True)：改 frontmatter
+        - **默认直接调用，不需要先 read_file。** SEARCH 段从上下文正文逐字复制，
+          写后自动刷新——它是磁盘最新内容的投影：
+          - 章节正文（01-all.md 等）→ 从 <moshi_chapter> 正文复制；
+          - COURSE.md → 从 <moshi_overview> 正文部分复制（跳过开头的
+            【当前剧本】/【章节索引】合成头——它们不在文件里，进了 SEARCH 必 0 命中）。
+        - **改 COURSE.md 前先 read_file("COURSE.md", for_edit=True)** 拿干净全文再逐字复制
+          （frontmatter 与合成头都不在屏上正文里）。COURSE.md 写盘受预检保护：
+          frontmatter 损坏或 description 为空会被拒写，报错会说明原因。
+        - 仅两种情况先 read_file(name, for_edit=True)：改 frontmatter
           （<moshi_chapter> 不含文件头部 `---` 元数据）、改非当前章节的文件。
         - **写入结果（成功回执或报错）下一轮才到达。** 本轮发出命令后不要宣称
           "写完了/改好了"——等下一轮看到 ✅ 回执再播报改动点。
@@ -391,7 +437,7 @@ class Moshi:
             格式：
               <![CDATA[
               <<<<<<< SEARCH
-              原文（从 <moshi_chapter> 或 read_file 返回内容逐字复制，含空行与标点）
+              原文（从 <moshi_chapter>/<moshi_overview> 或 read_file 返回内容逐字复制，含空行与标点）
               =======
               新文（逐字）
               >>>>>>> REPLACE
@@ -402,6 +448,7 @@ class Moshi:
         if not self._editor:
             return Observe.new("尚未加载课程。请先 load_course。")
         try:
+            self._precheck_meta_write(name, text__, "edit")
             loc = self._editor.edit(name, text__)
         except StaleFileError as e:
             return Observe.new(f"未修改：{e}")
@@ -415,8 +462,8 @@ class Moshi:
         """读取课程文件的当前磁盘内容。
 
         当前章正文已在上下文 <moshi_chapter> 中，日常编辑不需要先读。
-        本命令只用于三种情况：edit/extend 报错后刷新、读 frontmatter、
-        读非当前章节的文件。
+        本命令只用于四种情况：edit/extend 报错后刷新、读 frontmatter、
+        读非当前章节的文件、改 COURSE.md 课程元数据前取干净全文。
 
         **返回内容下一轮才到达。** 发出本命令的这一轮你还没有读到任何内容——
         不要在同一轮说"读到了/文件里写着…"，更不要编造文件内容。
@@ -449,6 +496,8 @@ class Moshi:
           read_file(name, for_edit=True) 刷新 → 下一轮重试。
         - **写入结果（成功回执或报错）下一轮才到达。** 本轮不要宣称"写完了"，
           等下一轮看到 ✅ 回执再播报。
+        - COURSE.md 也适用（追加到正文末尾）；写盘受预检保护，frontmatter 损坏
+          或 description 为空会被拒写，报错会说明原因。
 
         :param name: 文件名，取自【可编辑文件】清单中的文件名。
         :param text__: 要追加的文本内容（纯文本，将在文件末尾新增一行）。
@@ -458,6 +507,7 @@ class Moshi:
         if not self._editor:
             return Observe.new("尚未加载课程。请先 load_course。")
         try:
+            self._precheck_meta_write(name, text__, "extend")
             self._editor.append(name, text__)
         except StaleFileError as e:
             return Observe.new(f"未修改：{e}")
@@ -473,6 +523,8 @@ class Moshi:
         - 用户确认后再调用。
         - **写入结果（成功回执或报错）下一轮才到达。** 本轮不要宣称"写完了"，
           等下一轮看到 ✅ 回执再播报。
+        - 整写 COURSE.md 时 frontmatter 必须保留非空 description（写盘受预检保护，
+          缺失或损坏会被拒写，报错会说明原因）。
 
         :param name: 文件名，取自【可编辑文件】清单中的文件名。
         :param text__: 新的文件全文（覆盖写入，非局部替换）。
@@ -480,6 +532,7 @@ class Moshi:
         if not self._editor:
             return Observe.new("尚未加载课程。请先 load_course。")
         try:
+            self._precheck_meta_write(name, text__, "write")
             self._editor.write(name, text__)
         except FileEditError as e:
             return Observe.new(f"未修改：{e}")

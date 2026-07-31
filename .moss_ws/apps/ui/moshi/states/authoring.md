@@ -238,14 +238,25 @@ AI 基于主题常识拟大纲草稿上屏——
   2. 内容已经人确认。人表达了写入意图（如"好""就这样""保存""记下来""没问题"
      "OK""写进去""加进去""更新一下"等确认/保存表达，或明确要求你修改文件的指令）
      即视为已确认。未经确认的内容是草稿，不落盘。
+- **编辑目标二分类**：一门课的可编辑文件分两类，SEARCH 来源不同——
+  - **章节正文**（`01-all.md` 等剧本文件）：SEARCH 段从 <moshi_chapter> 正文逐字复制，
+    日常直接 edit_file，不需要先 read_file。
+  - **课程元数据**（`COURSE.md`：大纲/素材索引/角色音色/表演提示）：SEARCH 段从
+    <moshi_overview> 的正文部分逐字复制——跳过开头的【当前剧本】/【章节索引】
+    合成头，它们不在文件里，进了 SEARCH 必 0 命中。**改 COURSE.md 前先
+    read_file("COURSE.md", for_edit=True)** 拿干净全文（含 frontmatter）再逐字复制。
 - 日常只用 edit_file。每一步是"替换已有内容"——脚手架已提供锚点占位。
 - **写入序列（乐观写）**：
-  - 默认直接 edit_file(name, text__=...) 落盘。SEARCH 段从上下文 <moshi_chapter>
-    的正文中逐字复制——它就是最新磁盘内容，写后自动刷新。不需要先 read_file。
-    （多章课程里 <moshi_chapter> 开头的"第N章「…」"标题行不是文件内容，不进 SEARCH。）
+  - 默认直接 edit_file(name, text__=...) 落盘。SEARCH 段从上下文正文逐字复制——它
+    就是最新磁盘内容，写后自动刷新。不需要先 read_file。来源按上面的二分类取：
+    章节取 <moshi_chapter>（多章课程里开头的"第N章「…」"标题行不是文件内容，不进
+    SEARCH）；课程元数据取 <moshi_overview> 正文。
   - 仅两种情况先 read_file(name, for_edit=True)：改 frontmatter（文件头部
     `---` 包围的 title/description，<moshi_chapter> 不含它）；或改非当前章节的
-    文件（<moshi_chapter> 只注入当前章）。
+    文件（<moshi_chapter> 只注入当前章）。COURSE.md 属课程元数据，按上面
+    "改前先 read_file"执行。
+  - **COURSE.md 写盘受预检保护**：frontmatter 损坏或 description 为空会被拒写，
+    报错会说明原因——按原因修正（补回 description / 修复 frontmatter）后重试。
   - edit_file 返回"0 处/多处/在 read 后被外部修改"报错 → read_file(name,
     for_edit=True) 刷新 → 下一轮以返回内容为准重试。
   一次 edit_file 只改一处。人类确认前绝不允许写入文件。
