@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 42;
+  var VER = 43;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -707,6 +707,69 @@
     }
   }
 
+  // timeline 溢出修正:块宽写死 190px(width 配置无效),mermaid 的自动折行
+  // 只认 ASCII 空格断词,纯 CJK 整段被当成一个"词"横向溢出块外;<br/> 在
+  // timeline 里是字面文本,ZWSP 也不认。唯一有效解法:渲染前给长连续片段
+  // 每 ~6 个全角宽度插一个空格,mermaid 即正常折行、块高随行数自增。
+  // 已用 headless Chrome + vendored mermaid 实测:28px 字号下零溢出。
+  function isTimelineSrc(src) {
+    var lines = src.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].trim();
+      if (!t || t.indexOf('%%') === 0) continue;
+      return /^timeline\b/.test(t);
+    }
+    return false;
+  }
+
+  function chunkTimelineSrc(src) {
+    return src.split('\n').map(function (line) {
+      if (/^\s*(timeline\s*$|title\s|section\s|%%)/.test(line)) return line;
+      return line.split(':').map(function (seg) {
+        return seg.replace(/\S+/g, function (run) {
+          var tokens = run.match(/[\x21-\x7e]+|[\s\S]/g) || [run];
+          var out = '', units = 0;
+          for (var j = 0; j < tokens.length; j++) {
+            var tk = tokens[j];
+            var u = /[\x21-\x7e]/.test(tk) ? tk.length * 0.5 : 1;
+            // 断点不落在标点前:行首标点难看
+            if (units > 0 && units + u > 6 && !/^[,。、!?;:)》」』]/.test(tk)) {
+              out += ' ';
+              units = 0;
+            }
+            out += tk;
+            units += u;
+          }
+          return out;
+        });
+      }).join(':');
+    }).join('\n');
+  }
+
+  // timeline 年份(period)框内文字垂直居中。mermaid 内部给 period 框统一
+  // 高度时,虚拟测量在 28px 字号下把单行文字量成了两行高(实测:最简
+  // timeline 无预处理也是 126px 框配 39px 文字),文字又钉在框顶,底下
+  // 空出一整行,看着像多了个换行。不动框(动框要连带挪整个绝对定位布局),
+  // 只按 path 与 text 的实际 bbox 把文字组平移到垂直居中。
+  function fixTimelineTextCenter(box) {
+    var svg = box.querySelector('svg[aria-roledescription="timeline"]');
+    if (!svg) return;
+    var nodes = svg.querySelectorAll('.timeline-node');
+    for (var i = 0; i < nodes.length; i++) {
+      var path = nodes[i].querySelector('path.node-bkg');
+      var text = nodes[i].querySelector('text');
+      if (!path || !text) continue;
+      var g2 = text.parentNode;
+      var m = /translate\(\s*([-\d.]+)[,\s]+([-\d.]+)/.exec(g2.getAttribute('transform') || '');
+      if (!m) continue;
+      var pb, tb;
+      try { pb = path.getBBox(); tb = text.getBBox(); } catch (e) { continue; }
+      if (!tb.height) continue;
+      var ty = pb.y + (pb.height - tb.height) / 2 - tb.y;
+      g2.setAttribute('transform', 'translate(' + m[1] + ', ' + ty + ')');
+    }
+  }
+
   // ── 结构图:Mermaid 乐观重渲染 ──
   // 流式期源码随时残缺:src 变化只记时间戳,稳定 160ms 后才重 parse;
   // parse 失败保留上一帧合法 SVG(不闪错误块),等下次 src 变化再试。
@@ -782,12 +845,14 @@
         // 测量容器设为窗宽,mermaid 按此宽度布局(gantt 不再被 viewport 撑宽)
         st.measure.style.width = (host.clientWidth || 800) + 'px';
         st.measure.innerHTML = '';
-        window.mermaid.render(id, src, st.measure).then(function (out) {
+        var drawSrc = isTimelineSrc(src) ? chunkTimelineSrc(src) : src;
+        window.mermaid.render(id, drawSrc, st.measure).then(function (out) {
           d.busy = false;
           d.done = src;
           if (d.src === src) {
             box.innerHTML = out.svg;
             fixDiagramContrast(box);
+            fixTimelineTextCenter(box);
           }
         }).catch(function () {
           d.busy = false;

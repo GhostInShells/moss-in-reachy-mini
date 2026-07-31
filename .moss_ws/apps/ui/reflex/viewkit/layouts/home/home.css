@@ -353,7 +353,7 @@ html.home-focused .home-root::after {
   justify-content: center;
 }
 /* 定宽断循环:flex item 若 shrink-to-fit,会与 svg 的 max-width:100% 互指塌缩为 0 */
-.diagram-svg { width: 100%; }
+.diagram-svg { width: 100%; overflow: hidden; }
 /* SVG 有 viewBox,同时限宽(窗宽)与限高(格高减留边)→ 等比 contain,允许放大;
    flowchart 的 intrinsic 尺寸不随测量容器变(仅 240~400px 宽),不放大就是窗中一小条。
    !important 全套覆写 mermaid 打在 svg 上的内联 width 与 max-width:<intrinsic>px
