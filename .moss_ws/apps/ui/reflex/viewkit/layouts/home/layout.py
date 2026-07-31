@@ -330,6 +330,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
                 item.folder_path = view.path
                 item.folder_missing = view.missing
                 item.folder_entries = view.entries
+            elif kind == "diagram":
+                item.url = self.diagrams[idx] if idx < len(self.diagrams) else ""
             items.append(item)
         return items
 
@@ -396,6 +398,8 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
                     item.folder_missing = view.missing
                     # 卡片 360px 宽 3 列,截前 9 条(3 行)够传达「里面有什么」
                     item.folder_entries = view.entries[:9]
+                elif kind == "diagram":
+                    item.url = values[i]
                 items.append(item)
         return items
 

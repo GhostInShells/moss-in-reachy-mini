@@ -124,7 +124,7 @@ def _diagram_body(cls, item) -> rx.Component:
     return rx.box(
         rx.box(class_name="diagram-svg"),
         class_name="diagram-scroll",
-        custom_attrs={"data-diagram-src": cls.diagrams[item.index]},
+        custom_attrs={"data-diagram-src": item.url},
     )
 
 
@@ -323,7 +323,7 @@ def _aux_card(cls, item) -> rx.Component:
                         rx.box(
                             rx.box(class_name="diagram-svg"),
                             class_name="aux-diagram",
-                            custom_attrs={"data-diagram-src": cls.diagrams[item.index]},
+                            custom_attrs={"data-diagram-src": item.url},
                         ),
                     ),
                     (
