@@ -1,19 +1,16 @@
 ---
 created: 2026-07-16
 depends: []
-description: home layout 心核 orb_mood 接通用 Topic：speaking 接 audio/runtime speaker
-  快照，listening 接 hearing(HearingTopic kind=started/final/aborted)，thinking/executing
-  暂无干净信号源，明确延后。
+description: home layout 心核 orb_mood 接通用 Topic：speaking 接 audio/runtime speaker 快照，listening
+  接 hearing(HearingTopic kind=started/final/aborted)，thinking/executing 暂无干净信号源，明确延后。
 milestone: null
 priority: P1
 status: in-progress
-status_note: speaking+listening 双路接线落地(2026-07-21):listener pipeline HearingTopic 上 Zenoh
-  总线，reflex 侧双窗口统一 eval_mood，优先级 speaking>listening。thinking/executing 未实装。
-  2026-07-21 listening 视觉调优(VER 29):色相高饱和亮青绿(与 idle/speaking 拉开距离)；新增 bias 参数
-  驱动 listening 内收/speaking 外扩动效（心核+全屏背景+轨道环+chip 图标+粒子持续流动）。
-  _eval_mood 加 partial→listening 防窗口挤出导致闪烁。
+status_note: listening 首包延迟修复(07-31):listener 能量 onset(RMS 过阈+60ms 防抖,仅 deliberate)提前发
+  started,不等首个带字 ASR partial——全契约提前(含让位/头部姿态);误报走 no_text 快速 abort;参数 onset_rms_threshold/onset_min_ms
+  进 listener.yml。65 tests passed(含修复 _FakeGate.state 既有测试债)
 title: Orb Mood Wiring
-updated: '2026-07-21'
+updated: '2026-07-31'
 ---
 
 # Orb Mood Wiring
@@ -98,6 +95,24 @@ HearingTopic 成为真正的跨进程 Topic，reflex 侧可订阅。
   发布源是 `listener/recognize/pipeline.py` 的 `_emit`/`_finalize`/`_abort`
   （2026-07-21 加 `session.topics.pub(topic)`），与 mindflow `HearingSignal`
   双发。
+- **listening 首包延迟修复（2026-07-31）**：此前 `started` 在首个**带字 ASR
+  partial** 时才发（空 partial 被两后端刻意吞掉 + volcengine 懒建连 + funasr
+  0.48s 解码周期），开口到心核变色体感 ~0.5-1.5s，让位（barge-in）同步被拖慢。
+  修法兑现 HearingTopic 契约原设计（hearing.py 明文"started=物理开口事件，
+  与首 partial 可分离，首版实现仍可在首 partial 时发"）：listener pipeline
+  在 PCM 读入处做**能量 onset**——归一化 RMS 连续过阈 ≥60ms（防抖）即提前
+  `_emit` started，不等 ASR。三个已定取舍：①**全契约提前**（topic+signal
+  双发一致，让位/头部姿态随之提前，不给同一事件造两条时间线）；②**仅
+  deliberate 生效**（gate 开才检测；ambient 管线 `force_nondeliberate`
+  天然不触发，维持首 partial 行为，避免开放麦噪声闪烁）；③**AEC 残余回声
+  不设防**（默认无回声部署）。误报兜底：ASR 整轮无字且无累积文本时立即
+  `abort(no_text)`，误亮/误让位窗口从 silence_timeout(5s) 压到一个 ASR
+  轮次（~1-3s）；started→恰一终态的契约不变量由此守住（头部姿态回收、
+  orb 回 idle 都靠 aborted）。参数 `onset_rms_threshold`（0.01，0=关闭
+  回退旧行为）/ `onset_min_ms`（60）进 `listener.yml`（ConfigStore）。
+  将来 always_open/free_talk 若实测出现残余回声自打断，升级路径是给
+  HearingTopic 加来源标记（onset/asr-confirmed）让 HearingNucleus 侧
+  决策降级——现在不预付。
 - orb.js 侧大幅增强（VER 29）：心核收扩、全屏背景、轨道环、chip 图标、粒子流动全部
   随 bias 联动，细节见上节"VER 29 视觉调优"。
 - 测试：`tests/test_home_layout.py::test_orb_mood_writable_via_bus_event`

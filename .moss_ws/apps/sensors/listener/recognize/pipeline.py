@@ -66,6 +66,8 @@ class HearingPipeline:
         self._stale_seconds = config.stale_seconds
         self._silence_timeout = config.silence_timeout
         self._attribution_timeout = config.attribution_timeout
+        self._onset_rms_threshold = config.onset_rms_threshold
+        self._onset_min_ms = config.onset_min_ms
         self._logger = logger or logging.getLogger(f"moss.hearing.recognize.{source}")
 
         self._stream = transport.sub_pcm_stream(maxsize=128)
@@ -95,7 +97,7 @@ class HearingPipeline:
         """消费自身 stream 直到 CancelledError。"""
 
         def _reset():
-            nonlocal utterance_id, started, ts_start, held_audio, last_activity, accumulated_texts
+            nonlocal utterance_id, started, ts_start, held_audio, last_activity, accumulated_texts, onset_ms, saw_text
             utterance_id = ""
             self._turn_policy.reset()
             started = False
@@ -103,6 +105,37 @@ class HearingPipeline:
             held_audio.clear()
             last_activity = time.monotonic()
             accumulated_texts.clear()
+            onset_ms = 0.0
+            saw_text = False
+
+        def _check_onset(chunk: np.ndarray) -> None:
+            """能量 onset:gate 开时 RMS 连续过阈即提前发 started,不等首个带字 partial。
+
+            兑现 HearingTopic 契约"started=物理开口事件"(framework/topics/hearing.py),
+            听觉可视化与 ghost 让位随之提前 ~0.5-1s。低于阈值即重置累计(防抖)。
+            """
+            nonlocal onset_ms, started, ts_start, deliberate
+            if started or not self._onset_rms_threshold or not self._deliberate():
+                onset_ms = 0.0
+                return
+            f32 = chunk.astype(np.float32) / 32768.0
+            rms = float(np.sqrt(np.mean(f32 * f32))) if chunk.size else 0.0
+            if rms < self._onset_rms_threshold:
+                onset_ms = 0.0
+                return
+            onset_ms += chunk.size / 16.0  # 16kHz → samples/16 = ms
+            if onset_ms < self._onset_min_ms:
+                return
+            started = True
+            deliberate = True
+            ts_start = time.time()
+            self._logger.info("energy onset: early started (rms=%.4f)", rms)
+            self._emit(HearingTopic(
+                utterance_id=utterance_id, kind="started", text="",
+                source=self._source,
+                ts_start=ts_start, ts=ts_start,
+                deliberate=True,
+            ), deliberate=True)
 
         utterance_id = ""
         deliberate = False
@@ -111,6 +144,8 @@ class HearingPipeline:
         held_audio: list[np.ndarray] = []
         last_activity = time.monotonic()
         accumulated_texts: list[str] = []
+        onset_ms = 0.0
+        saw_text = False
 
         while True:
             try:
@@ -188,12 +223,15 @@ class HearingPipeline:
                     deliberate = self._deliberate()
 
                 held_audio.append(peek)
+                _check_onset(peek)
 
                 segment_text = ""
                 async for result in self._asr.recognize(
-                    self._iter_rest(peek, held_audio)
+                    self._iter_rest(peek, held_audio, on_chunk=_check_onset)
                 ):
                     last_activity = time.monotonic()
+                    if result.text:
+                        saw_text = True
 
                     if not result.is_final:
                         deliberate = deliberate or self._deliberate()
@@ -219,6 +257,12 @@ class HearingPipeline:
                         break
 
                 if not segment_text:
+                    if started and not saw_text and not accumulated_texts:
+                        # 能量 onset 发过 started 但整轮 ASR 无字(误报:咳嗽/碰麦):
+                        # 立即 abort 收终态,不等 silence_timeout,压缩误亮/误让位窗口。
+                        await self._abort(utterance_id, "no_text",
+                                          deliberate=deliberate or self._deliberate())
+                        _reset()
                     continue
 
                 deliberate = deliberate or self._deliberate()
@@ -272,6 +316,7 @@ class HearingPipeline:
 
     async def _iter_rest(
         self, first: np.ndarray, held_audio: list[np.ndarray],
+        on_chunk=None,
     ):
         """从 first 起续读，边喂 ASR 边攒 held_audio。"""
         yield first
@@ -280,6 +325,8 @@ class HearingPipeline:
             if chunk is None:
                 return
             held_audio.append(chunk)
+            if on_chunk is not None:
+                on_chunk(chunk)
             yield chunk
 
     async def _finalize(

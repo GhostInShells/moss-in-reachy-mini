@@ -115,9 +115,10 @@ class _FakeSession:
 
 
 class _FakeGate:
-    """替身 gate——is_open 恒 True。"""
+    """替身 gate——is_open 恒 True(常开态, 非 PTT)。"""
 
     is_open = True
+    state = "active"
 
 
 class _FakeAttributor(SpeakerAttributor):
@@ -583,3 +584,92 @@ class TestEquivalenceVerification:
         assert "aborted" in kinds
         abort_signal = next(s for s in signals if s.metadata["hearing"]["kind"] == "aborted")
         assert abort_signal.metadata["hearing"]["abort_reason"] in valid_reasons
+
+
+# -- 测试:能量 onset 提前发 started --
+
+def _make_loud_chunks(n: int = 50) -> list[np.ndarray]:
+    """生成 n 片 20ms 高能量音频(RMS ~0.17, 远超默认阈值 0.01)。"""
+    rng = np.random.default_rng(7)
+    return [(rng.uniform(-0.3, 0.3, 320) * 32767).astype(np.int16) for _ in range(n)]
+
+
+class TestEnergyOnset:
+    """能量 onset:gate 开时 RMS 连续过阈即提前发 started,不等首个带字 partial。"""
+
+    def _pipeline(self, asr, session, *, force_nondeliberate=False, **cfg_overrides):
+        return HearingPipeline(
+            asr=asr,
+            turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(**cfg_overrides),
+            source="test",
+            transport=_FakeTransport(),
+            session=session,
+            attributor=_FakeAttributor(),
+            gate=_FakeGate(),
+            force_nondeliberate=force_nondeliberate,
+        )
+
+    @pytest.mark.asyncio
+    async def test_onset_fires_started_without_asr_text(self):
+        """ASR 全程无输出 + 高能量音频 → started 纯由能量触发,随后 no_text 快速 abort。"""
+        session = _FakeSession()
+        pipeline = self._pipeline(_ScriptedASR([]), session)
+
+        signals = await _collect(pipeline, _make_loud_chunks(10))
+
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
+        assert kinds == ["started", "aborted"]
+        started = signals[0].metadata["hearing"]
+        assert started.get("text", "") == ""
+        assert started["deliberate"] is True
+        aborted = signals[1].metadata["hearing"]
+        assert aborted["abort_reason"] == "no_text"
+        assert aborted["utterance_id"] == started["utterance_id"]
+
+    @pytest.mark.asyncio
+    async def test_onset_started_precedes_partial_and_keeps_ts_start(self):
+        """正常识别:onset started 在首 partial 前,ts_start 沿用 onset 时刻。"""
+        session = _FakeSession()
+        asr = _ScriptedASR([
+            ASRResult(text="今天天", is_final=False),
+            ASRResult(text="今天天气", is_final=True),
+        ])
+        pipeline = self._pipeline(asr, session)
+
+        signals = await _collect(pipeline, _make_loud_chunks(50))
+
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
+        assert kinds == ["started", "partial", "final"]
+        ts_start = signals[0].metadata["hearing"]["ts_start"]
+        assert signals[-1].metadata["hearing"]["ts_start"] == ts_start
+
+    @pytest.mark.asyncio
+    async def test_onset_disabled_for_nondeliberate(self):
+        """ambient 管线(force_nondeliberate)高能量不触发 onset,无任何信号。"""
+        session = _FakeSession()
+        pipeline = self._pipeline(_ScriptedASR([]), session, force_nondeliberate=True)
+
+        signals = await _collect(pipeline, _make_loud_chunks(10), timeout=1.0)
+
+        assert signals == []
+
+    @pytest.mark.asyncio
+    async def test_onset_disabled_by_zero_threshold(self):
+        """onset_rms_threshold=0 完全回退:高能量也不早发 started。"""
+        session = _FakeSession()
+        pipeline = self._pipeline(_ScriptedASR([]), session, onset_rms_threshold=0.0)
+
+        signals = await _collect(pipeline, _make_loud_chunks(10), timeout=1.0)
+
+        assert signals == []
+
+    @pytest.mark.asyncio
+    async def test_quiet_audio_no_onset(self):
+        """低能量音频(RMS ~0.006 < 阈值)不触发 onset。"""
+        session = _FakeSession()
+        pipeline = self._pipeline(_ScriptedASR([]), session)
+
+        signals = await _collect(pipeline, _make_chunks(10), timeout=1.0)
+
+        assert signals == []
