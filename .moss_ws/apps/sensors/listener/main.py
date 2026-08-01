@@ -56,6 +56,23 @@ from recognize.pipeline import HearingPipeline
 from recognize.turn_policy import SilenceThresholdPolicy
 
 
+def compute_nondeliberate_map(
+    *,
+    active_sources: set[str],
+    primary_source: str,
+) -> dict[str, bool]:
+    """给定活跃源集合和主源名，返回每个源的 force_nondeliberate 值。
+
+    规则: 单源时不强制（自己就是主源）；多源时只有 primary_source 是 deliberate，
+    其余强制 non-deliberate。primary_source 不在 active 中时，所有源都 deliberate。
+    """
+    multi = len(active_sources) > 1
+    return {
+        src: (multi and src != primary_source)
+        for src in active_sources
+    }
+
+
 class _SourcePrefixLogger(logging.LoggerAdapter):
     def process(self, msg, kwargs):
         return f"[{self.extra['source']}] {msg}", kwargs
@@ -174,9 +191,9 @@ async def main(matrix: Matrix) -> None:
         "apps/sensors/audio_capture/online": "mac",
         "apps/bodies/reachy_mini/online": "reachy_mini",
     }
-    # primary 源是 "mac"（来自 audio_capture 私有麦），其他源是 ambient。
+    # primary 源由 listener.yml primary_source 配置（默认 "reachy_mini"）。
     # 仅当多源并存时，ambient 源才强制 non-deliberate；单源时它自己就是主源，正常读 gate。
-    _PRIMARY_SOURCE = "mac"
+    _PRIMARY_SOURCE = listener_cfg.primary_source.strip()
     _POLL_INTERVAL = 2.0
 
     cache = matrix.session.cache
@@ -191,9 +208,11 @@ async def main(matrix: Matrix) -> None:
         return sources
 
     def _update_nondeliberate() -> None:
-        multi = len(pipelines) > 1
-        for src, p in pipelines.items():
-            p.force_nondeliberate = (multi and src != _PRIMARY_SOURCE)
+        for src, force in compute_nondeliberate_map(
+            active_sources=set(pipelines.keys()),
+            primary_source=_PRIMARY_SOURCE,
+        ).items():
+            pipelines[src].force_nondeliberate = force
 
     async def _add_source(source: str) -> None:
         base_logger.info("Audio source coming online: %s", source)

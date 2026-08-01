@@ -19,3 +19,7 @@ onset_min_ms: 60.0
 # MacBook 内置键盘 F1/F2 需按住 fn 或在系统设置开"标准功能键";
 # 无线小键盘绑定 page_up/page_down 等效。
 deliberate_mode: ptt
+
+# 多源并存时的主源: reachy_mini(机器人板载麦) / mac(Mac 本地麦)
+# 主源正常读 gate，其他源强制 non-deliberate。单源时不生效。
+primary_source: reachy_mini

@@ -52,6 +52,11 @@ class ListenerConfig(ConfigType):
         "free_talk=声纹判定 deliberate(终局,步骤5落地)。"
         "闸门归 listener 持有, gate.is_open 写 HearingSignal.deliberate 标签。",
     )
+    primary_source: str = Field(
+        default="reachy_mini",
+        description="多源并存时的主源(source_name)。主源正常读 gate，其他源强制 non-deliberate。"
+        "可选: reachy_mini(机器人板载麦) / mac(Mac 本地麦)。单源时不生效。",
+    )
 
     @classmethod
     def conf_name(cls) -> str:
