@@ -9,10 +9,18 @@ transitions seamlessly as the app starts or stops during a session.
 Wire format per chunk:
   [4 bytes rate (uint32 BE)] [1 byte channels (uint8)] [PCM int16 LE ...]
 Clear signal: rate=0 header, no payload.
+
+RemotePlayer is also the single publisher of the host-side speaker state
+(AudioRuntimeTopic, device_name="speaker") — for BOTH paths. In remote mode
+the robot mixer never sees player callbacks (PCM goes straight to its mixer),
+and in local mode the wheel MiniAudioStreamPlayer's own debounce is too short
+for streaming TTS generation pauses. So state is driven here, off add() edges
+with a last-add-time idle timer, not off playback callbacks.
 """
 
 import asyncio
 import struct
+import threading
 import time
 
 import numpy as np
@@ -24,6 +32,7 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.audio_transport import AudioTransport
 from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 from ghoshell_moss.host.speech.player.miniaudio_player import MiniAudioStreamPlayer
+from ghoshell_moss.topics.audio import AudioRuntimeTopic
 
 
 class RemotePlayer(StreamAudioPlayer):
@@ -39,6 +48,10 @@ class RemotePlayer(StreamAudioPlayer):
     sample_rate = 16000
 
     _ONLINE_KEY = "apps/bodies/reachy_mini/online"
+
+    # 距最后一次 add() 至少空闲这么久，才认定说话结束发 running=False。
+    # 覆盖流式 TTS 的生成停顿/句间空隙——它们通常远短于此值。
+    _MIN_IDLE = 2.5
 
     def __init__(
         self,
@@ -56,6 +69,72 @@ class RemotePlayer(StreamAudioPlayer):
         self._on_play_cb = None
         self._on_play_done_cb = None
         self._local: MiniAudioStreamPlayer | None = None
+        # speaker topic 状态机 — add() 边沿驱动，见模块 docstring
+        self._speaker_lock = threading.Lock()
+        self._speaker_running = False
+        self._last_add_at = 0.0
+        self._idle_timer: threading.Timer | None = None
+
+    # -- speaker topic (AudioRuntimeTopic, device_name="speaker") --
+
+    def _publish_speaker(self, running: bool) -> None:
+        if self._logger is not None:
+            self._logger.info("RemotePlayer speaker topic: running=%s", running)
+        self._transport.pub_topic(AudioRuntimeTopic(
+            running=running,
+            device_name="speaker",
+            device_explain="TTS speech output",
+        ))
+
+    def _on_audio_added(self) -> None:
+        """add() 上升沿发 running=True，并（重）调度空闲检查定时器。"""
+        with self._speaker_lock:
+            self._last_add_at = time.time()
+            rising = not self._speaker_running
+            if rising:
+                self._speaker_running = True
+            self._schedule_idle_check_locked()
+        if rising:
+            self._publish_speaker(True)
+
+    def _schedule_idle_check_locked(self) -> None:
+        """调用方须持有 _speaker_lock。
+
+        定时器到期时机 = max(距离满足 _MIN_IDLE 还差的时间, 预估剩余播放时长 + 0.5)。
+        到期后重查空闲时间——若期间又有 add()，重新调度而不是误发 False。
+        """
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+        now = time.time()
+        idle_deficit = self._MIN_IDLE - (now - self._last_add_at)
+        remaining_playback = self._estimated_end_time - now
+        delay = max(idle_deficit, remaining_playback + 0.5, 0.05)
+        self._idle_timer = threading.Timer(delay, self._idle_check)
+        self._idle_timer.daemon = True
+        self._idle_timer.start()
+
+    def _idle_check(self) -> None:
+        with self._speaker_lock:
+            if not self._speaker_running:
+                return
+            idle_for = time.time() - self._last_add_at
+            remaining_playback = self._estimated_end_time - time.time()
+            if idle_for < self._MIN_IDLE or remaining_playback > 0:
+                self._schedule_idle_check_locked()
+                return
+            self._speaker_running = False
+        self._publish_speaker(False)
+
+    def _speaker_shutdown(self) -> None:
+        """进程收尾：取消定时器，若还在 running 立即发 False。"""
+        with self._speaker_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+                self._idle_timer = None
+            was_running = self._speaker_running
+            self._speaker_running = False
+        if was_running:
+            self._publish_speaker(False)
 
     # -- helpers --
 
@@ -64,12 +143,13 @@ class RemotePlayer(StreamAudioPlayer):
 
     def _ensure_local(self) -> MiniAudioStreamPlayer:
         if self._local is None:
+            # 不传 transport：speaker topic 由 RemotePlayer 统一发布，
+            # 避免 wheel 内短防抖的重复发布与本实现打架。
             self._local = MiniAudioStreamPlayer(
                 sample_rate=44100,
                 channels=1,
                 logger=self._logger,
                 safety_delay=0.5,
-                transport=self._transport,
             )
             if self._on_play_cb is not None:
                 self._local.on_play(self._on_play_cb)
@@ -88,10 +168,15 @@ class RemotePlayer(StreamAudioPlayer):
 
     async def close(self) -> None:
         self._closed = True
+        self._speaker_shutdown()
         if self._local is not None:
             await self._local.close()
 
     async def clear(self) -> None:
+        # 注意：clear() 不发 running=False。BaseTTSSpeech._play_loop 在每个
+        # TTS batch 首尾都会 clear()，此处发 False 会在 batch 边界闪断。
+        # 打断场景由 _eval_mood 的 deliberate listening 优先级覆盖，
+        # 最终回落交给空闲定时器（最多晚 _MIN_IDLE 秒）。
         if self._remote_ready():
             self._transport.pub_pcm(struct.pack(">IB", 0, 0))
         elif self._local is not None:
@@ -116,6 +201,7 @@ class RemotePlayer(StreamAudioPlayer):
         else:
             est = self._add_local(chunk, audio_type=audio_type, rate=rate, channels=channels)
         self._estimated_end_time = est
+        self._on_audio_added()
         return est
 
     def _add_remote(self, chunk, *, audio_type, rate, channels) -> float:
