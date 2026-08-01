@@ -3,6 +3,7 @@ import importlib
 import logging
 import os
 import signal
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -222,15 +223,16 @@ def _describe_state(data: dict) -> str:
     """
     lines: list[str] = []
 
-    # ── 注意力 ──
-    focus = data.get("focus", "")
+    # ── 舞台 ──
     boost = data.get("boost", "")
-    lines.append("── 注意力 ──")
-    lines.append(f"focus: {focus or '(none)'}")
+    float_layout = data.get("float_layout", "")
+    lines.append("── 舞台 ──")
     lines.append(f"boost: {boost or '(none)'}")
+    if float_layout:
+        lines.append(f"float_layout: {float_layout}")
 
     # ── 内容实例 ──
-    lines.append("\n── 内容实例 (focus/boost 用 kind:下标 引用) ──")
+    lines.append("\n── 内容实例 (boost 用 kind:下标 引用) ──")
     content_fields = [
         ("texts", "text"),
         ("images", "image"),
@@ -246,16 +248,15 @@ def _describe_state(data: dict) -> str:
         if val is None:
             continue
         s = str(val)
+        lines.append(f"{field}:")
         if "\n" in s:
-            lines.append(f"{field}:")
             for sub in s.split("\n"):
                 lines.append(f"  {sub}")
         else:
-            lines.append(f"{field}: {s}")
+            lines.append(f"  {s}")
 
     # ── 面板 & 即时信号 ──
     signal_fields = [
-        ("float_panels", "float_panels"),
         ("timer", "timer"),
         ("scroll", "scroll"),
         ("ping", "ping"),
@@ -384,6 +385,7 @@ async def moss():
             await _hearing_window.wait_started()
 
             _last_mood = [""]
+            _last_speaker_at = [0.0]  # monotonic timestamp of last observed speaker running=True
 
             def _eval_mood():
                 # 优先级: deliberate listening > speaking > ambient listening > idle
@@ -396,12 +398,19 @@ async def moss():
                     elif topic.deliberate and topic.kind in ("final", "aborted"):
                         break  # deliberate 结束，释放优先级，继续往下看
 
-                # 2) speaking
+                # 2) speaking — 下降沿 holdoff: 流式 TTS 句间/生成停顿可能导致
+                # running=False 短暂出现，但上游仍在持续推 chunk。holdoff 确保
+                # 心核不会在句间哑掉，又在句子真正结束后及时回落。
                 for topic in reversed(_runtime_window.values()):
                     if topic.device_name == "speaker":
                         if topic.running:
+                            _last_speaker_at[0] = time.monotonic()
                             return "speaking"
                         break
+
+                _SPEAKING_HOLDOFF = 2.0
+                if _last_speaker_at[0] > 0 and time.monotonic() - _last_speaker_at[0] < _SPEAKING_HOLDOFF:
+                    return "speaking"
 
                 # 3) ambient listening — 不抢 speaking
                 for topic in reversed(_hearing_window.values()):

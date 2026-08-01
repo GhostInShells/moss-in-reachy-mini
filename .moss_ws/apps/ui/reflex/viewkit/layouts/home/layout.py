@@ -2,37 +2,34 @@
 
 空间模型:
 - 心核(canvas 球体)永远在最底层呼吸,随 orb_mood 变换颜色与形态;
-  有焦点窗口时缩小退后,成为毛玻璃背后活着的背景。
-- 无焦点时,panes 以三维倾斜轨道环绕心核公转(icon-only,悬停浮出标签);
+  有舞台窗口时缩小退后,成为毛玻璃背后活着的背景。
+- 全景模式(boost 为空)时,panes 以三维倾斜轨道环绕心核公转(icon-only,悬停浮出标签);
   轨道有两条:内环正转、外环反向公转且反向倾斜(ring 字段决定归属):
   转到后侧的图标缩小、变暗、轻微失焦,但轨道纵向半径大于球体投影半径,
   几何上从球的上缘外侧经过,永远不被真正遮挡。
   canvas 里画同参数的椭圆轨道线,后段被球体遮住、前段明亮——3D 感由轨道线承担。
-- 有焦点时,焦点窗以毛玻璃大窗居于屏幕正中(与心核同心),
+- 有舞台窗口时,焦点窗以毛玻璃大窗居于屏幕正中(与心核同心),
   其余内容实例成为浮卡,环绕焦点窗散布。
   
 
 内容模型(内容即实例):
 - 每类内容一个列表字段(texts / images / videos / web_urls),
   列表的每个元素就是一个可聚焦的窗口实例,同类内容可开任意多个。
-- focus 取值:"kind:index" 指向某个内容实例;裸 id 表示该类型空窗或
-  自定义 shell pane;"" 为全景。
+- boost 取值:实例 id 列表,空格分隔同行、| 换行;"" 为全景。
 - 轨道图标仍是类型级(4 个 + 自定义),角标显示实例数量,
   聚焦切换由 AI 命令驱动。
 
-注意力模型(体量三级制:一个指针 + 一条纯函数推导):
+注意力模型(体量三级制:boost 为唯一真相源):
 - 每类 pane 有内在体量等级(PaneSpec.tier):舞台级 stage 独占舞台
   (video/web);并列级 tile 可共享舞台、最多 TILE_CAP 个平铺
-  (text/image/folder/panel);悬浮级 float 永不进舞台(timer),
-  活跃即常驻浮卡——全景态也浮着,不需要焦点。
-- focus 是唯一存储的注意力指针,舞台构成由纯函数推导(_stage_ids):
-  焦点实例上台;tile 焦点时按 arrival 最近的同级实例补足平铺;
-  其余内容实例降为浮卡。
-- 内容冒头按等级:新实例等级 ≥ 焦点所在等级才抢焦点(视频到场抢台,
-  文本在视频台下到场即浮卡);实例被删除后焦点钳到同类末尾,
-  同类清空则按 arrival 晋升最近实例(浮卡永不晋升)。
-- boost 是实例级 override(AI 语义命令「放大/并排」):1 个实例 id
-  独占舞台,2 个空格分隔并排分屏,清空恢复纯推导;失效 id 自动清理。
+  (text/image/diagram/chart/folder);悬浮级 float 永不进舞台
+  (timer/note),活跃即常驻浮卡。
+- boost 是舞台布局的唯一存储字段:系统每次内容变更后自动推导(_derive_boost),
+  ghost 读 boost 即知布局、写 boost 即改布局。格式:实例 id,空格同行、| 换行。
+- _derive_boost() 推导规则:舞台级到场 → solo;并列级按数量 + diagram 优先
+  整行自动编排;悬浮级永不上台。
+- float_layout 是只读字段,系统自动维护浮卡环形分布(方位 kind:下标 格式),
+  ghost 只读不写。
 - arrival(AI 隐身)记录实例到达顺序:平铺淘汰最旧、显示顺序稳定
   (空间记忆),索引随删除事件同步修复。
 - 用户点击与 AI 命令共用同一条事件总线,AI 看到的快照与用户操作始终一致。
@@ -83,9 +80,9 @@ logger = logging.getLogger(__name__)
 
 # 场景推导 var 的显式依赖集(动态 getattr 让自动追踪失明)
 _SCENE_DEPS = [
-    "focus", "boost", "arrival", "panes",
+    "boost", "float_layout", "arrival", "panes",
     "texts", "images", "diagrams", "charts",
-    "videos", "web_urls", "folders", "folder_views", "timer", "float_panels", "notes",
+    "videos", "web_urls", "folders", "folder_views", "timer", "notes",
 ]
 
 _ASSETS = Path(__file__).parent
@@ -146,7 +143,7 @@ class SceneMixin(rx.State, mixin=True):
 
     arrival 记录内容实例的到达顺序("kind:index" 列表):平铺溢出淘汰
     最旧、平铺显示顺序稳定(空间记忆)。索引随删除类事件在 _sync_arrival
-    中同步修复。AI 面只需 focus/boost,推导规则在 LAYOUT.md 说明。
+    中同步修复。AI 面只需 boost,推导规则在 LAYOUT.md 说明。
     """
 
     arrival: list[str] = []
@@ -179,12 +176,12 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
     annotations 自动生成。
     """
 
-    # 注意力:focus 是唯一存储的注意力指针,舞台构成由体量三级制纯函数推导
-    focus: str = ""
-
-    # 语义级升降级 override:1 个实例 id = 独占舞台;2 个空格分隔 = 并排分屏;
-    # 空 = 纯推导。失效 id 每次事件后自动清理。
+    # 舞台编排:系统每次事件后自动推导并写入;ghost 可直接读写。
+    # 空格分隔 = 同行并排;| 分隔行 = 上下叠;空 = 全景(无窗口上台)。
     boost: str = ""
+
+    # 浮卡环绕描述(只读,系统维护):纯文本,按环绕方向列出浮卡,供 ghost 读取。
+    float_layout: str = ""
 
     # 内容实例列表:每个元素 = 一个窗口
     texts: list[str] = []
@@ -210,10 +207,6 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
     # 倒计时:"秒" 或 "秒:标签"(如 "300:泡面");前端 deadline 制走字,归零脉冲
     timer: str = ""
 
-    # 激活中的悬浮面板 id(如 "genimg"):值 = float tier 的 panel pane id,
-    # 挂/收进度卡即 append/remove。字段按机制命名,不绑生图语义。
-    float_panels: list[str] = []
-
     # 滚动命令:"实例id 方向",方向 down|up|top|bottom(如 "text:0 down");
     # 前端执行后停在目标位置,值本身只记录最后一次滚动操作
     scroll: str = ""
@@ -232,16 +225,6 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         return "home"
 
     # ── 后端辅助(不进前端)──
-    def _parse_focus(self) -> tuple[str, int]:
-        """focus → (kind, index);非实例焦点 index 为 -1。"""
-        kind, sep, idx = self.focus.partition(":")
-        if sep:
-            try:
-                return kind, int(idx)
-            except ValueError:
-                return kind, -1
-        return kind, -1
-
     def _count_for(self, pane_id: str) -> int:
         field = PANE_CONTENT_FIELDS.get(pane_id)
         if not field:
@@ -255,7 +238,10 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         return next((p.tier for p in self.panes if p.id == pane_id), "tile")
 
     def _valid_instance(self, iid: str) -> bool:
-        """实例 id 是否仍在场:"kind:index" 查列表范围;裸 id 查 panel 注册/活跃 timer。"""
+        """实例 id 是否仍在场:"kind:index" 查列表范围;裸 id 仅 timer。
+        _ 是空占位符,不算有效实例。"""
+        if iid == "_":
+            return False
         kind, sep, idx = iid.partition(":")
         if sep:
             field = PANE_CONTENT_FIELDS.get(kind)
@@ -268,58 +254,58 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
             return 0 <= i < len(getattr(self, field))
         if iid == "timer":
             return bool(self.timer)
-        return any(p.id == iid and p.kind == "panel" for p in self.panes)
+        return False
 
-    def _stageable(self, iid: str) -> bool:
-        """id 可否上台:实例 id 须在场;裸 id 须是注册 pane(空窗/panel 路径)。"""
-        kind, sep, _ = iid.partition(":")
-        if sep:
-            return self._valid_instance(iid)
-        return any(p.id == iid for p in self.panes)
-
-    # ── 场景推导(体量三级制核心,纯函数)──
+    # ── 场景推导:boost 是舞台编排唯一字段 ──
     def _stage_ids(self) -> list[str]:
-        """舞台构成:boost 压过一切;否则焦点上台,tile 焦点补足平铺。"""
-        boosted = [i for i in self.boost.split() if self._valid_instance(i)][:2]
-        if boosted:
-            return boosted
-        # 非法焦点(悬空实例/未注册 id)永不上台,否则渲染出无内容的未知壳窗
-        if not self.focus or not self._stageable(self.focus):
+        """解析 boost 返回舞台上所有实例 id(flat list,跳过 _ 空占位符)。
+        boost 为空 = 全景。boost 含 | 时为显式网格,按行展平。"""
+        if not self.boost:
             return []
-        tier = self._tier_of(self._parse_focus()[0])
-        if tier == "float":
-            return []
-        if tier == "stage":
-            return [self.focus]
-        # tile:焦点 + 按 arrival 最近的其他 tile 实例,补足 TILE_CAP(溢出者即浮卡)
-        chosen = {self.focus}
-        for iid in reversed(self.arrival):
-            if len(chosen) >= TILE_CAP:
-                break
-            if iid in chosen or not self._valid_instance(iid):
-                continue
-            if self._tier_of(iid.partition(":")[0]) == "tile":
-                chosen.add(iid)
-        # 显示顺序 = arrival 顺序(空间记忆);裸 id 焦点(panel)不在 arrival,排末位
-        ordered = [iid for iid in self.arrival if iid in chosen]
-        if self.focus not in ordered:
-            ordered.append(self.focus)
-        return ordered
+        if "|" in self.boost:
+            rows = self._parse_boost_rows()
+            if rows:
+                return [iid for row in rows for iid in row if iid != "_"]
+        return [i for i in self.boost.split() if i != "_" and self._valid_instance(i)]
+
+    def _parse_boost_rows(self) -> list[list[str]]:
+        """boost 含 | 时解析为显式网格行。每行按空格分词,保留 _ 空占位符。"""
+        rows: list[list[str]] = []
+        for part in self.boost.split("|"):
+            row = [i for i in part.strip().split() if i and (i == "_" or self._valid_instance(i))]
+            if row:
+                rows.append(row)
+        return rows
 
     def _stage_items(self) -> list[StageItem]:
+        ids = self._stage_ids()
+        grid_map = self._compute_grid_map(ids)
         labels = {p.id: p.label for p in self.panes}
         items: list[StageItem] = []
-        for iid in self._stage_ids():
+        for iid in ids:
+            gc = grid_map.get(iid, {})
+            r, c = gc.get("row", 1), gc.get("col", 1)
+            rs, cs = gc.get("row_span", 1), gc.get("col_span", 1)
+            area = f"{r} / {c} / {r + rs} / {c + cs}"
             kind, sep, idx_s = iid.partition(":")
             if not sep:
                 spec = next((p for p in self.panes if p.id == iid), None)
                 items.append(StageItem(
                     id=iid, kind=spec.kind if spec else iid,
                     label=labels.get(iid, iid), url=spec.url if spec else "",
+                    grid_row=r, grid_col=c,
+                    grid_row_span=rs, grid_col_span=cs, grid_area=area,
+                    solo_in_row=gc.get("solo_in_row", False),
                 ))
                 continue
             idx = int(idx_s)
-            item = StageItem(id=iid, kind=kind, index=idx, label=f"{labels.get(kind, kind)} {idx + 1}")
+            item = StageItem(
+                id=iid, kind=kind, index=idx,
+                label=f"{labels.get(kind, kind)} {idx + 1}",
+                grid_row=r, grid_col=c,
+                grid_row_span=rs, grid_col_span=cs, grid_area=area,
+                solo_in_row=gc.get("solo_in_row", False),
+            )
             if kind == "web":
                 raw = self.web_urls[idx]
                 item.blocked = raw.startswith(WEB_BLOCKED_PREFIX)
@@ -335,6 +321,57 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
             items.append(item)
         return items
 
+    def _compute_grid_map(self, ids: list[str]) -> dict[str, dict]:
+        """根据 boost 显式行或自动推导,返回 {id: {row, col, row_span, col_span}}。"""
+        n = len(ids)
+        if n == 0:
+            return {}
+        # 显式网格:boost 含 |,按行解析,不足列自动 span 填满
+        if self.boost and "|" in self.boost:
+            rows = self._parse_boost_rows()
+            if rows:
+                ncols = max(len(r) for r in rows)
+                grid: dict[str, dict] = {}
+                for ri, row in enumerate(rows):
+                    k = len(row)
+                    solo_in_row = k < ncols
+                    base = ncols // k
+                    extra = ncols % k
+                    col = 1
+                    for ci, iid in enumerate(row):
+                        span = base + (1 if ci < extra else 0)
+                        grid[iid] = {"row": ri + 1, "col": col, "row_span": 1, "col_span": span, "solo_in_row": solo_in_row}
+                        col += span
+                return grid
+        # 自动推导(无 boost 或 boost 无 |):沿用当前排列规则
+        if n == 1:
+            return {ids[0]: {"row": 1, "col": 1, "row_span": 1, "col_span": 1, "solo_in_row": False}}
+        if n == 2:
+            return {
+                ids[0]: {"row": 1, "col": 1, "row_span": 1, "col_span": 1, "solo_in_row": False},
+                ids[1]: {"row": 1, "col": 2, "row_span": 1, "col_span": 1, "solo_in_row": False},
+            }
+        if n == 3:
+            # diagram 优先占 solo row(宽行),其余两个并列
+            diag_idx = next((i for i, iid in enumerate(ids) if iid.startswith("diagram:")), -1)
+            if diag_idx >= 0:
+                others = [(i, iid) for i, iid in enumerate(ids) if i != diag_idx]
+                return {
+                    ids[diag_idx]: {"row": 2, "col": 1, "row_span": 1, "col_span": 2, "solo_in_row": True},
+                    others[0][1]: {"row": 1, "col": 1, "row_span": 1, "col_span": 1, "solo_in_row": False},
+                    others[1][1]: {"row": 1, "col": 2, "row_span": 1, "col_span": 1, "solo_in_row": False},
+                }
+            return {
+                ids[0]: {"row": 1, "col": 1, "row_span": 1, "col_span": 1, "solo_in_row": False},
+                ids[1]: {"row": 1, "col": 2, "row_span": 1, "col_span": 1, "solo_in_row": False},
+                ids[2]: {"row": 2, "col": 1, "row_span": 1, "col_span": 2, "solo_in_row": True},
+            }
+        # n >= 4: 2x2,超出 TILE_CAP 的截断
+        grid = {}
+        for i, iid in enumerate(ids[:4]):
+            grid[iid] = {"row": i // 2 + 1, "col": i % 2 + 1, "row_span": 1, "col_span": 1, "solo_in_row": False}
+        return grid
+
     @rx.var(deps=_SCENE_DEPS)
     def stage_panes(self) -> list[StageItem]:
         return self._stage_items()
@@ -342,6 +379,18 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
     @rx.var(deps=_SCENE_DEPS)
     def stage_count(self) -> int:
         return len(self._stage_ids())
+
+    @rx.var(deps=_SCENE_DEPS)
+    def stage_grid_cols(self) -> int:
+        """舞台网格列数:显式 boost 取最大行长(含 _ 占位符),否则按窗数自动推导。"""
+        if self.boost and "|" in self.boost:
+            rows = self._parse_boost_rows()
+            if rows:
+                return max(len(r) for r in rows)
+        n = len(self._stage_ids())
+        if n <= 1:
+            return 1
+        return 2
 
     # ── 常驻 web iframe 层(seat 模式)──
     # iframe 永不卸载/换父(那是仅有的两个浏览器重载触发点):焦点窗/浮卡只
@@ -408,11 +457,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         return self._aux_panes()
 
     def _float_panes(self) -> list[AuxItem]:
-        """悬浮级常驻卡:活跃即在场(全景态也浮着),被 boost 上台时让位。
-
-        两个触发源:timer 值驱动(内容即字段值,保持特判);float_panels
-        引用驱动(内容在 app 面板页里,字段只存 pane id)。
-        """
+        """悬浮级常驻卡:活跃即在场(全景态也浮着),被 boost 上台时让位。"""
         on_stage = set(self._stage_ids())
         items: list[AuxItem] = []
         if self.timer and "timer" not in on_stage:
@@ -424,16 +469,6 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
                 continue
             label = next((p.label for p in self.panes if p.id == "note"), "便签")
             items.append(AuxItem(id=iid, kind="note", index=i, field="notes", label=label))
-        for pid in self.float_panels:
-            if pid in on_stage:
-                continue
-            spec = next((p for p in self.panes if p.id == pid and p.kind == "panel"), None)
-            if spec is None:
-                continue  # 未注册 id:不渲染,快照里字段值原样可见,AI 自纠
-            items.append(AuxItem(
-                id=spec.id, kind="panel", index=-1, field="float_panels",
-                label=spec.label, url=spec.url,
-            ))
         return items
 
     @rx.var(deps=_SCENE_DEPS)
@@ -448,12 +483,15 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         self._normalize_scene_ids()
         self._sync_scroll(event)
         self._sync_arrival(event, pre)
-        self._sync_focus(event)
-        self._sync_boost()
+        self._derive_boost(event)
+        self._derive_float_layout()
 
     @staticmethod
     def _normalize_id(iid: str) -> str:
-        """宽容解析:kind 段写成字段名(folders/texts/...)时重写为 pane id。"""
+        """宽容解析:kind 段写成字段名(folders/texts/...)时重写为 pane id。
+        _ 空占位符原样返回。"""
+        if iid == "_":
+            return iid
         kind, sep, idx = iid.partition(":")
         pane_id = CONTENT_FIELD_PANES.get(kind)
         if pane_id is None:
@@ -461,10 +499,14 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         return f"{pane_id}:{idx}" if sep else pane_id
 
     def _normalize_scene_ids(self) -> None:
-        """focus/boost/scroll/ping 中的字段名 token 归一化为 pane id(AI 的自然错误,直接宽容)。"""
-        self.focus = self._normalize_id(self.focus)
+        """boost/scroll/ping 中的字段名 token 归一化为 pane id(AI 的自然错误,直接宽容)。"""
         if self.boost:
-            self.boost = " ".join(self._normalize_id(i) for i in self.boost.split())
+            rows = []
+            for row in self.boost.split("|"):
+                norm = [self._normalize_id(i) for i in row.strip().split() if i]
+                if norm:
+                    rows.append(" ".join(norm))
+            self.boost = "|".join(rows)
         if self.scroll:
             iid, _, rest = self.scroll.partition(" ")
             self.scroll = f"{self._normalize_id(iid)} {rest}".strip()
@@ -526,64 +568,108 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
 
         self.arrival = [r for i in self.arrival if (r := remap(i)) is not None]
         if self.boost:
-            self.boost = " ".join(r for i in self.boost.split() if (r := remap(i)) is not None)
+            rows = []
+            for row in self.boost.split("|"):
+                remapped = [r for i in row.strip().split() if (r := remap(i)) is not None]
+                if remapped:
+                    rows.append(" ".join(remapped))
+            self.boost = "|".join(rows)
 
-    def _sync_boost(self) -> None:
-        """清理 boost 中失效/超额的 id,防止残留 id 误指后来的新实例。"""
-        if not self.boost:
-            return
-        kept = [i for i in self.boost.split() if self._valid_instance(i)][:2]
-        cleaned = " ".join(kept)
-        if cleaned != self.boost:
-            self.boost = cleaned
+    # ── boost 自动推导 ──
+    def _derive_boost(self, event: EventModel) -> None:
+        """从当前 state 自动推导 boost 并写回。仅内容事件触发;boost 自身事件跳过。
 
-    def _sync_focus(self, event: EventModel) -> None:
-        """内容冒头 + 焦点修复。直接改 self,快照由事后全量投影同步。
-
-        - 冒头按等级:新内容实例到达(AppendEvent),其体量等级 ≥ 焦点所在
-          等级才抢焦点(视频到场抢台;文本在视频台下到场即浮卡)。
-        - 修复:焦点实例被删(remove/pop/clear)后索引悬空,
-          钳到同类末尾实例;同类清空则按 arrival 晋升最近实例,
-          没有才回全景。
-        - timer 是悬浮级:浮卡由推导常驻,永不进舞台、不碰焦点。
+        体量三级制:
+        - 舞台级(video/web)上场即 solo,不与其他类型平铺
+        - 并列级(tile)按 arrival 取最近 TILE_CAP 个,智能排列
+        - 悬浮级(timer/note)永不上台
         """
-        field = event.field
-        if field == "timer":
+        field = getattr(event, "field", "")
+        # boost 自身事件不触发推导(ghost 显式 set/clear boost)
+        if field in ("boost",):
             return
         pane_id = CONTENT_FIELD_PANES.get(field)
         if pane_id is None:
             return
         if field == "folders":
-            # 同步首扫:AI append 后立即有条目可看,不等 poller 周期
             self._sync_folder_views()
-        n = len(getattr(self, field))
-        if isinstance(event, AppendEvent) and n > 0:
-            if field == "web_urls":
-                url = self.web_urls[-1]
-                if url and not url.startswith(WEB_BLOCKED_PREFIX):
+        if field == "web_urls" and isinstance(event, AppendEvent):
+            url = self.web_urls[-1] if self.web_urls else ""
+            if url and not url.startswith(WEB_BLOCKED_PREFIX):
+                try:
                     asyncio.create_task(_probe_web_embed(url))
-            cur_rank = (
-                TIER_RANK.get(self._tier_of(self._parse_focus()[0]), 1)
-                if self.focus else -1
-            )
-            if TIER_RANK.get(self._tier_of(pane_id), 1) >= cur_rank:
-                self.focus = f"{pane_id}:{n - 1}"
-            return
-        if not self.focus:
-            if n > 0:
-                self.focus = f"{pane_id}:{n - 1}"
-            return
-        kind, idx = self._parse_focus()
-        if kind == pane_id and idx >= n:
-            self.focus = f"{pane_id}:{n - 1}" if n > 0 else self._promote_aux()
+                except RuntimeError:
+                    pass  # 无 event loop 时跳过(测试/离线环境兜底)
 
-    def _promote_aux(self) -> str:
-        """主窗被关且同类清空:按 arrival 晋升最近的在场实例当新焦点
-        (浮卡不在 arrival,永不晋升),没有才回全景。"""
+        # 收集可上台实例:舞台级优先,并列级按 arrival 补足
+        stage_ids: list[str] = []
+        tile_ids: list[str] = []
         for iid in reversed(self.arrival):
-            if self._valid_instance(iid):
-                return iid
-        return ""
+            if not self._valid_instance(iid):
+                continue
+            tier = self._tier_of(iid.partition(":")[0])
+            if tier == "stage":
+                stage_ids.append(iid)
+            elif tier == "tile" and iid not in tile_ids:
+                tile_ids.append(iid)
+        # arrival 是反向的,stage_ids/tile_ids 里最新的在末尾
+        stage_ids.reverse()
+        tile_ids.reverse()
+
+        # 舞台级:最新一个 solo
+        if stage_ids:
+            self.boost = stage_ids[0]
+            return
+
+        # 并列级:最近 TILE_CAP 个,智能排列
+        tile_ids = tile_ids[:TILE_CAP]
+        if not tile_ids:
+            self.boost = ""
+            return
+        self.boost = self._arrange_tiles(tile_ids)
+
+    @staticmethod
+    def _arrange_tiles(tile_ids: list[str]) -> str:
+        """将 tile 实例列表排列为 boost 字符串。diagram 优先占 solo row。"""
+        n = len(tile_ids)
+        if n == 1:
+            return tile_ids[0]
+        if n == 2:
+            a, b = tile_ids
+            # diagram 占 solo row 以获得最大宽度
+            if a.startswith("diagram:") or b.startswith("diagram:"):
+                return f"{a}|{b}"
+            return f"{a} {b}"
+        if n == 3:
+            a, b, c = tile_ids
+            # diagram 占 solo row,保留输入顺序
+            if a.startswith("diagram:"):
+                return f"{a}|{b} {c}"
+            if b.startswith("diagram:"):
+                return f"{a}|{b}|{c}"
+            if c.startswith("diagram:"):
+                return f"{a} {b}|{c}"
+            return f"{a}|{b} {c}"
+        # n >= 4: 2x2
+        a, b, c, d = tile_ids[:4]
+        return f"{a} {b}|{c} {d}"
+
+    # ── 浮卡环绕描述 ──
+    _FLOAT_SLOTS = ["右上", "左上", "右中", "左中", "正上", "右下", "左下", "正下"]
+
+    def _derive_float_layout(self) -> None:
+        """从 float_panes + aux_panes 推导浮卡环绕文本描述,写回 float_layout。
+        顺序与 orb.js DOM 渲染一致:float_panes 在前,aux_panes 在后。
+        """
+        parts: list[str] = []
+        for i, item in enumerate(self._float_panes()):
+            slot = self._FLOAT_SLOTS[i % len(self._FLOAT_SLOTS)]
+            parts.append(f"{slot} {item.id}")
+        offset = len(parts)
+        for i, item in enumerate(self._aux_panes()):
+            slot = self._FLOAT_SLOTS[(offset + i) % len(self._FLOAT_SLOTS)]
+            parts.append(f"{slot} {item.id}")
+        self.float_layout = ", ".join(parts) if parts else ""
 
     # ── 文件夹视图:AI 不可见的渲染数据,扫描/diff 逻辑在 helpers/folder_scan ──
     def _sync_folder_views(self) -> None:
@@ -606,9 +692,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
     # ── 用户交互:统一走事件总线,与 AI 命令同一条路径 ──
     @rx.event
     def open_instance(self, instance_id: str):
-        if instance_id == self.focus:
-            return
-        QUEUE.put_nowait(SetEvent(field="focus", data=instance_id))
+        QUEUE.put_nowait(SetEvent(field="boost", data=instance_id))
 
     # ── 渲染 ──
     @classmethod
@@ -622,7 +706,7 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
                 custom_attrs={
                     "data-mood": cls.orb_mood,
                     "data-focused": rx.cond(cls.stage_count > 0, "1", "0"),
-                    "data-focus": cls.focus,
+                    "data-boost": cls.boost,
                     "data-timer": cls.timer,
                     "data-scroll": cls.scroll + "#" + cls.scroll_seq.to_string(),
                     "data-ping": cls.ping + "#" + cls.ping_seq.to_string(),

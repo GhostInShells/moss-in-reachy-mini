@@ -6,13 +6,10 @@
 import reflex as rx
 
 from viewkit.layouts.home.panes import (
-    GLYPH_AGENDA,
     GLYPH_CHART,
     GLYPH_DIAGRAM,
-    GLYPH_EMAIL,
     GLYPH_FILE,
     GLYPH_FOLDER,
-    GLYPH_GENIMG,
     GLYPH_IMAGE,
     GLYPH_NOTE,
     GLYPH_TEXT,
@@ -20,17 +17,6 @@ from viewkit.layouts.home.panes import (
     GLYPH_VIDEO,
     GLYPH_WEB,
 )
-
-
-def _panel_glyph(pane_id) -> rx.Component:
-    """panel 类 pane 的字形按 id 二级分发(kind 相同,只差字形)。"""
-    return rx.match(
-        pane_id,
-        ("agenda", rx.html(GLYPH_AGENDA)),
-        ("email", rx.html(GLYPH_EMAIL)),
-        ("genimg", rx.html(GLYPH_GENIMG)),
-        rx.html(GLYPH_WEB),
-    )
 
 
 def pane_glyph(pane) -> rx.Component:
@@ -43,7 +29,6 @@ def pane_glyph(pane) -> rx.Component:
         ("video", rx.html(GLYPH_VIDEO)),
         ("web", rx.html(GLYPH_WEB)),
         ("folder", rx.html(GLYPH_FOLDER)),
-        ("panel", _panel_glyph(pane.id)),
         ("timer", rx.html(GLYPH_TIMER)),
         ("note", rx.html(GLYPH_NOTE)),
         rx.text(pane.icon),
@@ -243,27 +228,6 @@ def _folder_body(cls, item) -> rx.Component:
     )
 
 
-def _panel_offline_card(item) -> rx.Component:
-    """面板离线降级卡:owner app 未运行时替代 iframe(orb.js tickPanel 探活切换)。"""
-    return rx.box(
-        rx.box(_panel_glyph(item.id), class_name="web-blocked-glyph"),
-        rx.text("面板离线", class_name="web-blocked-title"),
-        rx.text("app 未运行", class_name="web-blocked-url"),
-        class_name="web-blocked panel-offline-card",
-    )
-
-
-def _panel_body(cls, item) -> rx.Component:
-    """通用面板窗:app 自带页面直接 iframe 内嵌(App 自带面板范式,agenda/email 共用)。
-    只读展示,宿主侧 pointer-events 拒交互;离线态由 tickPanel 客户端探活驱动。"""
-    return rx.box(
-        rx.el.iframe(src=item.url, class_name="panel-iframe"),
-        _panel_offline_card(item),
-        class_name="focus-panel",
-        custom_attrs={"data-panel-url": item.url},
-    )
-
-
 def _timer_body(cls) -> rx.Component:
     # JS 驱动(deadline 制走字):data-timer 桥值变化时重置,归零脉冲。
     # 显示元素用 data 属性寻址(非 id):焦点窗与浮卡都可承载,tickTimer 全量刷。
@@ -275,7 +239,8 @@ def _timer_body(cls) -> rx.Component:
 
 
 def _stage_cell(cls, item) -> rx.Component:
-    """一个舞台格:StageItem 驱动的毛玻璃窗(单窗独占、2~4 窗平铺共用同款格)。"""
+    """一个舞台格:StageItem 驱动的毛玻璃窗(单窗独占、2~4 窗平铺共用同款格)。
+    grid-row/column/span 由 layout.py 的 _compute_grid_map 计算,经内联 style 交给 CSS Grid。"""
     return rx.box(
         _glass_window(
             rx.match(
@@ -287,14 +252,17 @@ def _stage_cell(cls, item) -> rx.Component:
                 ("video", _video_body(cls, item)),
                 ("web", _web_body(cls, item)),
                 ("folder", _folder_body(cls, item)),
-                ("panel", _panel_body(cls, item)),
                 ("timer", _timer_body(cls)),
                 # 未知 pane(运行时新增):通用壳窗口
                 rx.text("此面板暂无渲染器", class_name="win-empty"),
             )
         ),
         class_name="stage-cell",
-        custom_attrs={"data-stage-kind": item.kind, "data-pane": item.id},
+        custom_attrs={
+            "data-stage-kind": item.kind, "data-pane": item.id,
+            "data-solo-row": rx.cond(item.solo_in_row, "1", "0"),
+        },
+        style={"gridArea": item.grid_area},
     )
 
 
@@ -408,17 +376,6 @@ def _aux_card(cls, item) -> rx.Component:
                         ),
                     ),
                     (
-                        "panel",
-                        # 浮卡面板:与舞台格同一套 iframe + 离线卡结构(tickPanel
-                        # 按 data-panel-url 探活),尺寸由 aux-panel 收敛到卡片内
-                        rx.box(
-                            rx.el.iframe(src=item.url, class_name="panel-iframe"),
-                            _panel_offline_card(item),
-                            class_name="focus-panel aux-panel",
-                            custom_attrs={"data-panel-url": item.url},
-                        ),
-                    ),
-                    (
                         "note",
                         rx.text(
                             cls.notes[item.index].text,
@@ -457,17 +414,13 @@ def focus_area(cls) -> rx.Component:
             class_name="focus-slot",
             custom_attrs={
                 "data-stage-count": cls.stage_count.to_string(),
+                "data-stage-cols": cls.stage_grid_cols.to_string(),
             },
         ),
         rx.box(
             # 浮卡在前:占稳槽位 0(右上),浮卡增减不挪它(空间记忆)
             rx.foreach(cls.float_panes, lambda item: _aux_card(cls, item)),
-            rx.cond(
-                cls.stage_count > 0,
-                rx.fragment(
-                    rx.foreach(cls.aux_panes, lambda item: _aux_card(cls, item)),
-                ),
-            ),
+            rx.foreach(cls.aux_panes, lambda item: _aux_card(cls, item)),
             id="home-aux",
             class_name="home-aux-layer",
         ),

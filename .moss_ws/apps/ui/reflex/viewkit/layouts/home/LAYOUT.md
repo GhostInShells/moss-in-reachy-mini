@@ -7,27 +7,55 @@ status: stable
 
 Home 主舞台。所有命令带完整路径: `<apps.ui_reflex:命令名 .../>`
 
-舞台内容居中展示;其余内容以浮卡形式散布在舞台周围。
+## 注意力模型
 
-## 注意力与编排
+屏幕只有两个区域:
+- **舞台** — 屏幕中央的大窗。boost 字段列出谁在台上、怎么排。
+- **浮卡** — 环绕舞台的小卡片。所有活跃但不在 boost 里的内容,自动以浮卡在场。
 
-体量三级决定入台行为:
+一条不变量:每个内容实例,id 在 boost 里 = 在舞台,不在 boost 里 = 是浮卡。由此:
+- **挪窗口(上台/下台)只改写 boost**,内容原样保留。
+- **append_*/remove_* 是创建/销毁内容**,销毁后内容即丢失。挪位置永远不用 remove。
+- 任何类型的窗(diagram/chart/image/...)都能当浮卡。note 是独立的便签类型,不是"把别的窗变浮卡"的途径。
+
+体量三级决定自动编排行为:
 - **舞台级**: video, web_url — 独占大窗
-- **并列级**: text, image, diagram, chart, folder, agenda — 2~4 窗自动平铺,其余为浮卡
-- **悬浮级**: note, timer, float_panel — 永不进舞台,浮卡常驻
+- **并列级**: text, image, diagram, chart, folder — 2~4 窗自动平铺,其余为浮卡
+- **悬浮级**: note, timer — 永不进舞台,浮卡常驻
 
-焦点自动推导: 新内容等级≥当前焦点即上台;舞台级到场必抢台;并列级不打断舞台级。
-手动覆盖:
-- `<apps.ui_reflex:set_focus t="text:0"/>` 切焦点, `<apps.ui_reflex:clear_focus/>` 全景
-- `<apps.ui_reflex:set_boost t="image:0"/>` 强制独占, `<apps.ui_reflex:clear_boost/>` 恢复自动
+### boost — 舞台名单与排法
 
-### ping — 瞬态视觉强调
-窗口闪跳(pulse)或柔光(glow),几秒后自动消退,不改焦点/布局/boost。
-- `<apps.ui_reflex:set_ping t="text:0"/>` pulse: 弹跳两下,默认模式
-- `<apps.ui_reflex:set_ping t="chart:0 glow"/>` glow: 柔和呼吸光
-- 浮卡(未上台窗口)同样生效;重复同值重发也触发
-- 适用: 指出某窗口但不切焦点、新内容到齐提醒查看、依次引导视线
-- 不适用: 需要用户仔细看 → 用 focus; 需要持续强调 → 用 boost
+空格 = 同行并排, `|` = 换行, `_` = 空占位格。
+
+读取:boost 值即舞台全貌。
+- `"text:0 text:1|diagram:0"` — texts 上排并排、diagram 下排横跨居中
+- `"text:0 text:1|_ diagram:0"` — texts 上排并排、diagram 在舞台右下格(_ 占左格留白;这仍是舞台上的排法,不是浮卡)
+
+写入(上台/排布):
+- `<apps.ui_reflex:set_boost t="diagram:0"/>` — 独占舞台
+- `<apps.ui_reflex:set_boost t="text:0 text:1"/>` — 左右并排
+- `<apps.ui_reflex:set_boost t="text:0|diagram:0"/>` — 上下叠
+- `<apps.ui_reflex:set_boost t="diagram:0|text:0 text:1"/>` — diagram 上行,两 text 下行
+
+写入(下台变浮卡)——没有单独的"放浮卡"命令,写一个不含它的 boost 即可:
+- 当前 `boost: text:0 text:1|diagram:0`,要把 diagram:0 挪到浮卡:
+  `<apps.ui_reflex:set_boost t="text:0 text:1"/>` — diagram:0 自动成为浮卡,内容不丢
+- `<apps.ui_reflex:clear_boost/>` — 清空舞台,所有窗下屏变浮卡
+
+系统在每次内容变更(append/remove)后自动重推导 boost。因此需要自定义布局时,**先完成所有内容操作,最后一步设 boost**。
+
+### float_layout — 浮卡分布(只读)
+
+`"方位 kind:下标, ..."`,方位:右上/左上/右中/左中/正上/右下/左下/正下。ghost 只读——浮卡的具体方位由系统排布;想让某窗换区域,改写 boost。
+
+## 瞬时强调
+
+### ping — 视觉闪烁
+
+让窗口弹跳(pulse)或泛光(glow),几秒后自动消退。不改布局,不挪窗口,纯粹"指一下"。
+- `<apps.ui_reflex:set_ping t="text:0"/>` — pulse: 弹跳两下
+- `<apps.ui_reflex:set_ping t="chart:0 glow"/>` — glow: 柔和呼吸光
+- 舞台/并列/悬浮三级均适用;重复同值重发也触发
 
 ## 内容窗
 
@@ -60,6 +88,10 @@ JSON: `{"text":"...","dock":"top"}`, dock 取 top/bottom = 被顶替后退居的
 `<apps.ui_reflex:append_web_urls>https://...</apps.ui_reflex:append_web_urls>` 内嵌网页
 部分站点(如 x.com)拒绝被嵌套，前端显示 blocked://
 以 remove_* 关闭。
+
+已知内部 URL:
+- 日程 `http://127.0.0.1:20881/` — 查询/修改走 apps.reminder
+- 生图进度卡 `http://127.0.0.1:20883/` — 调了生图命令后必须同时 append 此 URL
 
 ### diagram — Mermaid 结构图(并列级)
 `<apps.ui_reflex:stream_diagrams>flowchart TD\n  A-->B</apps.ui_reflex:stream_diagrams>` 流式渲染（多行/含特殊字符强制用此命令）
@@ -94,17 +126,5 @@ itemStyle.color 是静态色,chart_action 是瞬时指给你看,不要同时用�
 `<apps.ui_reflex:set_timer t="300:泡面"/>` — 最后10秒脉冲,归零光效
 `<apps.ui_reflex:clear_timer/>`
 
-### float_panel — 任务面板(悬浮级)
-异步任务的实时进度浮卡,面板 server 通过 SSE 自行推送状态。
-`<apps.ui_reflex:append_float_panels>genimg</apps.ui_reflex:append_float_panels>` 打开进度卡
-`<apps.ui_reflex:remove_float_panels index="0"/>` 完成后收卡
-**如果调用了生图命令,必须同时输出上面的 append_float_panels 打开文生图进度卡。**
-
-### agenda — 日程
-`<apps.ui_reflex:set_focus t="agenda"/>` 打开时间线, clear_focus 收起。查询/修改走 apps.reminder。
-
 ## 滚动
 `<apps.ui_reflex:set_scroll t="text:0 down"/>` — down/up/top/bottom, folder 同理。流式输出自动跟底。
-
-## 邮件
-`<apps:start fullname="utility/email"/>` 独立桌面 app, 操作走 email channel。

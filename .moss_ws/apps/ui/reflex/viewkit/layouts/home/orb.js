@@ -32,13 +32,14 @@
 
   function setPopOrigin() {
     var bridge = document.getElementById('home-orb-data');
-    var pane = bridge && bridge.dataset.focus;
+    var pane = bridge && bridge.dataset.boost;
     var from = null;
     var c = window.__mossPopFrom;
     if (c && Date.now() - c[2] < 900) from = c;
     else if (pane) {
-      // 实例焦点 "kind:index" 回退到类型图标位置
-      from = CHIP_POS[pane] || CHIP_POS[pane.split(':')[0]] || null;
+      // 取 boost 第一个实例 id 作为弹入动画起点
+      var first = pane.split('|')[0].trim().split(/\s+/)[0];
+      from = CHIP_POS[first] || CHIP_POS[first.split(':')[0]] || null;
     }
     var st = document.documentElement.style;
     st.setProperty('--pop-dx', (from ? from[0] - window.innerWidth / 2 : 0) + 'px');
@@ -835,11 +836,14 @@
         var src = host.dataset.diagramSrc || '';
         var d = host.__diag || (host.__diag = { src: null, at: 0, done: null, busy: false });
         if (src !== d.src) { d.src = src; d.at = performance.now(); return; }
-        if (d.busy || d.done === src) return;
-        if (performance.now() - d.at < 160) return;
-        if (!src.trim()) { d.done = src; return; }
         var box = host.querySelector('.diagram-svg');
         if (!box) return;
+        // done 缓存必须对着 DOM 实证:React 重排(boost 上下台换位)可能复用
+        // host 节点(__diag 存活)却重建子树——SVG 是 JS 注入的,virtual DOM
+        // 里没有,重排即被抹掉。盒子空了就重画,不管缓存怎么说。
+        if (d.busy || (d.done === src && box.firstChild)) return;
+        if (performance.now() - d.at < 160) return;
+        if (!src.trim()) { d.done = src; return; }
         d.busy = true;
         var id = 'moss-diag-' + (++st.seq);
         // 测量容器设为窗宽,mermaid 按此宽度布局(gantt 不再被 viewport 撑宽)

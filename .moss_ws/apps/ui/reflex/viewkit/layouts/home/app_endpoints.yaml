@@ -1,9 +1,0 @@
-# App 自带面板(kind=panel 的 PaneSpec)的 iframe 内容源 —— 纯 id → url 映射。
-#
-# home 私有资产:URL/端口对 Ghost 完全不注入,模型命令只用短名(= pane id =
-# app 的 channel 名约定)。UI 属性(label/kind/ring/tier)仍在 panes.py 里,
-# 这里只管 url;查不到 id → 空 url → 离线降级卡兜底。
-#
-# 端口在 app 侧的权威标注见各 app 的 APP.md,两处不一致时探活失败显示离线卡,不崩。
-agenda: http://127.0.0.1:20881/
-genimg: http://127.0.0.1:20883/

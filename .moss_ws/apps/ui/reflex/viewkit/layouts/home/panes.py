@@ -3,9 +3,6 @@
 layout.py(hook 推导)与 components.py(渲染)共用的公共底层,不 import 两者。
 """
 
-from pathlib import Path
-
-import yaml
 from pydantic import BaseModel, Field
 
 from viewkit.helpers.folder_scan import FolderEntry
@@ -45,7 +42,7 @@ class PaneSpec(BaseModel):
     icon: str = Field(default="·", description="kind 未内置时的回退字形(单字符)")
     kind: str = Field(default="shell", description="渲染方式: text | image | video | web | shell")
     ring: int = Field(default=0, description="所在轨道: 0 内环 | 1 外环")
-    url: str = Field(default="", description="panel pane 的 iframe 内容源(app 自带面板,如 agenda/email)")
+    url: str = Field(default="", description="iframe 内容源 URL")
     tier: str = Field(default="tile", description="体量等级: stage 独占舞台 | tile 可共享平铺 | float 永不进舞台")
 
 
@@ -94,8 +91,8 @@ class StageItem(BaseModel):
     ObjectVar 的 .entries() 方法(见 layout.py 同款注),按 item 摊平绕开。
     """
 
-    id: str  # "kind:index" 或裸 id(panel/timer)
-    kind: str  # 渲染分发键: text | image | video | web | folder | panel | timer | shell
+    id: str  # "kind:index" 或裸 id(timer)
+    kind: str  # 渲染分发键: text | image | video | web | folder | timer | shell
     index: int = -1
     label: str = ""
     url: str = ""  # web 真实 URL / panel iframe 源
@@ -103,30 +100,17 @@ class StageItem(BaseModel):
     folder_path: str = ""
     folder_missing: bool = False
     folder_entries: list[FolderEntry] = []
+    # CSS Grid 定位(1-based,由 _stage_items 根据 boost 布局计算)
+    grid_row: int = 1
+    grid_col: int = 1
+    grid_row_span: int = 1
+    grid_col_span: int = 1
+    # grid-area 简写 "row-start / col-start / row-end / col-end",服务端算成整串。
+    # span 必须与起始格同时到达 CSS:拆成 gridRowSpan/gridColumnSpan 是非标准属性,
+    # 浏览器静默忽略,格子退化成自动流(3 窗会摊成三行)。
+    grid_area: str = "auto"
+    solo_in_row: bool = False  # 行内唯一格:不出让余列,居中约束
 
-
-# ── App 自带面板的内容源(home 私有资产,对模型不注入)──
-class AppEndpoints(BaseModel):
-    """panel 类 pane 的 iframe 内容源(app_endpoints.yaml,ConfigType 同款建模纪律)。
-
-    每个字段 = 一个 panel pane 的 url,字段名 = pane id;加新 panel app 时
-    此处加一个字段、yaml 加一行。缺省空串 → 离线降级卡兜底。
-    端口权威标注见各 app 的 APP.md。
-    """
-
-    agenda: str = ""
-    genimg: str = ""
-
-    @classmethod
-    def load(cls) -> "AppEndpoints":
-        path = Path(__file__).parent / "app_endpoints.yaml"
-        try:
-            return cls.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
-        except FileNotFoundError:
-            return cls()
-
-
-_APP_ENDPOINTS = AppEndpoints.load()
 
 # 轨道分类:内环(0) = 流式内容,外环(1) = 窗口/工具
 DEFAULT_PANES = [
@@ -137,14 +121,12 @@ DEFAULT_PANES = [
     PaneSpec(id="video", label="视频", kind="video", tier="stage"),
     PaneSpec(id="web", label="网页", kind="web", ring=1, tier="stage"),
     PaneSpec(id="folder", label="文件夹", kind="folder", ring=1, tier="tile"),
-    PaneSpec(id="agenda", label="日程", kind="panel", ring=1, url=_APP_ENDPOINTS.agenda, tier="tile"),
-    PaneSpec(id="genimg", label="生图", kind="panel", ring=1, url=_APP_ENDPOINTS.genimg, tier="float"),
     PaneSpec(id="timer", label="计时器", kind="timer", ring=1, tier="float"),
     PaneSpec(id="note", label="便签", kind="note", tier="float"),
 ]
 
 # pane 类型 id → 承载内容实例的 list 字段;冒头/角标全部由这张表推导
-# (panel 类 pane 与 timer 无内容列表,不在此表:永不产生浮卡,shrink 即收回轨道)
+# (timer 无内容列表,不在此表:永不产生浮卡,shrink 即收回轨道)
 PANE_CONTENT_FIELDS = {
     "text": "texts",
     "image": "images",
@@ -191,30 +173,10 @@ GLYPH_FILE = (
     '<path d="M7 2.5h6.5L19 8v11.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2z"/>'
     '<path d="M13.5 2.5V8H19"/></svg>'
 )
-GLYPH_AGENDA = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
-    ' stroke-linecap="round" stroke-linejoin="round">'
-    '<circle cx="5" cy="6.5" r="1.4"/><path d="M9.5 6.5H20"/>'
-    '<circle cx="5" cy="12" r="1.4"/><path d="M9.5 12H20"/>'
-    '<circle cx="5" cy="17.5" r="1.4"/><path d="M9.5 17.5H16"/></svg>'
-)
-GLYPH_EMAIL = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
-    ' stroke-linecap="round" stroke-linejoin="round">'
-    '<rect x="3" y="5" width="18" height="14" rx="2.5"/>'
-    '<path d="m4 7 8 6 8-6"/></svg>'
-)
 GLYPH_TIMER = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
     ' stroke-linecap="round" stroke-linejoin="round">'
     '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 10v3.5l2.6 2.6M9.5 2.5h5"/></svg>'
-)
-GLYPH_GENIMG = (
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'
-    ' stroke-linecap="round" stroke-linejoin="round">'
-    '<rect x="3" y="4" width="18" height="16" rx="3"/>'
-    '<path d="M4.5 18.5 10 13l4 4 3-3 2.5 2.5"/>'
-    '<path d="m15.5 6.5.8 1.7 1.7.8-1.7.8-.8 1.7-.8-1.7-1.7-.8 1.7-.8z"/></svg>'
 )
 GLYPH_DIAGRAM = (
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"'

@@ -223,46 +223,57 @@ html.home-focused .home-root::after {
   position: relative;
   z-index: 2;
 }
-/* 舞台:屏幕正中(与心核同心)。几何两级制(自适应 + 上下限):
-   ① 格几何只看数量——1 独占 / 2 左右 / 3 上二下一居中 / 4 二乘二,
-      格尺寸 --cw/--ch 一处定义,flex-wrap 自动成行;格是窗的上限,不是窗本身。
-   ② 窗随内容自适应,空白边一律收窄(image 的窄边是标杆)——分型见 .focus-win 覆盖:
-      image/timer 双向贴内容;video 贴 16:9;text/folder 定宽贴排版、
-      高随内容(短则收拢,长则封顶滚动);web/panel 充满格(页面自适应无空边)。 */
+/* 舞台:屏幕正中(与心核同心)。CSS Grid 布局,列数由 data-stage-cols 驱动。
+   格尺寸 --cw/--ch 一处定义,grid 列均分可用宽;格是窗的上限,不是窗本身。
+   窗随内容自适应,空白边一律收窄(image 的窄边是标杆)——分型见 .focus-win 覆盖:
+   image/timer 双向贴内容;video 贴 16:9;text/folder 定宽贴排版、
+   高随内容(短则收拢,长则封顶滚动);web/panel 充满格(页面自适应无空边)。 */
 .focus-slot {
   --cw: min(1440px, 88vw);
   --ch: min(76vh, 860px);
-  width: var(--cw);
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  gap: 20px;
+  justify-items: center;
+  align-items: center;
   justify-content: center;
   align-content: center;
-  align-items: center;
-  gap: 20px;
 }
+.focus-slot[data-stage-cols="1"] { grid-template-columns: 1fr; }
+.focus-slot[data-stage-cols="2"] { grid-template-columns: repeat(2, 1fr); }
+.focus-slot[data-stage-cols="3"] { grid-template-columns: repeat(3, 1fr); }
+.focus-slot[data-stage-cols="4"] { grid-template-columns: repeat(4, 1fr); }
 /* 空台(浮卡在场但无舞台窗):收拢成心核附近的虚位,浮卡环着心核浮 */
 .focus-slot[data-stage-count="0"] {
+  display: flex;  /* 空台回退 flex:无格子供 grid 布局,flex 保持居中虚位 */
   width: 40vmin;
   height: 40vmin;
 }
-/* 双列几何:2 窗左右并排,3 窗上二下一(居中),4 窗 2×2 */
+/* 多窗:格宽减半,总宽包住 2 列 + gap */
 .focus-slot[data-stage-count="2"],
 .focus-slot[data-stage-count="3"],
 .focus-slot[data-stage-count="4"] {
   --cw: calc(min(1600px, 96vw) / 2 - 10px);
-  width: calc(var(--cw) * 2 + 20px);
+  width: min(calc(var(--cw) * 2 + 20px), 98vw);
 }
 .focus-slot[data-stage-count="3"],
 .focus-slot[data-stage-count="4"] {
   --ch: calc(min(84vh, 880px) / 2 - 10px);
 }
-/* 舞台格:固定几何的容器,窗在格内居中(窗贴内容时格的余量不显形) */
+/* 舞台格:grid 子项,grid-row/column/span 由内联 style 指定 */
 .stage-cell {
   width: var(--cw);
   height: var(--ch);
   display: flex;
   align-items: center;
   justify-content: center;
+}
+/* 行内唯一格:不出让余列填满,stage-cell 收拢到内容宽,居中约束 */
+.stage-cell[data-solo-row="1"] {
+  width: auto;
+}
+.stage-cell[data-solo-row="1"] .focus-win {
+  width: auto;
+  max-width: var(--cw);
 }
 .focus-win {
   position: relative;
@@ -298,7 +309,13 @@ html.home-focused .home-root::after {
 .stage-cell[data-stage-kind="chart"] .focus-win {
   min-height: 220px;
 }
-/* 自适应分型 · 结构图:吃满格宽(图是等比 contain,窗越宽字越大)、高随图伸缩 */
+/* 自适应分型 · 结构图:吃满格宽(图是等比 contain,窗越宽字越大)、高随图伸缩。
+   并列级 tile 布局时格宽可能缩到一半甚至四分之一,mermaid 的 timeline/gantt/
+   flowchart 按格宽测量渲染,字体会等比缩小至不可读。给 diagram 格一个最小宽度:
+   flex-wrap 会在空间不够时将其挤到独立行,以全宽渲染,保证文字可读。 */
+.stage-cell[data-stage-kind="diagram"] {
+  min-width: 680px;
+}
 .stage-cell[data-stage-kind="diagram"] .focus-win {
   width: 100%;
   height: fit-content;
