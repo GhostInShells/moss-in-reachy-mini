@@ -173,7 +173,14 @@ class LynnGhost(Atom):
         引用在 shell.clear() 时被 task done-callbacks 原位 mutate 终态化
         (synced by _set_result → _task_done_callback → on_done_task)。
         下一轮读时始终一致,无需额外同步。
+
+        articulate() 开头已抢先 stash 了正确的 interpretation 引用(此时
+        shell.interpreting() 还是本轮 interpreter)。打断轮 _persist_turn
+        跑到这里时 shell.interpreting() 可能已指向下一轮的新 interpreter,
+        因此只在 key 不存在时才写入, 避免覆盖正确引用。
         """
+        if moment_id in self._interp_stash:
+            return
         shell = self._container.get(MOSShell)
         if shell is None:
             return
@@ -203,8 +210,6 @@ class LynnGhost(Atom):
             # 未终态化(罕见竞态):保留 stash 不消费,下一次读仍有机会。
             return None
         self._interp_stash.pop(moment_id, None)
-        if not interp.interrupted:
-            return None  # 正常轮
 
         # 打断类错误码(INTERRUPTED/CLEARED 等 200-299)全部归入 cancelled_tasks
         # (CommandErrorCode.is_cancelled);failed_tasks 是真正运行过并报错的
@@ -213,18 +218,28 @@ class LynnGhost(Atom):
             set(interp.cancelled_tasks.values()) | set(interp.pending_tasks.values())
         )
         failed = sorted(set(interp.failed_tasks.values()))
+        # 用实际任务数据判断是否被打断, 而非 interp.interrupted 标志:
+        # append 模式下 close(cancel_executing=False) 不会置位 interrupted,
+        # 但 cancelled_tasks / pending_tasks 数据本身是正确的。
+        if not unexecuted and not failed:
+            return None  # 无未完成任务, 正常轮
 
         notes = (
             f"（已执行 {len(interp.success_tasks)} 个，已取消 {len(interp.cancelled_tasks)} 个，"
             f"失败 {len(interp.failed_tasks)} 个）"
         )
-        if unexecuted:
-            lines = ["上轮输出被打断，以下命令未被执行："]
-            lines.append("  " + ", ".join(unexecuted))
+        success = sorted(interp.success_tasks.values())
+        if success:
+            lines = ["上轮输出被打断。"]
+            lines.append("已执行：")
+            lines.append("  " + ", ".join(success))
         else:
-            lines = ["上轮输出被打断，全部命令已执行完毕。"]
+            lines = ["上轮输出被打断，无命令执行成功。"]
+        if unexecuted:
+            lines.append("未被执行：")
+            lines.append("  " + ", ".join(unexecuted))
         if failed:
-            lines.append("以下命令已实际运行但执行失败（勿盲目重跑）：")
+            lines.append("执行失败（勿盲目重跑）：")
             lines.append("  " + ", ".join(failed))
         lines.append(notes)
         return (
@@ -370,6 +385,17 @@ class LynnGhost(Atom):
         # 由 to_model_request(moment) 的 previous_reaction_messages 渲染。
         # last moment id 由 _persist_turn 进程内追踪, 与后端解耦——stash 本就
         # 只在本进程存活, 不需要回读存储。
+        #
+        # 本轮 interpretation 引用在此刻捕获, 后续无论本轮正常完成还是被打断,
+        # 框架都会原地 mutate 该对象(done/interrupted/tasks)。_persist_turn 中
+        # 的 _stash_interpretation 会检查 key 已存在则跳过, 避免抓到已被替换的
+        # 新 interpreter。
+        if self._interp_stash.get(moment.id) is None:
+            shell = self._container.get(MOSShell)
+            if shell is not None:
+                cur = shell.interpreting()
+                if cur is not None:
+                    self._interp_stash[moment.id] = cur.interpretation()
         report: str | None = None
         if self._last_persisted_moment_id is not None:
             report = self._gen_report(self._last_persisted_moment_id)

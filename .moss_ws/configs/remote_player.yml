@@ -1,0 +1,10 @@
+# RemotePlayer 播放后端选择
+#
+# backend 可选值:
+#   auto      - 自动检测(默认): ReachyMini 在线 → Zenoh 远端播放,
+#               离线 → 本地 miniaudio 播放
+#   remote    - 强制 Zenoh 远端播放, 跳过在线检测
+#   miniaudio - 强制本地 miniaudio 播放, 跳过在线检测
+#
+# 修改后无需重启, 下次 TTS 合成自动生效。
+backend: miniaudio

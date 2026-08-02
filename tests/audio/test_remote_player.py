@@ -10,7 +10,7 @@ from ghoshell_moss.contracts.speech import AudioFormat
 from ghoshell_moss.host.speech.capture.audio_transport import AudioTransport
 from ghoshell_moss.host.speech.player.miniaudio_player import MiniAudioStreamPlayer
 
-from framework.audio.remote_player import RemotePlayer, RemotePlayerProvider
+from framework.audio.remote_player import RemotePlayer, RemotePlayerConfig, RemotePlayerProvider
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -34,13 +34,13 @@ class FakeCache:
         self._data.pop(key, None)
 
 
-def _make_player(*, online: bool = False, transport=None, cache=None):
+def _make_player(*, online: bool = False, transport=None, cache=None, backend="auto"):
     """Create RemotePlayer with controlled dependencies."""
     if cache is None:
         cache = FakeCache(online=online)
     if transport is None:
         transport = MagicMock(spec=AudioTransport)
-    return RemotePlayer(transport=transport, logger=MagicMock(), cache=cache)
+    return RemotePlayer(transport=transport, logger=MagicMock(), cache=cache, backend=backend)
 
 
 def _make_chunk(size: int = 1600, rate: int = 16000) -> np.ndarray:
@@ -402,6 +402,100 @@ class TestDynamicTransition:
         local.wait_play_done.assert_not_awaited()
 
 
+# ── backend config ────────────────────────────────────────────────────────────
+
+class TestBackendConfig:
+    """backend parameter controls remote/local path independently of cache."""
+
+    def test_backend_remote_forces_remote_even_when_offline(self):
+        transport = MagicMock(spec=AudioTransport)
+        player = _make_player(online=False, transport=transport, backend="remote")
+
+        player.add(_make_chunk(160), audio_type=AudioFormat.PCM_S16LE, rate=16000)
+
+        transport.pub_pcm.assert_called_once()
+
+    def test_backend_miniaudio_forces_local_even_when_online(self):
+        transport = MagicMock(spec=AudioTransport)
+        player = _make_player(online=True, transport=transport, backend="miniaudio")
+
+        with patch.object(MiniAudioStreamPlayer, "_start_playback"):
+            player.add(_make_chunk(160), audio_type=AudioFormat.PCM_S16LE, rate=16000)
+
+        transport.pub_pcm.assert_not_called()
+        assert player._local is not None
+
+    def test_backend_auto_uses_cache_when_online(self):
+        transport = MagicMock(spec=AudioTransport)
+        player = _make_player(online=True, transport=transport, backend="auto")
+
+        player.add(_make_chunk(160), audio_type=AudioFormat.PCM_S16LE, rate=16000)
+
+        transport.pub_pcm.assert_called_once()
+
+    def test_backend_auto_uses_cache_when_offline(self):
+        transport = MagicMock(spec=AudioTransport)
+        player = _make_player(online=False, transport=transport, backend="auto")
+
+        with patch.object(MiniAudioStreamPlayer, "_start_playback"):
+            player.add(_make_chunk(160), audio_type=AudioFormat.PCM_S16LE, rate=16000)
+
+        transport.pub_pcm.assert_not_called()
+
+    def test_backend_remote_clear_sends_zero_rate_header(self):
+        transport = MagicMock(spec=AudioTransport)
+        player = _make_player(online=False, transport=transport, backend="remote")
+
+        import asyncio
+        asyncio.run(player.clear())
+
+        transport.pub_pcm.assert_called_once_with(struct.pack(">IB", 0, 0))
+
+    @pytest.mark.asyncio
+    async def test_backend_miniaudio_clear_delegates_to_local(self):
+        player = _make_player(online=True, backend="miniaudio")
+        local = _install_mock_local(player)
+
+        await player.clear()
+
+        local.clear.assert_awaited_once()
+
+    def test_backend_remote_no_cache_needed(self):
+        """remote mode works without cache at all."""
+        transport = MagicMock(spec=AudioTransport)
+        player = _make_player(cache=None, transport=transport, backend="remote")
+
+        player.add(_make_chunk(160), audio_type=AudioFormat.PCM_S16LE, rate=16000)
+
+        transport.pub_pcm.assert_called_once()
+
+    def test_backend_miniaudio_no_cache_needed(self):
+        """miniaudio mode works without cache at all."""
+        player = _make_player(cache=None, backend="miniaudio")
+
+        with patch.object(MiniAudioStreamPlayer, "_start_playback"):
+            player.add(_make_chunk(160), audio_type=AudioFormat.PCM_S16LE, rate=16000)
+
+        assert player._local is not None
+
+
+class TestRemotePlayerConfig:
+    def test_conf_name(self):
+        assert RemotePlayerConfig.conf_name() == "remote_player"
+
+    def test_default_backend_is_auto(self):
+        cfg = RemotePlayerConfig()
+        assert cfg.backend == "auto"
+
+    def test_backend_remote(self):
+        cfg = RemotePlayerConfig(backend="remote")
+        assert cfg.backend == "remote"
+
+    def test_backend_miniaudio(self):
+        cfg = RemotePlayerConfig(backend="miniaudio")
+        assert cfg.backend == "miniaudio"
+
+
 # ── Provider ──────────────────────────────────────────────────────────────────
 
 class TestRemotePlayerProvider:
@@ -412,6 +506,7 @@ class TestRemotePlayerProvider:
     async def test_factory_returns_remote_player_with_cache(self):
         from ghoshell_container import IoCContainer
         from ghoshell_moss.contracts.cache import Cache
+        from ghoshell_moss.contracts.configs import ConfigStore
         from ghoshell_moss.contracts.logger import LoggerItf
         from ghoshell_moss.core.blueprint.matrix import Matrix
 
@@ -423,12 +518,16 @@ class TestRemotePlayerProvider:
         matrix = MagicMock(spec=Matrix)
         matrix.session = FakeSession()
         logger = MagicMock(spec=LoggerItf)
+        config_store = MagicMock(spec=ConfigStore)
+        config_store.get_or_create.return_value = RemotePlayerConfig()
 
         def force_fetch(contract):
             if contract is Matrix:
                 return matrix
             if contract is LoggerItf:
                 return logger
+            if contract is ConfigStore:
+                return config_store
             raise KeyError(contract)
 
         con.force_fetch.side_effect = force_fetch
@@ -438,3 +537,5 @@ class TestRemotePlayerProvider:
         assert isinstance(player, RemotePlayer)
         assert player._cache is matrix.session.cache
         assert player._transport is not None
+        assert player._backend == "auto"
+        config_store.get_or_create.assert_called_once()

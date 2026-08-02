@@ -10,9 +10,10 @@ ghost 下一轮应能说出哪些命令没执行。
 """
 
 import asyncio
+import contextlib
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from ghoshell_container import IoCContainer
 from ghoshell_moss.core.blueprint.mindflow import Moment, Reaction
@@ -448,3 +449,214 @@ class TestModelHistoryInjection:
         assert any("done: 5" in t for t in texts)
         assert not any("Stop Reason" in t for t in texts)
         assert texts[-1] == "继续"
+
+
+# ── 场景测试: 连续两轮对话，打断轮后 shell_report 注入 ──
+
+
+class TestInterruptedTurnScenario:
+    """场景: 用户连续两轮对话，第一轮输出被用户打断，第二轮模型请求应包含
+    精确的 shell_report，列出未执行命令。
+
+    此测试面向用户可感知的行为，不测试内部方法。只 mock LLM agent 边界，
+    其余全部用真 shell + 真 channel + 真 CTML。
+    """
+
+    @staticmethod
+    def _mk_articulator(moment_id: str) -> MagicMock:
+        """创建 Articulator mock，仅提供 moment 和 thinking_effort。"""
+        from ghoshell_moss.core.blueprint.mindflow import Moment as M
+        articulator = MagicMock()
+        articulator.moment = M(id=moment_id)
+        articulator.thinking_effort.return_value = ""
+        return articulator
+
+    @staticmethod
+    def _mock_run_stream(ghost: LynnGhost, capture: dict):
+        """Mock ghost._agent.run_stream，捕获传给模型的 user_prompt parts，
+        然后产出一次文本流后正常结束。同时 mock model_history 避免
+        memento 后端依赖。"""
+
+        class _FakeStream:
+            def __init__(self):
+                self.response = MagicMock()
+
+            async def stream_text(self, delta=True, debounce_by=None):
+                yield "test"
+
+        @contextlib.asynccontextmanager
+        async def _fake_run_stream(*, user_prompt, **kwargs):
+            capture["parts"] = list(user_prompt)
+            yield _FakeStream()
+
+        ghost._agent.run_stream = _fake_run_stream
+        ghost.model_history = MagicMock(return_value=[])
+        ghost.save_model_request = MagicMock()  # 避免落盘副作用
+        ghost._log_round = MagicMock()
+
+    async def test_shell_report_in_next_turn_after_interrupt(self):
+        """Turn 1 输出 5 个 CTML 命令（t:a~t:e），执行到 t:c 时被用户打断。
+        Turn 2 开始时，articulate 在模型请求最前面注入 <shell_report>，
+        列出未执行的 t:c, t:d, t:e，并注明已执行 2 个。
+        """
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+
+            # ── Turn 1: 打断轮 ──
+            # 模拟 ghost_runtime._stream_execute:
+            #   shell.interpreter(kind='append') → 送入 CTML → 打断 → clear
+            interp1 = await shell.interpreter(kind="append", clear_after_exit=False)
+            async with interp1:
+                interp1.feed(CTML_5)
+                interp1.commit()
+                await interp1.wait_compiled()
+
+                # 模拟 articulate 开头 stash（lynn.py:388-393）
+                ghost._interp_stash["m1"] = interp1.interpretation()
+
+                # 等待 c 开始执行，然后打断
+                await asyncio.wait_for(harness.started.wait(), timeout=5)
+                await asyncio.wait_for(shell.clear(), timeout=5)
+
+            # async with 退出：interp1.__aexit__ → close(cancel_executing=False)
+            # 但 close 检测 _closed=True（已被 clear 设置），no-op。
+            harness.gate.set()
+
+            # 模拟 articulate finally: _persist_turn（lynn.py:496）
+            ghost._persist_turn(
+                MagicMock(id="m1"), "partial output", failed=True
+            )
+
+            # ── Turn 2: 下一轮正常执行 ──
+            # 创建新 interpreter（模拟 ghost_runtime 下一轮）
+            interp2 = await shell.interpreter(kind="append", clear_after_exit=False)
+
+            # Mock agent 并调用 articulate
+            capture: dict = {}
+            self._mock_run_stream(ghost, capture)
+
+            articulator = self._mk_articulator("m2")
+            async with interp2:
+                # articulate 会自动在 interp2 上 stash → gen_report → inject
+                gen = ghost.articulate(articulator)
+                # 消费到第一个 yield（已过 report 注入逻辑）
+                first_text = await anext(gen)
+                # 关闭 generator，触发 finally → _persist_turn
+                with contextlib.suppress(StopAsyncIteration):
+                    await gen.aclose()
+
+            # ── 验证：Turn 2 的模型请求包含 shell_report ──
+            parts = capture.get("parts", [])
+            report_texts = [
+                p.content for p in parts
+                if hasattr(p, "content") and "<shell_report>" in p.content
+            ]
+            assert len(report_texts) == 1, (
+                f"expected exactly 1 shell_report part, got {len(report_texts)}: {parts}"
+            )
+            report_content = report_texts[0]
+            assert "t:c" in report_content
+            assert "t:d" in report_content
+            assert "t:e" in report_content
+            assert "已执行 2 个" in report_content
+            assert "已执行：" in report_content
+            assert "t:a" in report_content  # 在已执行列表中
+            assert "t:b" in report_content  # 在已执行列表中
+            # 确认未执行列表中不包含已成功执行的命令
+            section = unexec_section(report_content)
+            assert "t:a" not in section
+            assert "t:b" not in section
+
+    async def test_normal_turn_no_shell_report(self):
+        """正常轮（无打断）：下一轮请求不应包含 shell_report。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+
+            # ── Turn 1: 正常完成 ──
+            interp1 = await shell.interpreter(kind="append", clear_after_exit=False)
+            async with interp1:
+                interp1.feed(CTML_5)
+                interp1.commit()
+                await interp1.wait_compiled()
+                ghost._interp_stash["m1"] = interp1.interpretation()
+                harness.gate.set()
+                await asyncio.wait_for(interp1.wait_stopped(), timeout=5)
+
+            ghost._persist_turn(MagicMock(id="m1"), "full output")
+
+            # ── Turn 2 ──
+            interp2 = await shell.interpreter(kind="append", clear_after_exit=False)
+
+            capture: dict = {}
+            self._mock_run_stream(ghost, capture)
+
+            articulator = self._mk_articulator("m2")
+            async with interp2:
+                gen = ghost.articulate(articulator)
+                await anext(gen)
+                with contextlib.suppress(StopAsyncIteration):
+                    await gen.aclose()
+
+            # 验证: 无 shell_report
+            parts = capture.get("parts", [])
+            texts = [p.content for p in parts if hasattr(p, "content")]
+            assert not any("<shell_report>" in t for t in texts), (
+                f"unexpected shell_report in normal turn: {texts}"
+            )
+
+    async def test_report_not_repeated(self):
+        """shell_report 只注入一次：Turn 3 不应再看到 Turn 1 的报告。"""
+        harness = ChannelHarness()
+        async with mk_shell(harness) as shell:
+            ghost = mk_ghost(shell)
+
+            # Turn 1: 打断
+            interp1 = await shell.interpreter(kind="append", clear_after_exit=False)
+            async with interp1:
+                interp1.feed(CTML_5)
+                interp1.commit()
+                await interp1.wait_compiled()
+                ghost._interp_stash["m1"] = interp1.interpretation()
+                await asyncio.wait_for(harness.started.wait(), timeout=5)
+                await asyncio.wait_for(shell.clear(), timeout=5)
+            harness.gate.set()
+            ghost._persist_turn(MagicMock(id="m1"), "partial", failed=True)
+
+            # Turn 2: 下一轮（应注入 shell_report）
+            interp2 = await shell.interpreter(kind="append", clear_after_exit=False)
+            capture2: dict = {}
+            self._mock_run_stream(ghost, capture2)
+            art2 = self._mk_articulator("m2")
+            async with interp2:
+                gen = ghost.articulate(art2)
+                await anext(gen)
+                with contextlib.suppress(StopAsyncIteration):
+                    await gen.aclose()
+
+            # 确认 Turn 2 有 shell_report
+            assert any(
+                "<shell_report>" in p.content
+                for p in capture2.get("parts", [])
+                if hasattr(p, "content")
+            )
+
+            # Turn 3: 不应再有 shell_report（stash 已被 pop）
+            interp3 = await shell.interpreter(kind="append", clear_after_exit=False)
+            capture3: dict = {}
+            self._mock_run_stream(ghost, capture3)
+            art3 = self._mk_articulator("m3")
+            async with interp3:
+                gen = ghost.articulate(art3)
+                await anext(gen)
+                with contextlib.suppress(StopAsyncIteration):
+                    await gen.aclose()
+
+            texts3 = [
+                p.content for p in capture3.get("parts", [])
+                if hasattr(p, "content")
+            ]
+            assert not any("<shell_report>" in t for t in texts3), (
+                f"shell_report leaked into Turn 3: {texts3}"
+            )

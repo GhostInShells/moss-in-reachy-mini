@@ -22,17 +22,36 @@ import asyncio
 import struct
 import threading
 import time
+from typing import Literal
 
 import numpy as np
-from ghoshell_container import Provider
+from ghoshell_container import IoCContainer, Provider
 from ghoshell_common.contracts import LoggerItf
 from ghoshell_moss.contracts.cache import Cache
+from ghoshell_moss.contracts.configs import ConfigStore, ConfigType
 from ghoshell_moss.contracts.speech import AudioFormat, StreamAudioPlayer
 from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.host.speech.capture.audio_transport import AudioTransport
 from ghoshell_moss.host.speech.capture.matrix_audio_transport import MatrixAudioTransport
 from ghoshell_moss.host.speech.player.miniaudio_player import MiniAudioStreamPlayer
 from ghoshell_moss.topics.audio import AudioRuntimeTopic
+from pydantic import Field
+
+
+class RemotePlayerConfig(ConfigType):
+    """RemotePlayer 播放后端选择。
+
+    配置存储在 workspace/configs/remote_player.yml，可通过 matrix.configs 修改。
+    """
+
+    backend: Literal["auto", "remote", "miniaudio"] = Field(
+        default="auto",
+        description="播放后端: auto(在线→remote, 离线→miniaudio) / remote(强制 Zenoh) / miniaudio(强制本地)。",
+    )
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return "remote_player"
 
 
 class RemotePlayer(StreamAudioPlayer):
@@ -41,6 +60,11 @@ class RemotePlayer(StreamAudioPlayer):
     Checks ReachyMini online heartbeat on each add() — when the app is
     running, audio goes to Zenoh; when offline, it delegates to an internal
     MiniAudioStreamPlayer for local playback.
+
+    Backend selection is controlled by RemotePlayerConfig.backend:
+    - "auto": auto-detect via cache key (default)
+    - "remote": force Zenoh, skip cache check
+    - "miniaudio": force local playback, skip cache check
     """
 
     audio_type = AudioFormat.PCM_S16LE
@@ -59,10 +83,12 @@ class RemotePlayer(StreamAudioPlayer):
         *,
         logger: LoggerItf | None = None,
         cache: Cache | None = None,
+        backend: Literal["auto", "remote", "miniaudio"] = "auto",
     ):
         self._transport = transport
         self._logger = logger
         self._cache = cache
+        self._backend = backend
         self._estimated_end_time = 0.0
         self._started = False
         self._closed = False
@@ -139,6 +165,10 @@ class RemotePlayer(StreamAudioPlayer):
     # -- helpers --
 
     def _remote_ready(self) -> bool:
+        if self._backend == "remote":
+            return True
+        if self._backend == "miniaudio":
+            return False
         return self._cache is not None and self._cache.get(self._ONLINE_KEY) is not None
 
     def _ensure_local(self) -> MiniAudioStreamPlayer:
@@ -271,9 +301,11 @@ class RemotePlayerProvider(Provider[StreamAudioPlayer]):
     def singleton(self) -> bool:
         return True
 
-    def factory(self, con) -> StreamAudioPlayer:
+    def factory(self, con: IoCContainer) -> StreamAudioPlayer:
         matrix = con.force_fetch(Matrix)
         logger = con.force_fetch(LoggerItf)
+        store = con.force_fetch(ConfigStore)
+        conf = store.get_or_create(RemotePlayerConfig())
         transport = MatrixAudioTransport(matrix=matrix)
         cache: Cache = matrix.session.cache
-        return RemotePlayer(transport=transport, logger=logger, cache=cache)
+        return RemotePlayer(transport=transport, logger=logger, cache=cache, backend=conf.backend)
