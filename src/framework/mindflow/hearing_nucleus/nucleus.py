@@ -150,13 +150,9 @@ class HearingNucleus(Nucleus):
             return
         topic = utt_signal.hearing
 
-        # -- non-deliberate:只进 side-buffer, 永不触发仲裁 --
-        # 例外: started 仍发 user_turn_opened, 因为聆听反馈(head 入聆听姿态)
-        # 不应受 source deliberate 标签影响——不管哪个麦听到开口, 机身都应反应。
+        # -- non-deliberate:只进 side-buffer,永不触发 --
         if not utt_signal.deliberate:
-            if topic.kind == "started":
-                self._on_started(topic)
-            elif topic.kind == "final":
+            if topic.kind == "final":
                 self._nondeliberate_signals.append(signal)
                 # 去 stale + 上限裁剪
                 self._nondeliberate_signals = [

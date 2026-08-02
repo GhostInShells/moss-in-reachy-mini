@@ -5,6 +5,7 @@ Provides a single root channel (reachy_mini) that combines:
 - say command: TTS speech output via ReachyMini speaker (PatchedTTSSpeech)
 """
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -20,6 +21,7 @@ from PIL import Image
 from reachy_mini import ReachyMini
 
 from framework.audio.patched_tts_speech import PatchedTTSSpeech
+from framework.topics.hearing import HearingTopic
 
 from audio.body_mic_capture import BodyMicCapture
 from audio.file_player import ReachyMiniAudioFilePlayer
@@ -151,6 +153,23 @@ async def main(matrix: Matrix) -> None:
         body = Body(mini, emotions)
         head = Head(mini, head_tracker, face_perceiver, logger=log)
         antennas = Antennas(mini)
+
+        # -- hearing subscription: deliberate speech → listening pose --
+        async def _watch_hearing():
+            subscriber = matrix.session.topics.subscribe_model(HearingTopic)
+            async with subscriber:
+                while True:
+                    topic = await subscriber.poll_model()
+                    if topic is None:
+                        continue
+                    if not topic.deliberate:
+                        continue
+                    if topic.kind == "started":
+                        head.switch_idle_mode("listening")
+                    elif topic.kind in ("final", "aborted"):
+                        head.switch_idle_mode("breathing")
+
+        hearing_task = asyncio.create_task(_watch_hearing())
 
         # -- audio file player --
         file_player = ReachyMiniAudioFilePlayer(mini, mixer=mixer, logger=log)

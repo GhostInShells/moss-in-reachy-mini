@@ -43,13 +43,14 @@ class TestImpulseShape:
 
     @pytest.mark.asyncio
     async def test_user_turn_opened_impulse(self):
-        """user_turn_opened → incomplete, strength=200, interrupt=True。"""
+        """user_turn_opened → incomplete(WARNING, interrupt=True, strength=200) 做 barge-in。"""
         recorded: list[Impulse] = []
         adapter = ArbitrationAdapter(cache=_ONLINE_CACHE)
         adapter.set_notify(recorded.append)
 
         await adapter.user_turn_opened("u1")
         assert len(recorded) == 1
+
         imp = recorded[0]
         assert imp.id == "u1"
         assert imp.source == "hearing_nucleus"
@@ -75,8 +76,7 @@ class TestImpulseShape:
         imp = recorded[0]
         assert imp.id == "u1"
         assert imp.complete is True
-        # logos = exit listening CTML + opening_logos(Head 姿态走 set_idle)
-        assert imp.logos == '<apps.bodies_reachy_mini:set_idle mode="breathing"/>嗯,'
+        assert imp.logos == '嗯,'
         assert len(imp.messages) >= 1
         # Message uses .contents (plural)
         msg_text = str(imp.messages[0].contents[0]) if imp.messages[0].contents else ""

@@ -54,13 +54,8 @@ _BARGE_IN_STRENGTH = 200
 
 _ADAPTER_SOURCE = "hearing_nucleus"
 
-# Cache key: reachy_mini app 在线心跳。host cell 运行时读此 key 决定是否发 Head CTML。
+# Cache key: reachy_mini app 在线心跳。interject 检查此 key 决定是否保留 emotion CTML。
 _REACHY_MINI_ONLINE_KEY = "apps/bodies/reachy_mini/online"
-
-# Head 聆听姿态 CTML: 走 set_idle 切 idle mode,不设专用 enter/exit 命令。
-# started → set_idle mode="listening", final/aborted → set_idle mode="breathing"。
-_HEAD_ENTER_LISTENING = '<apps.bodies_reachy_mini:set_idle mode="listening"/>'
-_HEAD_EXIT_LISTENING = '<apps.bodies_reachy_mini:set_idle mode="breathing"/>'
 
 # 应和 logos 中 emotion 自闭合标签:离线时剥掉,只留 <say> 语音。
 _EMOTION_TAG_RE = re.compile(r'<apps\.bodies_reachy_mini:emotion\s+[^>]*/>')
@@ -136,20 +131,6 @@ class ArbitrationAdapter(ArbitrationPort):
             "接着往下说——你的输出会紧接在这句话后面。"
             "直接从实质内容开始，不要再加任何填充或确认词。"
         )
-
-    # =====================================================================
-    # Head 姿态 CTML 辅助
-    # =====================================================================
-
-    def _head_enter(self) -> str:
-        if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
-            return ""
-        return '<apps.bodies_reachy_mini:set_idle mode="listening"/>'
-
-    def _head_exit(self) -> str:
-        if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
-            return ""
-        return '<apps.bodies_reachy_mini:set_idle mode="breathing"/>'
 
     # =====================================================================
     # 总线注入
@@ -264,8 +245,6 @@ class ArbitrationAdapter(ArbitrationPort):
         """用户开口,发言权被索取 → incomplete impulse,strength=200,interrupt=True。
 
         从 FillerAudioNucleus._rebuild_impulse incomplete 分支平移。
-        logos 携 Head 入聆听姿态 CTML —— Impulse 获得注意力(barge-in)时由
-        Articulator 派发到 shell, 替代旧 MicKeyTopic(mic_open) 直触发。
         """
         impulse = Impulse(
             id=utterance_id,
@@ -274,7 +253,6 @@ class ArbitrationAdapter(ArbitrationPort):
             complete=False,
             interrupt=True,
             strength=_BARGE_IN_STRENGTH,
-            logos=self._head_enter(),
             stale_timeout=self._stale_seconds,
             description="User started speaking",
         )
@@ -330,7 +308,7 @@ class ArbitrationAdapter(ArbitrationPort):
             source=_ADAPTER_SOURCE,
             priority=Priority.WARNING,
             complete=True,
-            logos=self._head_exit() + opening_logos,
+            logos=opening_logos,
             messages=messages,
             stale_timeout=self._stale_seconds,
             description=f"Speech: {utterance.text[:80]}" if utterance.text else "Speech final",
@@ -347,9 +325,7 @@ class ArbitrationAdapter(ArbitrationPort):
             self._notify_cb(impulse)
 
     async def user_turn_abandoned(self, utterance_id: str, reason: str) -> None:
-        """假开口归还发言权 —— 发 command-only impulse 携 Head 退出聆听姿态 CTML。
-
-        user_turn_opened 已发 enter listening, 这里对称归还到 breathing。"""
+        """假开口归还发言权。"""
         impulse = Impulse(
             id=f"{utterance_id}::abandoned",
             source=_ADAPTER_SOURCE,
@@ -358,7 +334,6 @@ class ArbitrationAdapter(ArbitrationPort):
             stale_timeout=self._stale_seconds,
             description=f"User turn abandoned: {reason}",
         )
-        ImpulsePrimitive.command_only(impulse, self._head_exit())
         if self._notify_cb:
             self._notify_cb(impulse)
 

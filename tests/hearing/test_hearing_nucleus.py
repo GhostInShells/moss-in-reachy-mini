@@ -147,7 +147,7 @@ class TestSignalRouting:
         assert len(got) >= 1
         final_imp = got[-1]
         assert final_imp.complete is True
-        assert final_imp.logos == '<apps.bodies_reachy_mini:set_idle mode="breathing"/>好的。'
+        assert final_imp.logos == '好的。'
         assert len(reaction.render_calls) == 1
         assert reaction.render_calls[0][0] == "今天天气不错"
         assert reaction.render_calls[0][1] == "leo"
