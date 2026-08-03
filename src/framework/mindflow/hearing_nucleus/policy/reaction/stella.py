@@ -160,7 +160,9 @@ class StellaClassifier(ReactionClassifier):
             _log.info(
                 "Stella 本地缓存未命中,转联网下载: model=%s", self._model_name
             )
+            _log.info("正在从 Hugging Face 下载 Stella 模型(~400MB),请稍候…")
             self._model = SentenceTransformer(self._model_name, device=self._device)
+            _log.info("Stella 模型下载完成")
         t_model = time.monotonic()
         self._entry_texts = [t for t, _ in entries]
         self._entry_codes = [c for _, c in entries]

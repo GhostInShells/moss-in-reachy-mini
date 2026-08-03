@@ -36,6 +36,7 @@ bilibili_live = [
 # 重依赖 opt-in;qwen 后端与其余 hearing policy 不依赖。
 stella = [
     "sentence-transformers>=5.0",
+    "transformers>=4.50,<5",
 ]
 
 # 声纹身份(speaker-identity-fusion):ECAPA-TDNN 提取声纹 embedding。
