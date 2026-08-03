@@ -415,6 +415,7 @@ def focus_area(cls) -> rx.Component:
             custom_attrs={
                 "data-stage-count": cls.stage_count.to_string(),
                 "data-stage-cols": cls.stage_grid_cols.to_string(),
+                "data-stage-rows": cls.stage_grid_rows.to_string(),
             },
         ),
         rx.box(

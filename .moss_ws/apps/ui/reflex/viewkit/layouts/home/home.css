@@ -248,17 +248,25 @@ html.home-focused .home-root::after {
   width: 40vmin;
   height: 40vmin;
 }
-/* 多窗:格宽减半,总宽包住 2 列 + gap */
-.focus-slot[data-stage-count="2"],
-.focus-slot[data-stage-count="3"],
-.focus-slot[data-stage-count="4"] {
+/* 多列:格宽按列数均分,总宽收进视口;单列(竖排)不缩宽 */
+.focus-slot[data-stage-cols="2"] {
   --cw: calc(min(1600px, 96vw) / 2 - 10px);
   width: min(calc(var(--cw) * 2 + 20px), 98vw);
 }
-.focus-slot[data-stage-count="3"],
-.focus-slot[data-stage-count="4"] {
-  --ch: calc(min(84vh, 880px) / 2 - 10px);
+.focus-slot[data-stage-cols="3"] {
+  --cw: calc(min(1600px, 96vw) / 3 - 10px);
+  width: min(calc(var(--cw) * 3 + 40px), 98vw);
 }
+.focus-slot[data-stage-cols="4"] {
+  --cw: calc(min(1600px, 96vw) / 4 - 10px);
+  width: min(calc(var(--cw) * 4 + 60px), 98vw);
+}
+/* 多行:格高按行数均分,总高收进视口(此前只按窗数减半,count=2 竖排漏网顶出屏) */
+.focus-slot[data-stage-rows="2"] { --ch: calc(min(84vh, 880px) / 2 - 10px); }
+.focus-slot[data-stage-rows="3"] { --ch: calc(min(84vh, 880px) / 3 - 10px); }
+.focus-slot[data-stage-rows="4"] { --ch: calc(min(84vh, 880px) / 4 - 10px); }
+.focus-slot[data-stage-rows="5"] { --ch: calc(min(84vh, 880px) / 5 - 10px); }
+.focus-slot[data-stage-rows="6"] { --ch: calc(min(84vh, 880px) / 6 - 10px); }
 /* 舞台格:grid 子项,grid-row/column/span 由内联 style 指定 */
 .stage-cell {
   width: var(--cw);

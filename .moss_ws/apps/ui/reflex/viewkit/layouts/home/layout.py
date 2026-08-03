@@ -380,6 +380,17 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
     def stage_count(self) -> int:
         return len(self._stage_ids())
 
+    def _grid_rows(self) -> int:
+        """舞台网格行数:显式 boost 按 | 分段数,否则按窗数/列数向上取整。"""
+        if self.boost and "|" in self.boost:
+            rows = self._parse_boost_rows()
+            if rows:
+                return len(rows)
+        n = len(self._stage_ids())
+        if n <= 1:
+            return 1
+        return (n + 1) // 2
+
     @rx.var(deps=_SCENE_DEPS)
     def stage_grid_cols(self) -> int:
         """舞台网格列数:显式 boost 取最大行长(含 _ 占位符),否则按窗数自动推导。"""
@@ -391,6 +402,11 @@ class HomeLayout(rx.ComponentState, OrbMoodMixin, FolderViewMixin, SceneMixin, P
         if n <= 1:
             return 1
         return 2
+
+    @rx.var(deps=_SCENE_DEPS)
+    def stage_grid_rows(self) -> int:
+        """舞台网格行数:CSS 按行数均分格高,多行总高收进视口。"""
+        return self._grid_rows()
 
     # ── 常驻 web iframe 层(seat 模式)──
     # iframe 永不卸载/换父(那是仅有的两个浏览器重载触发点):焦点窗/浮卡只

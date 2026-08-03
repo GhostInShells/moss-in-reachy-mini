@@ -165,6 +165,7 @@ class FakeState:
     _arrange_tiles = staticmethod(HomeLayout._arrange_tiles)
     _parse_boost_rows = HomeLayout._parse_boost_rows
     _compute_grid_map = HomeLayout._compute_grid_map
+    _grid_rows = HomeLayout._grid_rows
     _sync_arrival = HomeLayout._sync_arrival
     _sync_scroll = HomeLayout._sync_scroll
     _sync_folder_views = HomeLayout._sync_folder_views
@@ -957,3 +958,36 @@ def test_underscore_placeholder_bottom_right():
     assert diag.grid_row == 2
     assert diag.grid_col == 2
     assert diag.solo_in_row is False  # row 有 2 个 token(_, diagram:0),非 solo
+
+
+# ── 7. 网格行数(格高按行数均分,修 count=2 竖排顶出屏)──
+
+def test_grid_rows_vertical_pair():
+    """竖排 2 窗(image:0|text:0):2 行 —— CSS 按此均分格高,不再顶出屏。"""
+    st = FakeState(texts=["a"], images=["x"], boost="image:0|text:0")
+    assert st._grid_rows() == 2
+
+
+def test_grid_rows_side_by_side():
+    """并排 2 窗(image:0 text:0):1 行,格高不减。"""
+    st = FakeState(texts=["a"], images=["x"], boost="image:0 text:0")
+    assert st._grid_rows() == 1
+
+
+def test_grid_rows_three_rows():
+    """3 行竖排(diagram|text|image image):3 行。"""
+    st = FakeState(diagrams=["d"], texts=["a"], images=["x", "y"],
+                   boost="diagram:0|text:0|image:0 image:1")
+    assert st._grid_rows() == 3
+
+
+def test_grid_rows_auto_three_tiles():
+    """auto 推导 3 窗(diagram|text text):2 行。"""
+    st = FakeState(diagrams=["d"], texts=["a", "b"], boost="diagram:0|text:0 text:1")
+    assert st._grid_rows() == 2
+
+
+def test_grid_rows_single():
+    """单窗:1 行。"""
+    st = FakeState(texts=["a"], boost="text:0")
+    assert st._grid_rows() == 1
