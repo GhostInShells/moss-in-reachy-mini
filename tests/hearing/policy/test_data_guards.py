@@ -77,6 +77,31 @@ class TestReactionBucketsData:
                 for stop in stop_norms:
                     assert stop not in norm, f"垫话 {phrase!r} 含停止词 {stop!r}"
 
+    def test_phrases_no_conclusion_words(self, configs):
+        """垫话禁具体结论措辞(防错桶打脸)。
+
+        审计(filler-risk-audit, 2026-08-03)沉淀: 赞同/确认类措辞打在
+        ASK 话上替用户下定论。只禁"替人下结论"的词面,不禁承接/理解
+        类措辞(如"我明白你的意思""我理解")。
+        """
+        forbidden = [
+            "有道理",
+            "说得对",
+            "说得也是",
+            "对，是这样",
+            "确实，",
+        ]
+        conf = configs.get(ReactionBucketsConfig)
+        pools: list[list[str]] = [b.get("phrases", []) for b in conf.buckets.values()]
+        pools.append(conf.fallback_fillers)
+        for pool in pools:
+            for phrase in pool:
+                for fw in forbidden:
+                    assert fw not in phrase, (
+                        f"垫话 {phrase!r} 含结论性词面 {fw!r}——"
+                        f"错桶语境下会打脸,换中性承接措辞"
+                    )
+
     def test_fallback_fillers_nonempty(self, configs):
         """分类失败/超时必回退,兜底池空了就没话可说。"""
         assert configs.get(ReactionBucketsConfig).fallback_fillers

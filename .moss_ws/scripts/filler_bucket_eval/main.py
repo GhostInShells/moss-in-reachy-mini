@@ -23,6 +23,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import datetime
+import json
 import random
 import sys
 import time
@@ -135,6 +137,41 @@ def _print_result(r: EvalResult, buckets: list[str]) -> None:
         print(f"\n--- 错例 ({len(r.errors)}条) ---")
         for text, exp, got in r.errors:
             print(f"  [{exp}->{got}] {text}")
+
+
+def _dump_json(
+    r: EvalResult,
+    path: Path,
+    n_entries: int,
+    n_train: int,
+    n_held: int,
+) -> None:
+    payload = {
+        "backend": r.backend,
+        "model": r.model,
+        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        "split": {
+            "seed": _SPLIT_SEED,
+            "held_out_ratio": _HELD_OUT_RATIO,
+            "entries": n_entries,
+            "train": n_train,
+            "held_out": n_held,
+        },
+        "acc": {"correct": r.correct, "total": r.total},
+        "per_bucket": {
+            code: {"correct": c, "total": t} for code, (c, t) in sorted(r.per_bucket.items())
+        },
+        "confusions": [
+            {"expected": exp, "got": got, "count": n}
+            for (exp, got), n in r.confusions.most_common()
+        ],
+        "errors": [
+            {"text": text, "expected": exp, "got": got} for text, exp, got in r.errors
+        ],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\nJSON 已落盘: {path}")
 
 
 def _build_classifier(
@@ -250,6 +287,10 @@ def _parse_args() -> argparse.Namespace:
         "--sweep-threshold", action="store_true",
         help="Stella 阈值扫描 0.3-0.8 step 0.05,输出精度-覆盖率表(仅 stella 后端)",
     )
+    p.add_argument(
+        "--json", nargs="?", const="__auto__", default=None,
+        help="结果 JSON 落盘(可选路径,默认 data/eval_<backend>_<timestamp>.json)",
+    )
     return p.parse_args()
 
 
@@ -269,7 +310,17 @@ async def main() -> int:
         await _sweep_threshold(store, train, held)
         return 0
 
-    await _run_1d(store, args.backend, args.model, train, held)
+    result = await _run_1d(store, args.backend, args.model, train, held)
+
+    if args.json:
+        script_dir = Path(__file__).resolve().parent
+        if args.json == "__auto__":
+            ts = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+            out = script_dir / "data" / f"eval_{args.backend}_{ts}.json"
+        else:
+            out = Path(args.json)
+        _dump_json(result, out, len(entries), len(train), len(held))
+
     return 0
 
 
