@@ -275,9 +275,9 @@ async def _sweep_threshold(
 def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="反应桶评测: qwen/stella 后端 held-out 对比")
     p.add_argument(
-        "--backend", default="qwen",
+        "--backend", default="stella",
         choices=["qwen", "stella"],
-        help="分类器后端 (default: qwen)",
+        help="分类器后端 (default: stella)",
     )
     p.add_argument(
         "--model", default=None,

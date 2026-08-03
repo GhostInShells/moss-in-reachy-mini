@@ -105,14 +105,14 @@ class ReactionClassifierConfig(ConfigType):
     框架自动解析;未设置时回退到代码默认值。
     """
 
-    _DEFAULT_BACKEND: ClassVar[str] = "qwen"
+    _DEFAULT_BACKEND: ClassVar[str] = "stella"
 
     enabled: bool = Field(
         default=True,
         description="是否启用分类器;False 则 classify 恒返回 None(全回退中性模板)。",
     )
     backend: str = Field(
-        default=_DEFAULT_BACKEND,
+        default="$REACTION_CLASSIFIER_BACKEND",
         description="分类器后端: qwen(LLM 理解型,需 GPU) | stella(embedding 匹配型,纯 CPU)。"
         "支持环境变量 $REACTION_CLASSIFIER_BACKEND 覆盖,按部署硬件条件切换。",
     )
@@ -140,11 +140,11 @@ class QwenClassifierConfig(ConfigType):
     _DEFAULT_MODEL: ClassVar[str] = "qwen2.5:3b"
 
     url: str = Field(
-        default=_DEFAULT_URL,
+        default="$REACTION_CLASSIFIER_URL",
         description="Ollama API 端点。支持环境变量 $REACTION_CLASSIFIER_URL 覆盖。",
     )
     model: str = Field(
-        default=_DEFAULT_MODEL,
+        default="$REACTION_CLASSIFIER_MODEL",
         description="分类用模型名。改模型前先跑 eval,别凭感觉。支持环境变量 $REACTION_CLASSIFIER_MODEL 覆盖。",
     )
     timeout: float = Field(
