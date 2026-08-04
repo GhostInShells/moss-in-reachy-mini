@@ -30,32 +30,84 @@ HostAppStore.__init__ = _patched_init
 HostAppStore.start_app = _patched_start_app
 
 
-# ── Scope 关闭时子 channel task 被误杀 ─────────────────────────────
+# ── Poisoned scope 清理: get_active_scope / commit_scope ──────────
 #
-# ChannelScopeImpl._clear_all_sub_tasks 在 scope 关闭时无差别取消所有
-# 未完成 sub-task, 不区分 channel. 但 until='flow' 只等待同 channel 的
-# task 完成, 导致子 channel 上仍在运行的命令(如 apps:start 在 apps channel,
-# say 在 speech channel)被 scope 关闭时误杀.
+# CTML 解析出错时 _set_interpreter_error 取消 __scope_enter__ task,
+# 触发 _on_enter_and_exit_task_done_check 关闭 scope —— scope 的 _future
+# 已 resolve, 但 scope 仍留在 _uncommitted_scopes, 毒化后续所有解释轮次:
+# 新 scope 变成已死 scope 的子节点, 新 task 被已 resolve 的 _future 经
+# _on_scope_close_clear_sub_task 瞬间取消.
 #
-# 修复: until='flow' 时只取消同 channel 的 task, 子 channel task 交由
-# 各自的 runtime 管理.
+# 修复: get_active_scope 取栈顶前先循环弹出已关闭的 scope;
+# commit_scope 弹出时跳过已关闭的 scope. 对应 MOSShell
+# fix/poisoned-scope-cleanup (bf9ec587).
 
-from ghoshell_moss.core.runtime._base_channel_runtime import ChannelScopeImpl
+from ghoshell_moss.core.runtime._base_channel_runtime import AbsChannelRuntime
 
-_original_clear_all_sub_tasks = ChannelScopeImpl._clear_all_sub_tasks
+_original_get_active_scope = AbsChannelRuntime.get_active_scope
+_original_commit_scope = AbsChannelRuntime.commit_scope
 
 
-def _patched_clear_all_sub_tasks(self, _ft):
-    if self._tick_until_done_task is not None:
-        self._tick_until_done_task.cancel()
-    sub_task_group = self._sub_task_group.copy()
-    self._sub_task_group.clear()
-    for task in sub_task_group:
-        if not task.done():
-            if self._until == 'flow' and task.chan != self._channel:
+def _patched_get_active_scope(self, scope_id, pop):
+    if scope_id is None:
+        with self._channel_scope_change_lock:
+            while len(self._uncommitted_scopes) > 0:
+                scope_id = self._uncommitted_scopes[-1]
+                scope = self._channel_scopes.get(scope_id)
+                if scope is not None and scope.is_closed():
+                    self._uncommitted_scopes.pop()
+                    self._channel_scopes.pop(scope_id, None)
+                    scope_id = None
+                else:
+                    break
+            if len(self._uncommitted_scopes) > 0:
+                scope_id = self._uncommitted_scopes[-1]
+            else:
+                scope_id = None
+    if scope_id is None:
+        return None
+    if pop:
+        # 同步轻逻辑.
+        with self._channel_scope_change_lock:
+            if scope_id in self._channel_scopes:
+                scope = self._channel_scopes.pop(scope_id)
+                return scope
+        return None
+    else:
+        return self._channel_scopes.get(scope_id, None)
+
+
+def _patched_commit_scope(self, task):
+    with self._channel_scope_change_lock:
+        while len(self._uncommitted_scopes) > 0:
+            scope_id = self._uncommitted_scopes.pop()
+            scope = self._channel_scopes.get(scope_id)
+            if scope is not None and scope.is_closed():
+                self._channel_scopes.pop(scope_id, None)
+                self._logger.info(
+                    "%s skip closed scope %s during commit",
+                    self.log_prefix, scope_id,
+                )
                 continue
-            task.cancel()
+            break
+        else:
+            scope_id = None
+            scope = None
+    if scope_id is None or scope is None:
+        task.cancel("Scope Closed")
+        self._logger.info(
+            "%s failed to commit scope %s with task %s, cid=%s",
+            self.log_prefix, scope_id, task.caller_name(), task.cid,
+        )
+        return
+    scope.commit(task)
+    task.scope_id = scope.scope_id
+    self._logger.info(
+        "%s commit scope %s with task %s, cid=%s",
+        self.log_prefix, scope_id, task.caller_name(), task.cid,
+    )
 
 
-ChannelScopeImpl._clear_all_sub_tasks = _patched_clear_all_sub_tasks
+AbsChannelRuntime.get_active_scope = _patched_get_active_scope
+AbsChannelRuntime.commit_scope = _patched_commit_scope
 
