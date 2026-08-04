@@ -57,6 +57,11 @@ class BodyMicCapture:
     async def _capture_loop(self) -> None:
         fmt_rate, fmt_channels, fmt_dtype = _RATE, _CHANNELS, _DTYPE
         seq = 0
+        # -- diagnostics: 统计 chunk 大小和间隔 --
+        diag_chunk_sizes: list[int] = []       # samples each chunk
+        diag_intervals: list[float] = []       # seconds since last chunk
+        diag_last_ts: float | None = None
+        _DIAG_REPORT_EVERY = 200               # chunks between summary print
         self._mini.media.audio.start_recording()
         try:
             while True:
@@ -64,7 +69,12 @@ class BodyMicCapture:
                 if raw is None:
                     await asyncio.sleep(0.002)
                     continue
+                now = time.monotonic()
+                if diag_last_ts is not None:
+                    diag_intervals.append(now - diag_last_ts)
+                diag_last_ts = now
                 # float32 (N, 2) stereo → mono int16
+                diag_chunk_sizes.append(raw.shape[0])
                 mono = np.clip(raw[:, 0].astype(np.float64), -1.0, 1.0)
                 samples = (mono * 32767).astype(np.int16)
                 # pack_chunk_v2 compatible wire format
@@ -78,6 +88,22 @@ class BodyMicCapture:
                     _STREAM_KEY, header + meta + samples.tobytes()
                 )
                 seq += 1
+                # periodic diagnostic summary
+                if seq % _DIAG_REPORT_EVERY == 0 and diag_chunk_sizes:
+                    sizes = np.array(diag_chunk_sizes, dtype=np.float64)
+                    ms_arr = sizes / 16.0  # samples → ms at 16kHz
+                    diag_chunk_sizes.clear()
+                    gap_ms_arr = np.array(diag_intervals, dtype=np.float64) * 1000
+                    diag_intervals.clear()
+                    label = self._logger.info if self._logger else (lambda m, *a: print(m % a))
+                    label(
+                        "BodyMicCapture diag: %d chunks | "
+                        "chunk: min=%dms median=%dms max=%dms | "
+                        "gap: min=%.1fms median=%.1fms max=%.1fms",
+                        _DIAG_REPORT_EVERY,
+                        int(ms_arr.min()), int(np.median(ms_arr)), int(ms_arr.max()),
+                        gap_ms_arr.min(), np.median(gap_ms_arr), gap_ms_arr.max(),
+                    )
                 await asyncio.sleep(0)
         except asyncio.CancelledError:
             pass

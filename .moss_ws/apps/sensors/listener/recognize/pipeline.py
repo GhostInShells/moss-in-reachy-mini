@@ -71,6 +71,11 @@ class HearingPipeline:
         self._logger = logger or logging.getLogger(f"moss.hearing.recognize.{source}")
 
         self._stream = transport.sub_pcm_stream(maxsize=128)
+        # -- diagnostics: 跟踪 chunk 到达间隔 --
+        self._diag_arrivals: list[float] = []   # inter-arrival ms
+        self._diag_last_arrival: float | None = None
+        self._diag_chunk_count = 0
+        self._DIAG_REPORT_EVERY = 200
 
     def _deliberate(self) -> bool:
         """当前闸门是否视为主动发言。ambient 管线永不视为主动。"""
@@ -311,6 +316,21 @@ class HearingPipeline:
             sample = await self._stream.__anext__()
         except StopAsyncIteration:
             return None
+        now = time.monotonic()
+        if self._diag_last_arrival is not None:
+            self._diag_arrivals.append((now - self._diag_last_arrival) * 1000)
+        self._diag_last_arrival = now
+        # periodic diagnostic: chunk arrival gap distribution
+        self._diag_chunk_count += 1
+        if self._diag_chunk_count % self._DIAG_REPORT_EVERY == 0 and self._diag_arrivals:
+            arr = np.array(self._diag_arrivals, dtype=np.float64)
+            self._diag_arrivals.clear()
+            label = self._logger.info if self._logger else (lambda m, *a: print(m % a))
+            label(
+                "[%s] pipeline diag: %d chunks | arrival_gap: min=%.1fms median=%.1fms max=%.1fms",
+                self._source, self._DIAG_REPORT_EVERY,
+                arr.min(), np.median(arr), arr.max(),
+            )
         samples, rate = _unpack_pcm(sample.payload)
         return _resample(samples, rate)
 
@@ -318,16 +338,32 @@ class HearingPipeline:
         self, first: np.ndarray, held_audio: list[np.ndarray],
         on_chunk=None,
     ):
-        """从 first 起续读，边喂 ASR 边攒 held_audio。"""
+        """从 first 起续读，边喂 ASR 边攒 held_audio。
+
+        小 chunk 源（如 Reachy Mini 20ms）攒到 ~50ms 再喂 ASR，
+        避免 volcengine VAD 在小帧流上判停失准导致串句和延迟累积。
+        已是大帧的源（如 Mac VPIO 50ms）原样透传。
+        """
+        _MIN_SAMPLES = 800  # 50ms at 16kHz
+        _need_batch = len(first) < _MIN_SAMPLES
+        buf = first
         yield first
         while True:
             chunk = await self._read_chunk()
             if chunk is None:
+                if _need_batch and len(buf) > 0:
+                    yield buf
                 return
             held_audio.append(chunk)
             if on_chunk is not None:
                 on_chunk(chunk)
-            yield chunk
+            if not _need_batch:
+                yield chunk
+                continue
+            buf = np.concatenate([buf, chunk])
+            if len(buf) >= _MIN_SAMPLES:
+                yield buf
+                buf = np.array([], dtype=np.int16)
 
     async def _finalize(
         self,
@@ -385,6 +421,10 @@ class HearingPipeline:
         self._session.topics.pub(topic)
         self._session.topics.pub(speech)
         self._logger.info("Published SpeechTopic: %s", text)
+        self._logger.info(
+            "HearingSignal → mindflow: source=%s deliberate=%s text=%s",
+            self._source, deliberate, text,
+        )
 
         signal = HearingSignal(hearing=topic, deliberate=deliberate)
         self._session.add_signal(signal.to_signal(stale_timeout=self._stale_seconds))
