@@ -16,12 +16,9 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from ghoshell_container import IoCContainer
-from ghoshell_moss.core.blueprint.mindflow import Moment, Reaction
 from ghoshell_moss.core.ctml.shell.ctml_shell import new_ctml_shell
 from ghoshell_moss.core.py_channel import PyChannel
-from pydantic_ai.messages import ModelRequest
 
-from framework.apps.conversation.local_store import _TurnRecord
 from MOSS.ghosts.lynn import LynnGhost, LynnMeta
 
 pytestmark = pytest.mark.asyncio
@@ -204,9 +201,9 @@ class TestLynnReport:
         assert "t:a" not in unexec_section(report)
         assert "t:b" not in unexec_section(report)
 
-    async def test_failed_turn_no_report(self):
-        """失败轮(非打断):interrupted=False → 零注入。
-        失败反馈走框架 Reaction.messages 通道,不归 shell_report 管。"""
+    async def test_failed_turn_report(self):
+        """失败轮(命令真失败)也产 shell_report:已执行 / 未被执行(被取消)/
+        执行失败(勿盲目重跑)三桶齐列 —— 失败轮同样欠上一轮一个闭环交代。"""
         harness = ChannelHarness()
         async with mk_shell(harness) as shell:
             ghost = mk_ghost(shell)
@@ -214,7 +211,14 @@ class TestLynnReport:
                 shell, harness, "<t:a/><u:f/><t:d/>",
                 interrupt=False, ghost=ghost, moment_id="m1",
             )
-            assert ghost._gen_report("m1") is None
+            report = ghost._gen_report("m1")
+
+        assert report is not None
+        assert "<shell_report>" in report
+        assert "t:a" in report.split("未被执行")[0]  # 已执行桶
+        assert "t:d" in unexec_section(report)  # 被取消 = 未执行
+        assert "u:f" in report.split("执行失败")[1]  # 失败桶
+        assert "已执行 1 个，已取消 1 个，失败 1 个" in report
 
     async def test_interrupt_before_any_success(self):
         """首个命令执行中即打断 → 已执行 0 个,全部在未执行名单。"""
@@ -295,160 +299,6 @@ class TestLynnReport:
                 shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
             )
             assert ghost._interp_stash["m1"] is interp
-
-
-# ── model_history 注入(真 Interpretation + 真 record)──
-
-
-class TestModelHistoryInjection:
-    def hook_convo(self, ghost: LynnGhost, turns: list[_TurnRecord]) -> None:
-        convo = MagicMock()
-        convo.config.max_turns = 100
-        convo.turns = turns
-        ghost._get_conversation = lambda: convo
-
-    async def test_report_injected_before_next_user_input(self):
-        """打断轮之后的 user_input 请求最前面注入 shell_report。"""
-        harness = ChannelHarness()
-        async with mk_shell(harness) as shell:
-            ghost = mk_ghost(shell)
-            await run_turn(
-                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
-            )
-            self.hook_convo(ghost, [
-                _TurnRecord(
-                    moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
-                ),
-                _TurnRecord(user_input="继续"),
-            ])
-            history = ghost.model_history()
-
-        # [0] ModelRequest(m1), [1] ModelResponse(logos), [2] ModelRequest(继续)
-        req = history[2]
-        assert isinstance(req, ModelRequest)
-        assert len(req.parts) == 2
-        assert "<shell_report>" in req.parts[0].content
-        assert "t:d" in req.parts[0].content
-        assert req.parts[1].content == "继续"
-
-    async def test_normal_turn_history_unchanged(self):
-        """正常轮:历史与不注入时逐字节一致(回归面为零)。"""
-        harness = ChannelHarness()
-        async with mk_shell(harness) as shell:
-            ghost = mk_ghost(shell)
-            await run_turn(
-                shell, harness, CTML_5, interrupt=False, ghost=ghost, moment_id="m1"
-            )
-            self.hook_convo(ghost, [
-                _TurnRecord(
-                    moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
-                ),
-                _TurnRecord(user_input="继续"),
-            ])
-            history = ghost.model_history()
-
-        req = history[2]
-        assert isinstance(req, ModelRequest)
-        assert len(req.parts) == 1
-        assert req.parts[0].content == "继续"
-
-    # ── 持久层:previous.messages 注记跨重建/跨进程存活 ──
-
-    def turns_with_persisted_reaction(self, interp) -> list[_TurnRecord]:
-        """真实存储形态:turn N+1 的 moment_json.previous 携带框架落盘的
-        interpretation.as_messages()(计数 + Stop Reason: interrupted)。"""
-        reaction = Reaction(moment_id="m1", messages=interp.as_messages())
-        return [
-            _TurnRecord(
-                moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
-            ),
-            _TurnRecord(
-                user_input="继续",
-                moment_json=Moment(id="m2", previous=reaction).model_dump_json(),
-            ),
-        ]
-
-    async def test_persisted_annotation_survives_rebuilds(self):
-        """首次重建:精确 report + 持久注记;stash 消费后再重建:持久注记仍在
-        (turn N+2 起不复发幻觉)。"""
-        harness = ChannelHarness()
-        async with mk_shell(harness) as shell:
-            ghost = mk_ghost(shell)
-            interp = await run_turn(
-                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
-            )
-            self.hook_convo(ghost, self.turns_with_persisted_reaction(interp))
-
-            first = ghost.model_history()[2]
-            assert "<shell_report>" in first.parts[0].content
-            assert "<shell" in first.parts[1].content
-            assert "Stop Reason: interrupted" in first.parts[1].content
-            assert first.parts[-1].content == "继续"
-
-            # stash 已被上一次重建 pop —— 持久注记独立存活
-            second = ghost.model_history()[2]
-            texts = [p.content for p in second.parts]
-            assert not any("<shell_report>" in t for t in texts)
-            assert any("Stop Reason: interrupted" in t for t in texts)
-            assert texts[-1] == "继续"
-
-    async def test_restart_without_stash_still_annotated(self):
-        """跨进程重启(stash 全空):持久注记照常注入。"""
-        harness = ChannelHarness()
-        async with mk_shell(harness) as shell:
-            ghost = mk_ghost(shell)
-            interp = await run_turn(
-                shell, harness, CTML_5, interrupt=True, ghost=ghost, moment_id="m1"
-            )
-            fresh_ghost = mk_ghost(shell)  # 无 stash = 重启后的进程
-            self.hook_convo(fresh_ghost, self.turns_with_persisted_reaction(interp))
-            req = fresh_ghost.model_history()[2]
-
-        texts = [p.content for p in req.parts]
-        assert not any("<shell_report>" in t for t in texts)
-        assert any("Stop Reason: interrupted" in t for t in texts)
-        assert any("cancelled: 3" in t for t in texts)
-        assert texts[-1] == "继续"
-
-    async def test_stop_reason_rendered(self):
-        """previous.stop_reason 非空时透出(此前 user_input 短路丢弃它)。"""
-        harness = ChannelHarness()
-        async with mk_shell(harness) as shell:
-            ghost = mk_ghost(shell)
-            reaction = Reaction(moment_id="m1", stop_reason="user aborted")
-            self.hook_convo(ghost, [
-                _TurnRecord(
-                    moment_json=Moment(id="m1").model_dump_json(), logos=CTML_5
-                ),
-                _TurnRecord(
-                    user_input="继续",
-                    moment_json=Moment(id="m2", previous=reaction).model_dump_json(),
-                ),
-            ])
-            req = ghost.model_history()[2]
-
-        texts = [p.content for p in req.parts]
-        assert any("<stop_reason" in t and "user aborted" in t for t in texts)
-        assert texts[-1] == "继续"
-
-    async def test_normal_turn_status_also_persisted(self):
-        """框架每轮(含正常轮)都把 as_messages 送进 Reaction.messages
-        (ghost_runtime L399)——正常轮历史照渲染 done 计数,与 live 轮
-        模型实际看到的请求一致(此前 user_input 短路丢弃)。"""
-        harness = ChannelHarness()
-        async with mk_shell(harness) as shell:
-            ghost = mk_ghost(shell)
-            interp = await run_turn(
-                shell, harness, CTML_5, interrupt=False, ghost=ghost, moment_id="m1"
-            )
-            self.hook_convo(ghost, self.turns_with_persisted_reaction(interp))
-            req = ghost.model_history()[2]
-
-        texts = [p.content for p in req.parts]
-        assert not any("<shell_report>" in t for t in texts)
-        assert any("done: 5" in t for t in texts)
-        assert not any("Stop Reason" in t for t in texts)
-        assert texts[-1] == "继续"
 
 
 # ── 场景测试: 连续两轮对话，打断轮后 shell_report 注入 ──

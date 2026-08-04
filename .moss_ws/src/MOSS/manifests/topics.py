@@ -20,5 +20,6 @@
 # ~10Hz 麦克风能量电平 topic 删除。GUI 聆听态微动效随 mic-key-retirement
 # 一起退场, listener 不再发布 mic level。
 # 契约③已撤回(2026-07-16): 交互状态聚合流 InteractionStateTopic 删除。
-# 心智状态(thinking 等)待 ghost/state(GhostStateTopic, wheel 已定义无发布者)
-# 自报, 不由 listener 推断。
+# 思考生命周期(thinking-lifecycle T4, 2026-08-04): 新建 ThinkingTopic
+# (framework/topics/thinking.py, started/ended 两态)替代原"待 ghost/state
+# 自报"计划——GhostStateTopic 的 articulating/waiting/idle 轴无法表达思考。

@@ -28,6 +28,7 @@ from framework.mindflow.vision_nucleus import VisionSignalNucleus
 from framework.mindflow.hold_nucleus import HoldNucleusMeta
 from framework.mindflow.reminder_nucleus import ReminderNucleusMeta
 from framework.mindflow.email_nucleus import EmailNucleusMeta
+from framework.mindflow.task_nucleus import TaskNucleusMeta
 
 
 # ── 自定义 Nucleus: 检测"停止"语义的感知核 ──────────────────────────
@@ -165,3 +166,8 @@ reminder_nucleus_factory = ReminderNucleusMeta()
 # 没有它 EmailSignal 在 Mindflow 层无核消费会被静默丢弃。
 # 定义在 framework.mindflow.email_nucleus,这里只做发现登记。
 email_nucleus_factory = EmailNucleusMeta()
+
+# 任务感知核 — 消费任意 App 发出的 task 信号(gomoku 等把任务交给 Ghost)。
+# 没有它 TaskSignal 在 Mindflow 层无核消费会被静默丢弃。
+# 定义在 framework.mindflow.task_nucleus,这里只做发现登记。
+task_nucleus_factory = TaskNucleusMeta()

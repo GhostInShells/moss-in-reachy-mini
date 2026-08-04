@@ -1,8 +1,8 @@
 """Gomoku (五子棋) — 15x15 pygame board with AI via Channel commands.
 
 Human plays black (clicks on grid), Ghost plays white via CTML:
-  <apps.games_gomoku:move row="7" col="7" />
   <apps.games_gomoku:ai_move />   (built-in alpha-beta)
+  <apps.games_gomoku:move row="7" col="7" />
   <apps.games_gomoku:reset />
   <apps.games_gomoku:undo />
 
@@ -22,6 +22,7 @@ from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.channel_builder import new_channel
 
 from framework.desktop import register_window
+from framework.mindflow.task_nucleus import TaskSignal
 
 # ── Constants ──────────────────────────────────────────────────────────────
 
@@ -77,16 +78,26 @@ def _pub_gomoku_state(state: str) -> None:
 
 
 def _signal_ai() -> None:
-    """Send input signal to Ghost to prompt an AI move."""
+    """Send a TaskSignal to Ghost to prompt an AI move."""
     global _ai_signaled
     if _matrix is None or _ai_signaled:
         return
     _ai_signaled = True
-    _matrix.session.add_input_signal(
-        "Your turn to play White on the Gomoku board. "
-        "Please respond with <apps.games_gomoku:ai_move /> to make your move.",
+    last = f"{move_history[-1][0]},{move_history[-1][1]}" if move_history else "-"
+    signal = TaskSignal(
+        title="AI turn",
+        content=f"White (AI) to move. Last black move: ({last}).",
+        source="gomoku",
+        # gomoku 需要深度思考, 显式指定档位; TaskSignal 默认空串 = 不指定, 由 Articulator 决定
+        thinking_effort="high",
+    ).to_signal(
+        "Your turn to play White on the Gomoku board.",
         description="gomoku: AI turn",
+        # hint 是本帧临时指令(tag='hint' 进请求, 不进多轮历史): 描述"怎么处理",
+        # message 只描述"发生了什么"——干净切分, 命令不沉淀进对话历史
+        hint="Play White's move using <apps.games_gomoku:ai_move />.",
     )
+    _matrix.session.add_signal(signal)
 
 
 def reset() -> None:
@@ -501,7 +512,9 @@ async def context() -> list:
         if human_turn:
             parts.append(f"Current turn: {turn}. Awaiting human click.")
         else:
-            parts.append(f"Current turn: {turn}. It is YOUR turn! Respond with <apps.games_gomoku:ai_move />.")
+            parts.append(
+                f"Current turn: {turn}. It is YOUR turn! Respond with <apps.games_gomoku:ai_move />."
+            )
     return parts
 
 

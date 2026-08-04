@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import os
 import re
-from typing import AsyncIterator
+from typing import AsyncIterator, Literal
 
 from anthropic.types.beta import (
     BetaThinkingConfigDisabledParam,
@@ -57,6 +57,7 @@ from framework.apps.memory.debug.snapshot import (
     TurnSnapshot,
     snapshots_enabled,
 )
+from framework.topics.thinking import ThinkingTopic
 
 __all__ = ["LynnMeta", "LynnGhost", "ghost"]
 
@@ -446,13 +447,18 @@ class LynnGhost(Atom):
             nonlocal saved, _stream_error
             _stream_error = None
             try:
+                # event_stream_handler 签名为 (ctx, events), 用闭包把本次思考档位
+                # 带给思考事件处理 (ThinkingTopic 发布的 effort 域事实).
+                async def _thinking_handler(ctx, events):
+                    await self._stream_thinking_to_session(ctx, events, effort=effort)
+
                 async with self._agent.run_stream(
                     user_prompt=request.parts,
                     message_history=history,
                     deps=self._container,
                     model=model,
                     model_settings=settings,
-                    event_stream_handler=self._stream_thinking_to_session,
+                    event_stream_handler=_thinking_handler,
                 ) as stream:
                     async for text in stream.stream_text(delta=True, debounce_by=None):
                         await queue.put(text)
@@ -511,26 +517,48 @@ class LynnGhost(Atom):
 
     # ── thinking 外显 ────────────────────────────────
 
-    async def _stream_thinking_to_session(self, ctx, events) -> None:
-        """把 thinking 事件实时输出到 session, TUI 可见 (与 tool:exec 同一路径).
+    async def _stream_thinking_to_session(
+        self, ctx, events, effort: ThinkingEffort = "",
+    ) -> None:
+        """把 thinking 事件实时输出到 session, TUI 可见 (与 tool:exec 同一路径),
+        并按 ThinkingPart 生命周期发布 ThinkingTopic (thinking-lifecycle T5).
 
         run_stream 的 event_stream_handler 在 final result 出现后不再收到事件,
         末尾 thinking part 可能收不到 PartEndEvent, 因此 finally 中 flush 残余缓冲.
+
+        生命周期事件: 首段思考开始 (pending 0→非空) 发 started; 段结束 (pending
+        非空→0) 发 ended; 残余 flush 后必补发 ended (打断/异常不悬挂). interleaved
+        多段思考 = 多对 started/ended; off 档无 ThinkingPart 则零发布 (自洽).
         """
         pending: dict[int, str] = {}
+        digest: list[str] = []
         try:
             async for event in events:
                 if isinstance(event, PartStartEvent) and isinstance(event.part, ThinkingPart):
                     pending[event.index] = event.part.content or ""
+                    if len(pending) == 1:
+                        self._publish_thinking("started", effort)
                 elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, ThinkingPartDelta):
                     if event.index in pending and event.delta.content_delta:
                         pending[event.index] += event.delta.content_delta
                 elif isinstance(event, PartEndEvent) and isinstance(event.part, ThinkingPart):
                     pending.pop(event.index, None)
+                    digest.append(event.part.content or "")
                     self._output_thinking(event.part.content)
+                    if not pending:
+                        self._publish_thinking(
+                            "ended", effort, summary=self._thinking_digest(digest)
+                        )
         finally:
             for content in pending.values():
+                digest.append(content)
                 self._output_thinking(content)
+            if pending:
+                # run_stream 截断/打断: 残余 thinking part 收不到 PartEndEvent,
+                # flush 后补发 ended — started 已发则 ended 必达, 不悬挂.
+                self._publish_thinking(
+                    "ended", effort, summary=self._thinking_digest(digest)
+                )
 
     def _output_thinking(self, content: str) -> None:
         content = (content or "").strip()
@@ -545,6 +573,35 @@ class LynnGhost(Atom):
                 Message.new().with_content(content),
                 log="model thinking",
             )
+
+    def _publish_thinking(
+        self, kind: Literal["started", "ended"], effort: ThinkingEffort, summary: str = "",
+    ) -> None:
+        """发布思考生命周期事件. 观察性旁路: 失败只记观测, 不阻断 articulate."""
+        matrix = self._container.get(Matrix)
+        if matrix is None:
+            return
+        try:
+            matrix.session.topics.pub(ThinkingTopic(
+                kind=kind,
+                ghost=self._meta.name(),
+                thinking_effort=effort,
+                summary=summary,
+            ))
+        except Exception as error:  # noqa: BLE001 - 观察性旁路, 不阻断主流程
+            self._logger.warning(
+                "[lynn:%s] thinking topic publish %s failed: %s",
+                self._meta.name(), kind, error,
+            )
+
+    @staticmethod
+    def _thinking_digest(parts: list[str]) -> str:
+        """把本次思考内容压成简短摘要 (ended 事件携带, 观察用).
+
+        截断防 high/max 档的大段思考全文上总线; 完整思考仍走 session.output.
+        """
+        text = "\n".join(p.strip() for p in parts if p and p.strip())
+        return text[:200]
 
     def _log_round(self, moment_id: str, new_messages: list[ModelMessage], usage) -> None:
         tool_calls: list[str] = []

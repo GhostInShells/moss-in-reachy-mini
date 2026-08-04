@@ -364,15 +364,19 @@ async def moss():
 
     matrix = Matrix.discover()
     async with matrix:
-        # ── 心核接线:audio/runtime + hearing → orb_mood ──
+        # ── 心核接线:audio/runtime + hearing + thinking → orb_mood ──
         # speaking: AudioRuntimeTopic(device_name=="speaker", running=True/False)
         #   TTS 硬信号,发布端 miniaudio_player 已防抖。
         # listening: HearingTopic(kind="started"/"final"/"aborted")
         #   话语生命周期,listener pipeline 发布。
-        # 优先级: speaking > listening。两路任一变化统一 eval,避免竞争覆盖。
+        # thinking: ThinkingTopic(kind="started"/"ended")
+        #   思考段生命周期,lynn articulate 内发布。
+        # 优先级: deliberate listening > speaking > thinking > ambient listening。
+        # 三路任一变化统一 eval,避免竞争覆盖。
         try:
             from ghoshell_moss.topics.audio import AudioRuntimeTopic
             from framework.topics.hearing import HearingTopic
+            from framework.topics.thinking import ThinkingTopic
 
             _rt_loop = asyncio.get_running_loop()
             _runtime_window = matrix.session.topics.create_window_for(
@@ -381,15 +385,20 @@ async def moss():
             _hearing_window = matrix.session.topics.create_window_for(
                 HearingTopic, max_size=5,
             )
+            _thinking_window = matrix.session.topics.create_window_for(
+                ThinkingTopic, max_size=5,
+            )
             await _runtime_window.wait_started()
             await _hearing_window.wait_started()
+            await _thinking_window.wait_started()
 
             _last_mood = [""]
             _last_speaker_at = [0.0]  # monotonic timestamp of last observed speaker running=True
+            _last_thinking_at = [0.0]  # monotonic timestamp of last observed thinking started
 
             def _eval_mood():
-                # 优先级: deliberate listening > speaking > ambient listening > idle
-                # deliberate 可打断 speaking；ambient 不抢 speaking。
+                # 优先级: deliberate listening > speaking > thinking > ambient listening > idle
+                # deliberate 可打断 speaking;thinking 不抢 speaking;ambient 不抢 thinking。
 
                 # 1) deliberate listening — 最高优先级，可打断 speaking
                 for topic in reversed(_hearing_window.values()):
@@ -412,7 +421,19 @@ async def moss():
                 if _last_speaker_at[0] > 0 and time.monotonic() - _last_speaker_at[0] < _SPEAKING_HOLDOFF:
                     return "speaking"
 
-                # 3) ambient listening — 不抢 speaking
+                # 3) thinking — 思考段间隙 holdoff: interleaved 段间 / 回复生成间隙不闪断。
+                # ended 后短暂维持 thinking,等 speaking 起来接管,或段间隙里续上 started。
+                for topic in reversed(_thinking_window.values()):
+                    if topic.kind == "started":
+                        _last_thinking_at[0] = time.monotonic()
+                        return "thinking"
+                    break  # 最新是 ended,释放优先级往下看
+
+                _THINKING_HOLDOFF = 2.0
+                if _last_thinking_at[0] > 0 and time.monotonic() - _last_thinking_at[0] < _THINKING_HOLDOFF:
+                    return "thinking"
+
+                # 4) ambient listening — 不抢 speaking/thinking
                 for topic in reversed(_hearing_window.values()):
                     if not topic.deliberate and topic.kind in ("started", "partial"):
                         return "listening"
@@ -433,7 +454,8 @@ async def moss():
 
             _runtime_window.on_change(_on_mood_change)
             _hearing_window.on_change(_on_mood_change)
-            logger.info("audio/runtime + hearing windows ready — orb_mood(speaking+listening) wiring active")
+            _thinking_window.on_change(_on_mood_change)
+            logger.info("audio/runtime + hearing + thinking windows ready — orb_mood wiring active")
         except Exception:
             logger.exception("Failed to subscribe orb_mood topics")
 

@@ -25,7 +25,7 @@ desktop channel 可对其 layout/focus/hide 等呈现操作。
 
 ## Interaction flow
 
-Human clicks → stone placed → input signal sent to Ghost → Ghost sees board state via context_messages → Ghost calls `ai_move()` or `move(row,col)` via CTML → white stone placed → repeat.
+Human clicks → stone placed → TaskSignal sent to Ghost → Ghost sees board state via context_messages → Ghost calls `ai_move()` via CTML → white stone placed → repeat.
 
 ## AI
 

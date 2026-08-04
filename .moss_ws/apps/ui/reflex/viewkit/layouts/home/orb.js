@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 43;
+  var VER = 44;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -66,7 +66,7 @@
   var MOODS = {
     idle:      { a: [138, 152, 255], b: [70, 76, 168],  c: [120, 240, 220], breath: 6.0, ring: 0.05, wobble: 0.14, dust: 26, energy: 0.22, fil: 3, bias: 0 },
     listening: { a: [80, 245, 210],  b: [25, 160, 145],  c: [200, 255, 245], breath: 2.5, ring: 0.16, wobble: 0.45, dust: 54, energy: 0.60, fil: 6, bias: -0.9 },
-    thinking:  { a: [176, 150, 255], b: [92, 88, 220],  c: [255, 170, 240], breath: 3.2, ring: 0.22, wobble: 0.44, dust: 60, energy: 0.62, fil: 8, bias: 0 },
+    thinking:  { a: [180, 84, 250],  b: [96, 32, 180],   c: [255, 185, 255], breath: 4.2, ring: 0.20, wobble: 0.32, dust: 60, energy: 0.60, fil: 8, bias: -0.35 },
     speaking:  { a: [255, 196, 130], b: [186, 92, 118], c: [255, 238, 200], breath: 2.8, ring: 0.13, wobble: 0.42, dust: 54, energy: 0.72, fil: 6, bias: 0.7 },
     executing: { a: [84, 226, 175],  b: [22, 142, 132], c: [190, 255, 220], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7, bias: 0 }
   };
@@ -376,8 +376,9 @@
 
     // 内部能量丝：从核心涌向膜面的弧线，数量/亮度随 mood 与 pulse
     var na = Math.max(1, cur.fil | 0);
+    var sw = mood === 'thinking' ? 2.2 : 1;   // thinking:内部旋涡,能量丝更快环绕(思绪在转)
     for (var f2 = 0; f2 < na; f2++) {
-      var base = t * (0.35 + 0.13 * (f2 % 3)) + f2 * 6.283 / na;
+      var base = t * (0.35 + 0.13 * (f2 % 3)) * sw + f2 * 6.283 / na;
       var a1 = base, a2 = base + 1.3 + 0.5 * Math.sin(t * 0.9 + f2 * 2);
       var r1 = R * 0.18, r2 = R * (0.52 + 0.26 * Math.sin(t * 1.7 + f2));
       var x1 = cx + Math.cos(a1) * r1, y1 = cy + Math.sin(a1) * r1;
@@ -393,13 +394,17 @@
     }
 
     // 亮核
-    var nuc = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * (0.30 + pulse * 0.10));
-    nuc.addColorStop(0, 'rgba(255,255,255,' + (0.55 + pulse * 0.35) + ')');
-    nuc.addColorStop(0.5, rgba(cur.c, 0.30 + pulse * 0.2));
+    // thinking 专属:核心神经式闪烁(双频拍频的明暗),非 thinking 恒 1 无副作用
+    var flick = mood === 'thinking'
+      ? 0.58 + 0.42 * Math.abs(Math.sin(t * 9.3) * Math.sin(t * 4.7))
+      : 1;
+    var nuc = ctx.createRadialGradient(cx, cy, 0, cx, cy, R * (0.30 + pulse * 0.10) * (0.82 + 0.18 * flick));
+    nuc.addColorStop(0, 'rgba(255,255,255,' + (0.55 + pulse * 0.35) * flick + ')');
+    nuc.addColorStop(0.5, rgba(cur.c, (0.30 + pulse * 0.2) * flick));
     nuc.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = nuc;
     ctx.beginPath();
-    ctx.arc(cx, cy, R * (0.32 + pulse * 0.10), 0, 6.283);
+    ctx.arc(cx, cy, R * (0.32 + pulse * 0.10) * (0.82 + 0.18 * flick), 0, 6.283);
     ctx.fill();
 
     // 高光 + 下缘轮辉
