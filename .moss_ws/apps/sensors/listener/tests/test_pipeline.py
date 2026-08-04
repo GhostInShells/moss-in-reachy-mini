@@ -673,3 +673,105 @@ class TestEnergyOnset:
         signals = await _collect(pipeline, _make_chunks(10), timeout=1.0)
 
         assert signals == []
+
+
+# -- 测试: chunk 攒帧 --
+
+class TestChunkBatching:
+    """_iter_rest 攒帧逻辑:小 chunk 源攒到 ~50ms,大 chunk 源原样透传。"""
+
+    @staticmethod
+    def _pipeline(source: str = "reachy_mini") -> HearingPipeline:
+        return HearingPipeline(
+            asr=_ScriptedASR([]),
+            turn_policy=SilenceThresholdPolicy(),
+            config=_cfg(),
+            source=source,
+            attributor=_FakeAttributor(),
+            transport=_FakeTransport(),
+            session=_FakeSession(),
+            gate=_FakeGate(),
+        )
+
+    @pytest.mark.asyncio
+    async def test_small_chunks_batched_to_50ms(self):
+        """Reachy Mini 20ms 小帧应攒到 >=800 samples (50ms) 再 yield。"""
+        pipeline = self._pipeline("reachy_mini")
+        rng = np.random.default_rng(1)
+        small = [(rng.uniform(-0.01, 0.01, 320) * 32767).astype(np.int16) for _ in range(40)]
+        first = small[0]
+        pipeline._stream = _FakeStream(small[1:])  # stream 不含 first
+        await pipeline.start()
+
+        held: list[np.ndarray] = []
+        yielded: list[np.ndarray] = []
+
+        async for chunk in pipeline._iter_rest(first, held):
+            yielded.append(chunk)
+
+        assert len(yielded[0]) == 320, f"first 应直接 yield 320 samples, got {len(yielded[0])}"
+        # 除了 first 和末尾 flush 的余量,中间批次全 >=800
+        for i, y in enumerate(yielded[1:-1], 1):
+            assert len(y) >= 800, f"yielded[{i}] 应 >=800 samples, got {len(y)}"
+        assert len(held) == 39, f"held_audio 应有 39 个独立 chunk, got {len(held)}"
+        for h in held:
+            assert len(h) == 320, f"held_audio 每个 chunk 应 320 samples, got {len(h)}"
+
+    @pytest.mark.asyncio
+    async def test_large_chunks_passthrough(self):
+        """Mac VPIO 50ms 帧已 >=800 samples,原样透传不批处理。"""
+        pipeline = self._pipeline("mac")
+        rng = np.random.default_rng(2)
+        large = [(rng.uniform(-0.01, 0.01, 800) * 32767).astype(np.int16) for _ in range(10)]
+        first = large[0]
+        pipeline._stream = _FakeStream(large[1:])  # stream 不含 first
+        await pipeline.start()
+
+        held: list[np.ndarray] = []
+        yielded: list[np.ndarray] = []
+
+        async for chunk in pipeline._iter_rest(first, held):
+            yielded.append(chunk)
+
+        for i, y in enumerate(yielded):
+            assert len(y) == 800, f"yielded[{i}] 应 800 samples (透传), got {len(y)}"
+        assert len(held) == 9
+
+    @pytest.mark.asyncio
+    async def test_stream_end_flushes_remaining_buffer(self):
+        """流结束时攒帧缓冲区余量应被 yield。"""
+        pipeline = self._pipeline("reachy_mini")
+        rng = np.random.default_rng(3)
+        chunks = [(rng.uniform(-0.01, 0.01, 320) * 32767).astype(np.int16) for _ in range(2)]
+        pipeline._stream = _FakeStream(chunks[1:])
+        await pipeline.start()
+
+        first = chunks[0]
+        held: list[np.ndarray] = []
+        yielded: list[np.ndarray] = []
+
+        async for chunk in pipeline._iter_rest(first, held):
+            yielded.append(chunk)
+
+        assert len(yielded) == 2, f"应 yield first + flush, got {len(yielded)}"
+        assert len(yielded[0]) == 320
+        assert len(yielded[1]) == 640, f"flush 应 640 samples, got {len(yielded[1])}"
+
+    @pytest.mark.asyncio
+    async def test_on_chunk_sees_individual_chunks(self):
+        """on_chunk 回调应看到原始小帧,非批处理后的大帧。"""
+        pipeline = self._pipeline("reachy_mini")
+        rng = np.random.default_rng(4)
+        small = [(rng.uniform(-0.01, 0.01, 320) * 32767).astype(np.int16) for _ in range(5)]
+        first = small[0]
+        pipeline._stream = _FakeStream(small[1:])  # stream 不含 first
+        await pipeline.start()
+
+        held: list[np.ndarray] = []
+        on_chunk_sizes: list[int] = []
+
+        async for chunk in pipeline._iter_rest(first, held, on_chunk=lambda c: on_chunk_sizes.append(len(c))):
+            pass
+
+        assert all(s == 320 for s in on_chunk_sizes), f"on_chunk 应全 320, got {on_chunk_sizes}"
+        assert len(on_chunk_sizes) == 4
