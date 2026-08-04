@@ -124,7 +124,7 @@ class ReactionClassifierConfig(ConfigType):
     def resolve(self, environ: dict[str, str] | None = None) -> "ReactionClassifierConfig":
         resolved = super().resolve(environ=environ)
         # 环境变量未设置时 $VAR 原样保留,回退到代码默认值
-        if resolved.backend.startswith("$"):
+        if not resolved.backend or resolved.backend.startswith("$"):
             resolved.backend = self._DEFAULT_BACKEND
         return resolved
 
@@ -163,9 +163,9 @@ class QwenClassifierConfig(ConfigType):
     def resolve(self, environ: dict[str, str] | None = None) -> "QwenClassifierConfig":
         resolved = super().resolve(environ=environ)
         # 环境变量未设置时 $VAR 原样保留,回退到代码默认值
-        if resolved.url.startswith("$"):
+        if not resolved.url or resolved.url.startswith("$"):
             resolved.url = self._DEFAULT_URL
-        if resolved.model.startswith("$"):
+        if not resolved.model or resolved.model.startswith("$"):
             resolved.model = self._DEFAULT_MODEL
         return resolved
 
