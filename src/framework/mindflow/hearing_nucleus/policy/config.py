@@ -105,14 +105,14 @@ class ReactionClassifierConfig(ConfigType):
     框架自动解析;未设置时回退到代码默认值。
     """
 
-    _DEFAULT_BACKEND: ClassVar[str] = "qwen"
+    _DEFAULT_BACKEND: ClassVar[str] = "stella"
 
     enabled: bool = Field(
         default=True,
         description="是否启用分类器;False 则 classify 恒返回 None(全回退中性模板)。",
     )
     backend: str = Field(
-        default=_DEFAULT_BACKEND,
+        default="$REACTION_CLASSIFIER_BACKEND",
         description="分类器后端: qwen(LLM 理解型,需 GPU) | stella(embedding 匹配型,纯 CPU)。"
         "支持环境变量 $REACTION_CLASSIFIER_BACKEND 覆盖,按部署硬件条件切换。",
     )
@@ -124,7 +124,7 @@ class ReactionClassifierConfig(ConfigType):
     def resolve(self, environ: dict[str, str] | None = None) -> "ReactionClassifierConfig":
         resolved = super().resolve(environ=environ)
         # 环境变量未设置时 $VAR 原样保留,回退到代码默认值
-        if resolved.backend.startswith("$"):
+        if not resolved.backend or resolved.backend.startswith("$"):
             resolved.backend = self._DEFAULT_BACKEND
         return resolved
 
@@ -140,11 +140,11 @@ class QwenClassifierConfig(ConfigType):
     _DEFAULT_MODEL: ClassVar[str] = "qwen2.5:3b"
 
     url: str = Field(
-        default=_DEFAULT_URL,
+        default="$REACTION_CLASSIFIER_URL",
         description="Ollama API 端点。支持环境变量 $REACTION_CLASSIFIER_URL 覆盖。",
     )
     model: str = Field(
-        default=_DEFAULT_MODEL,
+        default="$REACTION_CLASSIFIER_MODEL",
         description="分类用模型名。改模型前先跑 eval,别凭感觉。支持环境变量 $REACTION_CLASSIFIER_MODEL 覆盖。",
     )
     timeout: float = Field(
@@ -163,9 +163,9 @@ class QwenClassifierConfig(ConfigType):
     def resolve(self, environ: dict[str, str] | None = None) -> "QwenClassifierConfig":
         resolved = super().resolve(environ=environ)
         # 环境变量未设置时 $VAR 原样保留,回退到代码默认值
-        if resolved.url.startswith("$"):
+        if not resolved.url or resolved.url.startswith("$"):
             resolved.url = self._DEFAULT_URL
-        if resolved.model.startswith("$"):
+        if not resolved.model or resolved.model.startswith("$"):
             resolved.model = self._DEFAULT_MODEL
         return resolved
 

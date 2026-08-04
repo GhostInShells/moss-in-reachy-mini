@@ -328,11 +328,11 @@ class HearingNucleusMeta(NucleusMeta):
         if classifier_cls is None:
             # 静默回退会掩盖 .env 拼写错误,必须出声
             get_moss_logger().warning(
-                "未知的 reaction classifier backend %r,回退 qwen(合法值: %s)",
+                "未知的 reaction classifier backend %r,回退 stella(合法值: %s)",
                 conf.backend,
                 sorted(_backends),
             )
-            classifier_cls = QwenReactionClassifier
+            classifier_cls = StellaClassifier
         classifier = classifier_cls(configs)
         reaction = BucketReactionPolicy(
             classifier,

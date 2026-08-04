@@ -5,5 +5,5 @@
 enabled: true
 # 分类器后端。qwen: LLM 理解型(需 GPU,改桶 desc 即时生效) | stella: embedding 匹配型(纯 CPU, ~18ms)。
 #   环境变量: export REACTION_CLASSIFIER_BACKEND=stella
-#   默认值:   qwen
+#   默认值:   stella
 backend: $REACTION_CLASSIFIER_BACKEND
