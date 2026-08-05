@@ -5,10 +5,11 @@ description: 通用 TaskSignal/TaskNucleus(thinking_effort 默认空, App 可覆
   + moshi 心核 thinking mood + reachy_mini 思考动作。
 milestone: null
 priority: P2
-status: in-progress
-status_note: T1-T7 全部完成;T8 已回退(真思考棋力差, 恢复 ai_move 命令化)。T7: ThinkingMove(歪头 roll=-10 + 微低头 pitch=4 + 天线 25 慢波 0.4Hz), IdleMode.thinking, main.py ThinkingTopic 订阅(started→thinking/ended→breathing)
+status: completed
+status_note: >-
+  T1-T7 全部完成;T8 已回退(真思考棋力差, 恢复 ai_move 命令化)。T7: ThinkingMove(歪头 roll=-16 + 微低头 pitch=6 + 天线 25 慢波 0.4Hz), IdleMode.thinking, main.py ThinkingTopic 订阅(started→thinking/ended→breathing)
 title: Thinking Lifecycle
-updated: '2026-08-04'
+updated: '2026-08-05'
 ---
 
 # Thinking Lifecycle
@@ -207,6 +208,12 @@ updated: '2026-08-04'
   - `main.py` 订阅 `ThinkingTopic`:started → `switch_idle_mode("thinking")`,ended → 回 breathing。
 - **参照**:`ListeningMove`(attentive pose + 触角微颤)与 `_watch_hearing()`(main.py:157)。
 - **需要探索**:思考姿态设计——头部轻微下沉/偏转、触角幅度与频率;与 listening 姿态的区分度。
+- **已实现 (2026-08-05)**: `ThinkingMove`(歪头 roll=-16° + 微低头 pitch=6° + 天线 25° 慢波 0.4Hz),
+  `IdleMode.thinking`, `Head._thinking()`, `_run_idle_mode` thinking 分支,
+  `main.py` `_watch_thinking()` 订阅 `ThinkingTopic`(started→thinking / ended→breathing)。
+  `tests/state/test_head_thinking.py` 4 用例通过。
+  与 ListeningMove 区分:listening 头微抬(z>0,pitch=-8°)+ 天线 40° 竖起高频 1.2Hz 微颤(向外专注);
+  thinking 歪头(roll≠0)+ 天线 25° 中角慢波 0.4Hz(向内沉思);无 z 轴起伏与 breathing 拉开。
 
 ### T8. gomoku 真思考实验 → 已回退 ai_move
 
