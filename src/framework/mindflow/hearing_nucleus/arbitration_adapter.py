@@ -121,16 +121,28 @@ class ArbitrationAdapter(ArbitrationPort):
         text = re.sub(r"[-]", "", text)  # PUA emoji
         return text.strip()
 
-    def _opening_hint(self, opening_logos: str) -> str:
-        """opening_logos 非空时构造 hint,防止 LLM 重复第一反应。"""
-        plain = self._strip_ctml(opening_logos)
-        if not plain:
-            return ""
-        return (
-            f"你刚刚已经对用户说了「{plain}」（已通过语音播放）。"
-            "接着往下说——你的输出会紧接在这句话后面。"
-            "直接从实质内容开始，不要再加任何填充或确认词。"
+    def _build_hint(self, opening_logos: str, has_ambient: bool) -> str:
+        """组装本帧 hint: 垫话接续注记 + ASR 转写误差注记 + ambient 背景音注记。"""
+        parts: list[str] = []
+
+        # 用户这句话来自 ASR 语音转写, 可能有错别字/听岔, 按意图理解而非逐字较真。
+        parts.append(
+            "注意：用户这句话是语音识别(ASR)转写的，"
+            "可能有错别字或听错的地方，请按真实意图理解。"
         )
+
+        if has_ambient:
+            parts.append(
+                "注意：<ambient_speech> 是你之前听到的环境背景音，"
+                "不是用户当前对你说的话。不需要特别关注或回应，但可以引用或现挂。"
+            )
+
+        plain = self._strip_ctml(opening_logos)
+        if plain:
+            # 以 <executing> 里的垫话为锚: 它已播出, 模型从它之后接续, 不再单独引用纯文本。
+            parts.append("你从 <executing> 里的内容往下继续输出")
+
+        return "\n".join(parts)
 
     # =====================================================================
     # 总线注入
@@ -294,13 +306,7 @@ class ArbitrationAdapter(ArbitrationPort):
             trace_id = impulse_id
             impulse_id = f"{impulse_id}::final"
 
-        hint = self._opening_hint(opening_logos)
-        if context:
-            ambient_note = (
-                "注意：<ambient_speech> 是你之前听到的环境背景音，"
-                "不是用户当前对你说的话。不需要特别关注或回应，但可以引用或现挂。"
-            )
-            hint = f"{hint}\n{ambient_note}" if hint else ambient_note
+        hint = self._build_hint(opening_logos, bool(context))
 
         impulse = Impulse(
             id=impulse_id,
