@@ -5,9 +5,9 @@ description: 课程离线打包导出/导入：扫描章节 body 中 locator 引
 milestone: null
 priority: P2
 status: completed
-status_note: framework 层完成（14 tests pass），channel 命令按用户决策跳过
+status_note: framework 层完成（20 tests pass），channel 命令按用户决策跳过；2026-08 打包代码迁入 moshi app（locator 正则尾部杂质修复）
 title: Course Bundle 离线导出/导入
-updated: '2026-07-27'
+updated: '2026-08-05'
 ---
 
 # Course Bundle 离线导出/导入
@@ -200,11 +200,11 @@ async def import_course(
 导出时 `registry.get(locator)` 可以读。导入时素材写入各 scheme 的独立目录并更新 JSONL
 索引（见「实现偏差」节），不经过各 storage 的 `put()` 方法（避免 local-webm ffmpeg 重编码）。
 
-### 测试覆盖（`src/framework/resources/tests/test_course_bundle.py`，14 tests）
+### 测试覆盖（`.moss_ws/apps/ui/moshi/tests/test_course_bundle.py`，20 tests）
 
 | 测试 | 覆盖路径 |
 |---|---|
-| `test_extract_locators_*` (5) | 正则：基本格式 / markdown 图片语法 / 混合 scheme 去重 / 排除 moshi-course / 中文路径 |
+| `test_extract_locators_*` (10) | 正则：基本格式 / markdown 图片语法 / 混合 scheme 去重 / 排除 moshi-course / 中文路径 / 全角括号 / **`[locator]` 方括号后缀** / **`（独占舞台` 舞台注释后缀** / **反引号包裹** / **空 path 占位剔除** |
 | `test_export_import_roundtrip` | pil-image 完整往返：建课+素材 → export → import → 验证课程文件 + JSONL |
 | `test_export_import_with_audio_and_webm` | audio + webm 双素材跨 scheme 往返 |
 | `test_export_import_no_assets` | 零素材课程正常导出导入 |
@@ -237,8 +237,8 @@ async def import_course(zip_path: str, force: bool = False) -> Observe:
 
 | 文件 | 改动类型 | 说明 |
 |---|---|---|
-| `src/framework/resources/course_bundle.py` | 新增 | 核心打包/解包逻辑，纯 Python，不依赖 Qt |
-| `src/framework/resources/tests/test_course_bundle.py` | 新增 | 真链路往返测试（14 tests） |
+| `src/framework/resources/course_bundle.py` | 新增后迁出 | 核心打包/解包逻辑，纯 Python，不依赖 Qt；2026-08 迁入 `.moss_ws/apps/ui/moshi/src/course_bundle.py`（moshi 独占） |
+| `src/framework/resources/tests/test_course_bundle.py` | 新增后迁出 | 真链路往返测试；随迁 `.moss_ws/apps/ui/moshi/tests/test_course_bundle.py`（20 tests） |
 | `.moss_ws/apps/ui/moshi/main.py` | ~~修改~~跳过 | channel 命令按用户决策不做 |
 
 ## Implementation Notes
@@ -322,3 +322,20 @@ assets/
 ### locator 正则不匹配 moshi-course
 
 原设计 regex 包含 `moshi-course`。实际排除——课程间引用是 body 的一部分，不是可打包的资产。
+
+### locator 提取正则会吃掉 markdown 尾部杂质（2026-08 复发后根治）
+
+正则 `[^\s<>\"')）】]+` 只排除 ASCII/全角右括号，漏掉 `]`、反引号、全角左括号 `（`、`【`。
+屏幕剧本式课程里 `[pil-image://workspace-assets/x.png]`、`` `pil-image://…/x.png` ``、
+`（独占舞台）` 会把 `]`、反引号、`（独占舞台` 一起吞进 path，`registry.get()` 精确匹配失败
+→ 素材被**静默跳过**（zip 照常生成但 `assets/` 为 0，「新的眼睛」即此坑）。b84247ae 只补了
+`）】` 是半修，2026-08-05 根治：排除集补 `]`/反引号/`（`/`【`，`_extract_locators` 额外剔除
+path 为空的占位误匹配（如文档里的 `scheme://host/<file>`）。
+
+### 打包代码迁入 moshi app（所有权归位，2026-08）
+
+`course_bundle.py` 是 moshi 独占功能（唯一消费者 `apps/ui/moshi/src/toolbox.py`），
+不再住在共享 framework。迁至 `.moss_ws/apps/ui/moshi/src/course_bundle.py`，
+app 内以 `src.course_bundle` 导入。`course.py` / `local_audio` / `local_video` 留在
+framework（host 侧 `show_moshi/resources.py` 要 `CourseResourceStorageMeta` 寻址、
+`genkits/video` + host manifests 用 audio/video）——它们不是打包功能独占的。

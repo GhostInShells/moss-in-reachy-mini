@@ -806,7 +806,7 @@ class BundlePane(QWidget):
         self._export_status.setText("导出中…")
 
         async def _export():
-            from framework.resources.course_bundle import export_course
+            from src.course_bundle import export_course
             result = await export_course(
                 self._storage, self._registry,
                 self._selected_course, target,
@@ -850,7 +850,7 @@ class BundlePane(QWidget):
         self._import_status.setText("导入中…")
 
         async def _import():
-            from framework.resources.course_bundle import import_course
+            from src.course_bundle import import_course
             name = await import_course(
                 self._storage, self._assets_dir,
                 zip_path, force=force,
