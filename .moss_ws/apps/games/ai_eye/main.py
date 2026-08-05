@@ -56,6 +56,10 @@ _EYE_MARGIN_X = 14
 _EYE_MARGIN_Y = 12
 # Supersample factor: render at N× then smoothscale down → anti-aliased curves.
 _SS = 2
+# Padding (in ss units) around each eye's drawing bbox. Lashes, crease, and the
+# ground shadow all extend a bit beyond the eye outline, so the cached bbox must
+# contain them for the static-base blit to reproduce the old full-window draw.
+_EYE_LASH_PAD = 20
 # Vision infer HTTP API
 _VISION_INFER_URL = "http://127.0.0.1:19876"
 _FACE_DETECT_INTERVAL = 0.3  # seconds between face detection requests
@@ -373,13 +377,22 @@ def _draw_lash(surface, p0, ang: float, length: float, base_w: float, curl: floa
 
 
 def _draw_eye(surface: pygame.Surface, cx: int, cy: int,
-              blink_amount: float, breath: float = 0.0, ss: int = 1):
+              blink_amount: float, breath: float = 0.0, ss: int = 1,
+              base: Optional[pygame.Surface] = None,
+              grad: Optional[pygame.Surface] = None,
+              grad_pos: Optional[tuple] = None):
     """Draw a single feminine cartoon eye at (cx, cy) onto `surface`.
 
     cx, cy are in the surface's own (supersampled) coordinates; `ss` is the
     supersample factor — all eye geometry (sized via the layout globals) is
     multiplied by `ss` so the drawing matches the supersampled surface.
-    blink_amount: 0 = open, 1 = closed."""
+    blink_amount: 0 = open, 1 = closed.
+
+    `base` (optional) is a pre-rendered static layer (ground shadow) blitted in
+    first; `grad`/`grad_pos` is the cached full-open sclera gradient, used when
+    the eye is fully open. Both cache the exact pixels the per-frame code used
+    to draw, so output is unchanged — the caller just sizes `surface` to the
+    eye's bounding box instead of the whole window."""
     ew = _eye_w * ss
     eh = _eye_h * ss
     hw = ew / 2.0
@@ -387,9 +400,13 @@ def _draw_eye(surface: pygame.Surface, cx: int, cy: int,
     # Soft contact shadow tucked under the eye — a thin ground halo so the eye
     # reads as floating just above the desktop. Kept tight (narrower than the
     # eye) so it never hazes the gap between the two eyes or the window edges.
-    _soft_shadow(surface, cx, int(cy + eh * 0.30),
-                 int(ew * 0.80), int(eh * 0.30),
-                 layers=5, max_alpha=34, expand=0.10)
+    # Static per layout, so it comes from the cached `base` when available.
+    if base is not None:
+        surface.blit(base, (0, 0))
+    else:
+        _soft_shadow(surface, cx, int(cy + eh * 0.30),
+                     int(ew * 0.80), int(eh * 0.30),
+                     layers=5, max_alpha=34, expand=0.10)
 
     # openness folds blink + expression droop into one arch-height factor.
     openness = 1.0 - blink_amount * 0.92 - _lid_droop * 0.45 - _lid_resting
@@ -409,12 +426,17 @@ def _draw_eye(surface: pygame.Surface, cx: int, cy: int,
     interior = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
     # Soft sclera: a gentle vertical gradient (slightly cool/shaded under the
     # upper lid, brightening toward the lower lid). Not flat, not pure white.
-    top_y = int(cy - up_h)
-    bot_y = int(cy + lo_h)
-    for y in range(top_y, bot_y + 1):
-        f = (y - top_y) / max(1, bot_y - top_y)      # 0 at top → 1 at bottom
-        col = _lerp_color(SCLERA_TOP, SCLERA_BOT, f)
-        pygame.draw.line(interior, col, (int(cx - hw), y), (int(cx + hw), y))
+    # Fully open → blit the cached gradient (identical rows); otherwise redraw
+    # per-row so the gradient re-normalizes to the narrowed opening.
+    if grad is not None and grad_pos is not None and openness >= 0.999:
+        interior.blit(grad, grad_pos)
+    else:
+        top_y = int(cy - up_h)
+        bot_y = int(cy + lo_h)
+        for y in range(top_y, bot_y + 1):
+            f = (y - top_y) / max(1, bot_y - top_y)      # 0 at top → 1 at bottom
+            col = _lerp_color(SCLERA_TOP, SCLERA_BOT, f)
+            pygame.draw.line(interior, col, (int(cx - hw), y), (int(cx + hw), y))
     # Faint warm blush at the corners — drawn on its own surface so it blends
     # softly over the gradient instead of stamping a hard patch.
     blush = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
@@ -525,24 +547,93 @@ def _draw_eye(surface: pygame.Surface, cx: int, cy: int,
 _hi_surface: Optional[pygame.Surface] = None
 _hi_size: tuple = (0, 0)
 
+# Per-eye static cache, rebuilt on relayout. Each eye draws into a bounding-box
+# offscreen (`surf`) sized to fit the eye + shadow + lashes, then is blitted
+# onto the hi surface. `base` caches the ground shadow (static per layout) and
+# `grad` caches the full-open sclera gradient — both store the exact pixels the
+# per-frame code used to draw, so output is unchanged. The win: temp surfaces
+# are eye-sized instead of full-window, and the two most expensive draws
+# (shadow ellipses + sclera scanlines) happen once per layout, not per frame.
+_eye_cache: dict = {}
+_layout_sig: Optional[tuple] = None
+
+
+def _build_eye_cache(cx: int, cy: int, ss: int) -> dict:
+    ew = _eye_w * ss
+    eh = _eye_h * ss
+    hw = ew / 2.0
+    pad = _EYE_LASH_PAD * ss
+    x0 = int(cx - hw - pad)
+    y0 = int(cy - 0.54 * eh - pad)
+    w = int(ew + 2 * pad)
+    h = int(0.54 * eh + 0.465 * eh + 2 * pad)
+    lcx = cx - x0
+    lcy = cy - y0
+
+    base = pygame.Surface((w, h), pygame.SRCALPHA)
+    _soft_shadow(base, lcx, int(lcy + eh * 0.30), int(ew * 0.80),
+                 int(eh * 0.30), layers=5, max_alpha=34, expand=0.10)
+
+    # Full-open sclera gradient — identical rows to the per-frame loop at
+    # openness == 1.0 (top_y..bot_y, f = row/(h-1)).
+    top_y = int(lcy - eh * 0.54)
+    bot_y = int(lcy + eh * 0.46)
+    gx0 = int(lcx - hw)
+    gw = int(lcx + hw) - gx0 + 1
+    gh = bot_y - top_y + 1
+    grad = pygame.Surface((gw, gh), pygame.SRCALPHA)
+    for y in range(gh):
+        f = y / max(1, gh - 1)
+        col = _lerp_color(SCLERA_TOP, SCLERA_BOT, f)
+        pygame.draw.line(grad, col, (0, y), (gw - 1, y))
+
+    return {
+        "surf": pygame.Surface((w, h), pygame.SRCALPHA),
+        "base": base,
+        "grad": grad,
+        "grad_pos": (gx0, top_y),
+        "x0": x0, "y0": y0,
+        "lcx": lcx, "lcy": lcy,
+    }
+
+
+def _ensure_eye_cache() -> dict:
+    global _eye_cache, _layout_sig
+    sig = (_win_w, _win_h, _eye_w, _eye_h, _eye_y, _left_x, _right_x, _SS)
+    if sig != _layout_sig:
+        _eye_cache = {
+            "left": _build_eye_cache(_left_x * _SS, _eye_y * _SS, _SS),
+            "right": _build_eye_cache(_right_x * _SS, _eye_y * _SS, _SS),
+        }
+        _layout_sig = sig
+    return _eye_cache
+
 
 def _draw_frame(surface: pygame.Surface, breath: float = 0.0):
     """Paint one frame of the two eyes onto the transparent offscreen surface.
 
     Draws at 2× resolution onto `_hi_surface`, then smoothscales down onto
-    `surface` — this anti-aliases the ellipses/arcs/circles cheaply."""
+    `surface` — this anti-aliases the ellipses/arcs/circles cheaply. Each eye is
+    drawn into its own bounding-box offscreen (cached static layers), then
+    blitted onto the hi surface."""
     global _hi_surface, _hi_size
     w, h = surface.get_width(), surface.get_height()
     if _hi_size != (w, h):
         _hi_surface = pygame.Surface((w * _SS, h * _SS), pygame.SRCALPHA)
         _hi_size = (w, h)
+    cache = _ensure_eye_cache()
     hi = _hi_surface
     assert hi is not None
     hi.fill((0, 0, 0, 0))
     blink_amount = _blink_val(_blink_t) if _blinking else 0.0
     b = _breath if breath == 0.0 else breath
-    _draw_eye(hi, _left_x * _SS, _eye_y * _SS, blink_amount, b, ss=_SS)
-    _draw_eye(hi, _right_x * _SS, _eye_y * _SS, blink_amount, b, ss=_SS)
+    for name in ("left", "right"):
+        c = cache[name]
+        eye_surf = c["surf"]
+        eye_surf.fill((0, 0, 0, 0))
+        _draw_eye(eye_surf, c["lcx"], c["lcy"], blink_amount, b, ss=_SS,
+                  base=c["base"], grad=c["grad"], grad_pos=c["grad_pos"])
+        hi.blit(eye_surf, (c["x0"], c["y0"]))
     pygame.transform.smoothscale(hi, (w, h), surface)
 
 
