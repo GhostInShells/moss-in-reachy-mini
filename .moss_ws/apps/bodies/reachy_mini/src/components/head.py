@@ -9,7 +9,7 @@ from reachy_mini.utils import create_head_pose
 
 from vision.models import get_position_by_face_id, get_position_by_track_name
 from vision.perceiver import Perceiver
-from moves.head_move import HeadMove, BreathingMove, ListeningMove
+from moves.head_move import HeadMove, BreathingMove, ThinkingMove, ListeningMove
 from components.head_tracker import HeadTracker
 
 
@@ -18,6 +18,7 @@ class IdleMode(enum.Enum):
     breathing = "breathing"
     head_tracking = "head_tracking"
     listening = "listening"
+    thinking = "thinking"
 
 
 class Head:
@@ -167,6 +168,16 @@ class Head:
             )
             await self.mini.async_play_move(listening_move)
 
+    async def _thinking(self):
+        while True:
+            _, current_antennas = self.mini.get_current_joint_positions()
+            current_head_pose = self.mini.get_current_head_pose()
+            thinking_move = ThinkingMove(
+                interpolation_start_pose=current_head_pose,
+                interpolation_start_antennas=current_antennas,
+            )
+            await self.mini.async_play_move(thinking_move)
+
     async def context_messages(self):
         msg = Message.new(name="__reachy_mini_head__")
 
@@ -211,6 +222,8 @@ class Head:
             await self._breathing()
         elif mode == IdleMode.listening.value:
             await self._listening()
+        elif mode == IdleMode.thinking.value:
+            await self._thinking()
         else:
             # hold / 未知 idle mode：park 住避免空转刷电机。
             await asyncio.Future()

@@ -6,7 +6,7 @@ description: 通用 TaskSignal/TaskNucleus(thinking_effort 默认空, App 可覆
 milestone: null
 priority: P2
 status: in-progress
-status_note: T1-T6 完成;T8 已回退(真思考棋力差, 恢复 ai_move 命令化);T7 reachy_mini 思考动作待做
+status_note: T1-T7 全部完成;T8 已回退(真思考棋力差, 恢复 ai_move 命令化)。T7: ThinkingMove(歪头 roll=-10 + 微低头 pitch=4 + 天线 25 慢波 0.4Hz), IdleMode.thinking, main.py ThinkingTopic 订阅(started→thinking/ended→breathing)
 title: Thinking Lifecycle
 updated: '2026-08-04'
 ---
