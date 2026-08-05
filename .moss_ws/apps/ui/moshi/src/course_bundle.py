@@ -4,6 +4,9 @@
 导入：解包 zip，课程写回 CourseResourceStorage，素材写回各 scheme 存储目录并更新 JSONL 索引。
 
 纯 Python，不依赖 Qt — moshi UI 和 CLI 都能复用。
+
+本模块（课程离线打包）是 moshi 独占功能，住在 app 内（src.course_bundle）；
+课程存储/音视频存储仍是共享 framework（host 与其它 app 依赖）。
 """
 
 import io
@@ -35,7 +38,10 @@ BUNDLE_FORMAT = "moss-course-bundle"
 # Locator extraction — matches scheme://host/path in markdown bodies.
 # Excludes moshi-course (self-referential, not a bundleable asset).
 _SCHEME_PATTERN = "pil-image|local-webm|local-audio|local-video"
-_LOCATOR_RE = re.compile(rf"(?:{_SCHEME_PATTERN})://[^\s<>\"')）】]+")
+# 终止字符必须覆盖 markdown 表格/行内代码/括号的全部闭合符——漏掉任意一个，
+# 尾部杂质（`]`、反引号、`（独占舞台` 等）会混进 path，registry.get() 精确匹配失败，
+# 素材被静默跳过（详见 FEATURE.md「实现偏差」节）。
+_LOCATOR_RE = re.compile(rf"(?:{_SCHEME_PATTERN})://[^\s<>\"')）】\]`（【]+")
 
 # Storage directory layout relative to workspace.assets().
 # Mirrors the ResourceMeta.__init__ defaults in manifests/resources.py
@@ -68,8 +74,19 @@ _SCHEME_LAYOUT: dict[str, dict[str, str]] = {
 
 
 def _extract_locators(text: str) -> set[str]:
-    """从文本中提取所有 asset locator，去重返回。"""
-    return set(_LOCATOR_RE.findall(text))
+    """从文本中提取所有 asset locator，去重返回。
+
+    剔除 path 为空或缺失的误匹配（如文档占位 ``scheme://host/<file>`` 或裸 scheme://host/）。
+    """
+    found: set[str] = set()
+    for loc in _LOCATOR_RE.findall(text):
+        rest = loc.split("://", 1)[1]
+        if "/" not in rest:
+            continue
+        _, path = rest.split("/", 1)
+        if path:
+            found.add(loc)
+    return found
 
 
 def _guess_content_type(file_name: str) -> str:

@@ -15,7 +15,7 @@ from ghoshell_moss.core.resources.local_image import LocalImageStorage
 from ghoshell_moss.core.resources.memory_registry import InMemoryResourcesRegistry
 
 from framework.resources.course import CourseResourceStorage
-from framework.resources.course_bundle import (
+from src.course_bundle import (
     BUNDLE_FORMAT,
     _extract_locators,
     export_course,
@@ -69,6 +69,36 @@ def test_extract_locators_fullwidth_parens():
     """全角括号中的 locator 正确提取，不含尾部 ）。"""
     text = "（pil-image://workspace-assets/e1e3b60218dd）"
     assert _extract_locators(text) == {"pil-image://workspace-assets/e1e3b60218dd"}
+
+
+def test_extract_locators_square_bracket_suffix():
+    """屏幕剧本表格里的 [locator] 正确提取，不含尾部 ]。"""
+    text = "上屏:无眼的我[pil-image://workspace-assets/无眼的我.png]"
+    assert _extract_locators(text) == {"pil-image://workspace-assets/无眼的我.png"}
+
+
+def test_extract_locators_square_bracket_then_stage_note():
+    """[locator]（独占舞台） 不带走 ]（独占舞台。"""
+    text = "①上屏:感知[pil-image://workspace-assets/感知.png]（独占舞台）"
+    assert _extract_locators(text) == {"pil-image://workspace-assets/感知.png"}
+
+
+def test_extract_locators_backtick_wrapped():
+    """反引号包裹的 locator 正确提取，不含尾部反引号。"""
+    text = "统一 `pil-image://workspace-assets/无眼的我.png` 引用"
+    assert _extract_locators(text) == {"pil-image://workspace-assets/无眼的我.png"}
+
+
+def test_extract_locators_doc_placeholder_no_path():
+    """文档占位 scheme://host/<file>（无 path）不被当作 locator。"""
+    text = "统一 `pil-image://workspace-assets/<file>`"
+    assert _extract_locators(text) == set()
+
+
+def test_extract_locators_host_only_no_path():
+    """裸 scheme://host（无 /path）不被当作 locator。"""
+    text = "引用方式 pil-image://workspace-assets，后接正文"
+    assert _extract_locators(text) == set()
 
 
 # ── 真链路往返 ───────────────────────────────────────────────────────────────
@@ -150,7 +180,8 @@ order: 1
         assert manifest["format"] == BUNDLE_FORMAT
         assert manifest["course"]["name"] == "test_course"
         assert len(manifest["chapters"]) == 1
-        assert manifest["chapters"][0]["id"] == "ch1"
+        # id = 章节文件名 stem（course.py 扫描约定，非 frontmatter id）
+        assert manifest["chapters"][0]["id"] == "01-ch1"
         assert len(manifest["assets"]) == 1
         assert manifest["assets"][0]["scheme"] == "pil-image"
 

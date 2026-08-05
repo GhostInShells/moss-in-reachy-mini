@@ -49,6 +49,15 @@ from framework.desktop import register_window
 BASE_W, BASE_H = 460, 200
 MIN_W, MIN_H = 190, 130
 LERP_SPEED = 0.18  # smoothing factor per frame (snappy so gaze motion reads)
+# Idle repaint rate. Once the eyes settle (no blink, gaze/dilation converged to
+# ~1px), the only moving part is the pupil breath — a 0.03-dilation sine,
+# sub-pixel per frame — so IDLE_FPS reads as alive at ~1/4 the idle CPU. A blink,
+# drift step, or expression change flips `active` within one idle frame (~67ms),
+# imperceptibly. Lower this further on very large windows if desired.
+IDLE_FPS = 15
+# Above these residual thresholds (px) the picture is visibly moving → render 60fps.
+_ACTIVE_GAZE_PX = 1.0
+_ACTIVE_DIL_PX = 1.0
 GRIP = 8  # px from the right/bottom edge that counts as a resize handle
 # Transparent padding around the eyes: keeps the grip + soft shadow inside the
 # window. Must be >= GRIP so the resize handle never overlaps the eye.
@@ -985,9 +994,23 @@ async def game_loop():
             _breath_t += dt
             _breath = math.sin(_breath_t * 1.3) * 0.03  # gentle ~5s cycle
 
+            # Adaptive repaint rate. 60fps is only *needed* while the picture is
+            # visibly moving: a blink, or gaze/dilation still converging. Once
+            # settled (residuals < ~1px) the breath is the sole motion, so render
+            # at IDLE_FPS. The state machine above always runs every tick, so a
+            # blink/gaze/dilation onset flips `active` within one idle frame.
+            # update() is still called every rendered tick (no dirty-skip yet) —
+            # only the frame-rate cap changes.
+            gaze_px = max(abs(_curr_x - _look_x) * 2 * _max_offset,
+                          abs(_curr_y - _look_y) * 2 * _eye_h * 0.30)  # ≈ max_oy
+            dil_px = abs(_target_dilation - _dilation) * (_pupil_max_r - _pupil_min_r)
+            active = (_blinking
+                      or gaze_px > _ACTIVE_GAZE_PX
+                      or dil_px > _ACTIVE_DIL_PX)
+
             # Trigger a repaint; processEvents() above will flush it next frame.
             _widget.update()
-            dt = clock.tick(60) / 1000.0
+            dt = clock.tick(60 if active else IDLE_FPS) / 1000.0
             await asyncio.sleep(0)
     finally:
         if _widget is not None:
