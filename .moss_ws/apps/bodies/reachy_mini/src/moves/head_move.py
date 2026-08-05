@@ -114,6 +114,58 @@ class BreathingMove(Move):  # type: ignore
         return head_pose, antennas, 0.0
 
 
+class ThinkingMove(Move):  # type: ignore
+    """Thinking posture: head tilted to one side (歪头), neck slightly inclined — the body
+    signals a mode switch into complex information processing.
+
+    与 ListeningMove 的区分: listening 头微抬 + 天线竖起高频微颤(向外专注);
+    thinking 歪头 + 天线中角慢波(向内沉思)。无 z 轴正弦起伏, 与 breathing 拉开。
+    """
+
+    def __init__(
+        self,
+        interpolation_start_pose: npt.NDArray[np.float64],
+        interpolation_start_antennas: Tuple[float, float],
+        interpolation_duration: float = 0.8,
+    ):
+        self.interpolation_start_pose = interpolation_start_pose
+        self.interpolation_start_antennas = np.array(interpolation_start_antennas)
+        self.interpolation_duration = interpolation_duration
+
+        # 歪头向右, 微低头 — 沉思体感
+        self.thinking_head_pose = create_head_pose(
+            x=0, y=0, z=0, roll=-16, pitch=6, yaw=0, degrees=True, mm=False,
+        )
+        self.thinking_antennas = np.array([np.deg2rad(25.0), -np.deg2rad(25.0)])
+
+        self.wave_amplitude = np.deg2rad(5.0)
+        self.wave_frequency = 0.4  # Hz — slow, contemplative
+
+    @property
+    def duration(self) -> float:
+        return float("inf")
+
+    def evaluate(self, t: float) -> tuple[
+        npt.NDArray[np.float64] | None, npt.NDArray[np.float64] | None, float | None
+    ]:
+        if t < self.interpolation_duration:
+            interpolation_t = t / self.interpolation_duration
+            head_pose = linear_pose_interpolation(
+                self.interpolation_start_pose, self.thinking_head_pose, interpolation_t,
+            )
+            antennas = (
+                (1 - interpolation_t) * self.interpolation_start_antennas
+                + interpolation_t * self.thinking_antennas
+            ).astype(np.float64)
+        else:
+            hold_time = t - self.interpolation_duration
+            head_pose = self.thinking_head_pose
+            wave = self.wave_amplitude * np.sin(2 * np.pi * self.wave_frequency * hold_time)
+            antennas = (self.thinking_antennas + np.array([wave, -wave])).astype(np.float64)
+
+        return head_pose, antennas, 0.0
+
+
 class ListeningMove(Move):  # type: ignore
     """Listening posture: quick interpolation to an attentive pose, then hold with antenna tremble.
 

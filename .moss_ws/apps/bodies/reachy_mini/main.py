@@ -22,6 +22,7 @@ from reachy_mini import ReachyMini
 
 from framework.audio.patched_tts_speech import PatchedTTSSpeech
 from framework.topics.hearing import HearingTopic
+from framework.topics.thinking import ThinkingTopic
 
 from audio.body_mic_capture import BodyMicCapture
 from audio.file_player import ReachyMiniAudioFilePlayer
@@ -170,6 +171,21 @@ async def main(matrix: Matrix) -> None:
                         head.switch_idle_mode("breathing")
 
         hearing_task = asyncio.create_task(_watch_hearing())
+
+        # -- thinking subscription: ghost thinking → thinking pose --
+        async def _watch_thinking():
+            subscriber = matrix.session.topics.subscribe_model(ThinkingTopic)
+            async with subscriber:
+                while True:
+                    topic = await subscriber.poll_model()
+                    if topic is None:
+                        continue
+                    if topic.kind == "started":
+                        head.switch_idle_mode("thinking")
+                    elif topic.kind == "ended":
+                        head.switch_idle_mode("breathing")
+
+        thinking_task = asyncio.create_task(_watch_thinking())
 
         # -- audio file player --
         file_player = ReachyMiniAudioFilePlayer(mini, mixer=mixer, logger=log)
