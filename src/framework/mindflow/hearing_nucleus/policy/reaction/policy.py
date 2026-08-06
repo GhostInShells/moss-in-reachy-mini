@@ -6,7 +6,6 @@ opening_logos CTML。分类失败/超时/关闭 → 回退中性模板。桶数�
 """
 from __future__ import annotations
 
-import os
 import random
 from xml.sax.saxutils import escape, quoteattr
 
@@ -19,11 +18,6 @@ from framework.mindflow.hearing_nucleus.policy.config import ReactionBucketsConf
 from framework.mindflow.hearing_nucleus.policy.reaction.classifier import ReactionClassifier
 
 __all__ = ["BucketReactionPolicy"]
-
-# 裸文本静默 (LYNN_SILENT_BARE_TEXT, 不配置默认静默): 垫话是快速响应阶段的内容,
-# 静默态下必须 <say> 包裹才会被念出来 (裸文本被 __content__ 静默吞掉);
-# 设 "0" 回原语义, 裸文本直接发声。
-_SILENT_BARE_TEXT = os.environ.get("LYNN_SILENT_BARE_TEXT", "1") != "0"
 
 # emotion 自闭合标签所在 CTML 通道:<apps.bodies_reachy_mini:emotion emoji="🤔"/>。
 _EMOTION_CHAN = "apps.bodies_reachy_mini"
@@ -76,7 +70,7 @@ class BucketReactionPolicy(ReactionPolicy):
         return f'<{self._pin_chan}:pin name="{speaker.strip()}"/>'
 
     def _render_bucket(self, code: str, bucket: dict) -> str:
-        """emotion 自闭合标签在前(触发动作),垫话在后(静默态用 <say> 包裹才会被念出来)。"""
+        """emotion 自闭合标签在前(触发动作),垫话在后(<say> 包裹发声)。"""
         phrase = self._pick_no_repeat(f"{code}:phrase", bucket.get("phrases", []))
         spoken = self._spoken(phrase)
         if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
@@ -86,15 +80,11 @@ class BucketReactionPolicy(ReactionPolicy):
             return spoken
         return f'<{_EMOTION_CHAN}:emotion emoji={quoteattr(emoji)}/>{spoken}'
 
-
     def _spoken(self, phrase: str) -> str:
-        """垫话发声文本: 静默态包 <say> (否则被 __content__ 静默吞掉, 用户听不到);
-        原语义(设 "0")裸文本直发, 保持既有发声路径。"""
+        """垫话发声文本: 恒 <say> 包裹 —— 说话路径统一走 <say>, 静默的 __content__ 不会吞掉它。"""
         if not phrase:
             return ""
-        if _SILENT_BARE_TEXT:
-            return f"<say>{escape(phrase)}</say>"
-        return escape(phrase)
+        return f"<say>{escape(phrase)}</say>"
 
     def _fallback(self) -> str:
         fillers = self._conf().fallback_fillers

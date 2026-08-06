@@ -15,7 +15,6 @@ HearingNucleus 把 pop/suppress 回调转交给它。
 from __future__ import annotations
 
 import enum
-import os
 import random
 import re
 import time
@@ -57,10 +56,6 @@ _ADAPTER_SOURCE = "hearing_nucleus"
 
 # Cache key: reachy_mini app 在线心跳。interject 检查此 key 决定是否保留 emotion CTML。
 _REACHY_MINI_ONLINE_KEY = "apps/bodies/reachy_mini/online"
-
-# 裸文本静默 (LYNN_SILENT_BARE_TEXT, 不配置默认静默): 硬停确认语也是快速响应内容,
-# 静默态下必须 <say> 包裹才会被念出来; 设 "0" 回原语义裸文本直发。
-_SILENT_BARE_TEXT = os.environ.get("LYNN_SILENT_BARE_TEXT", "1") != "0"
 
 # 应和 logos 中 emotion 自闭合标签:离线时剥掉,只留 <say> 语音。
 _EMOTION_TAG_RE = re.compile(r'<apps\.bodies_reachy_mini:emotion\s+[^>]*/>')
@@ -383,7 +378,8 @@ class ArbitrationAdapter(ArbitrationPort):
         logos = entry.get("logos")
         if logos:
             chosen = random.choice(logos) if isinstance(logos, list) else logos
-            impulse.logos = f"<say>{chosen}</say>" if _SILENT_BARE_TEXT else chosen
+            # 恒 <say> 包裹: 硬停确认语是要念给人听的, 静默的 __content__ 不会吞掉它。
+            impulse.logos = f"<say>{chosen}</say>"
         if entry.get("hint"):
             impulse.hint = entry["hint"]
 

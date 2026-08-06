@@ -6,7 +6,6 @@ PyCommand 因此推导出 _is_dynamic_itf=True，say 进 <moss_dynamic>。这里
 实时声音状态改走 get_context_messages() 留在 <moss_dynamic> 的 <context> 里。
 """
 import json
-import os
 
 from ghoshell_moss.contracts.speech import SpeechStream, TTSSpeech
 from ghoshell_moss.core.concepts.command import PyCommand
@@ -19,17 +18,13 @@ def build_static_say_doc(tts) -> str:
 
     以框架 say_doc()（speech_module.py:91-110）为模板，删掉「当前声音状态/当前音色」
     两行动态行；voice_schema / tones 是静态配置，构建时取一次。
-    首行随 LYNN_SILENT_BARE_TEXT 切换（默认静默：「必须用 <say>」；设 "0" 时裸文本直接说话，say 可省略）。
+    首行声明说/想契约：要发声必须用 <say>，标签外文字（裸文本）不会被念出来。
     """
     info = tts.get_info()
     voice_schema_str = json.dumps(info.voice_schema, ensure_ascii=False, indent=0)
     tone_descriptions = [f"`{tone}`: {description}" for tone, description in info.tones.items()]
     tone_descriptions_str = ";".join(tone_descriptions)
-    first_line = (
-        "使用指定的声音状态说话. 要发声必须用 <say>, 标签外文字不会被念出来. \n"
-        if os.environ.get("LYNN_SILENT_BARE_TEXT", "1") != "0"
-        else "使用指定的声音状态说话. 当它在 __main__ channel 时, 默认可以省略. \n"
-    )
+    first_line = "使用指定的声音状态说话. 要发声必须用 <say>, 标签外文字不会被念出来. \n"
     return (
         first_line +
         f":param voice: 声音的速度, 音调等. json 结构, json schema 是 {voice_schema_str}\n "
@@ -76,3 +71,22 @@ class StaticSaySpeechChannelModule(SpeechChannelModule):
             f"当前声音状态: {json.dumps(tts.get_voice(), ensure_ascii=False)}；"
             f"当前音色: `{tts.current_tone()}`"
         )]
+
+
+async def _silent_content(chunks__=None):
+    """裸文本是内心推导/思考，只会被记录，不会被念出来。要说给人听的话，必须写进 <say>。"""
+    if chunks__ is None:
+        return None
+    async for _ in chunks__:
+        pass
+    return None
+
+
+def install_silent_content(main) -> None:
+    """把 __content__ 换成静默版（build 期 override=True 抢注）。
+
+    shell 启动时用 override=False 注册说话版 __content__（ctml_shell.py:257），
+    module 命令合并不覆盖已存在名字（py_channel.py:777）——只能在这里以
+    main build 期 override=True 抢注，静默版才生效，说话唯一路径收敛到 <say>。
+    """
+    main.build.command(name="__content__", override=True)(_silent_content)
