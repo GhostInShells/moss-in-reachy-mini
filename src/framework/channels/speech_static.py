@@ -24,9 +24,8 @@ def build_static_say_doc(tts) -> str:
     voice_schema_str = json.dumps(info.voice_schema, ensure_ascii=False, indent=0)
     tone_descriptions = [f"`{tone}`: {description}" for tone, description in info.tones.items()]
     tone_descriptions_str = ";".join(tone_descriptions)
-    first_line = "使用指定的声音状态说话. 要发声必须用 <say>, 标签外文字不会被念出来. \n"
     return (
-        first_line +
+        "使用指定的声音状态说话. 要发声必须用 <say>, 标签外文字不会被念出来. \n" +
         f":param voice: 声音的速度, 音调等. json 结构, json schema 是 {voice_schema_str}\n "
         f"  使用 CTML 调用时, voice 必须是 JSON 字符串, 例如: voice:dict=\"{{'speed': 1.0, 'pitch': 'high'}}\"\n"
         f":param as_default: 将本轮设置的声音状态变成默认.\n"
