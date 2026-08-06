@@ -302,10 +302,10 @@ function renderTurn(idx) {
 
   // ═══ OUTPUT ═══
   let outputHtml = '';
-  outputHtml += renderSub('sub-thinking', 'Thinking', false,
+  outputHtml += renderSub('sub-thinking', `Thinking (${s.token_analysis?.thinking ?? 0} tokens)`, false,
     s.thinking ? `<pre class="thinking-block">${esc(s.thinking)}</pre>` : '<div class="empty-note">(no thinking)</div>'
   );
-  outputHtml += renderSub('sub-tools', `Tool Calls (${s.tool_calls?.length||0})`, !!(s.tool_calls?.length),
+  outputHtml += renderSub('sub-tools', `Tool Calls (${s.tool_calls?.length||0} · ${s.token_analysis?.tool_calls ?? 0} tokens)`, !!(s.tool_calls?.length),
     s.tool_calls && s.tool_calls.length ? s.tool_calls.map(tc => `<pre>${esc(tc)}</pre>`).join('') : '<div class="empty-note">(no tool calls)</div>'
   );
   outputHtml += renderResponse(s);        // Response → OPEN by default
@@ -342,7 +342,7 @@ function renderSystemPrompt(s) {
     }
     structuredHtml += `<div class="chan-section">
       <div class="sec-label sl-moss">MOSS Static · ${(mossContent.match(/<channel\s+name="([^"]+)"/g)||[]).length} channels</div>`;
-    structuredHtml += renderMossChannels(mossContent, uid + '_static');
+    structuredHtml += renderMossChannels(mossContent, uid + '_static', s.token_analysis && s.token_analysis.system_channels);
     structuredHtml += `</div>`;
     if (postMoss.trim()) {
       structuredHtml += `<div class="chan-section">
@@ -362,7 +362,8 @@ function renderSystemPrompt(s) {
   <div id="${uid}_structured">${structuredHtml}</div>
   <div id="${uid}_raw" style="display:none">${rawHtml}</div>`;
 
-  return renderSub('sub-system', `System Prompt (${(sp.length/1024).toFixed(1)} KB)`, false, body);
+  const spTokens = (s.token_analysis && s.token_analysis.system_prompt) ?? Math.round(sp.length / 4);
+  return renderSub('sub-system', `System Prompt (${spTokens} tokens)`, false, body);
 }
 
 // ═══════════════════════════════════════════ MEMENTO PREAMBLE ═══
@@ -378,7 +379,8 @@ function renderMementoPreamble(s) {
     }
   }
   if (!preamble) return '';
-  return renderSub('sub-memento', 'Memento Preamble', false, `<pre>${highlightXML(preamble)}</pre>`);
+  const preambleTokens = (s.token_analysis && s.token_analysis.memento_preamble) ?? 0;
+  return renderSub('sub-memento', `Memento Preamble (${preambleTokens} tokens)`, false, `<pre>${highlightXML(preamble)}</pre>`);
 }
 
 // ═══════════════════════════════════════════ HISTORY ═══
@@ -404,7 +406,8 @@ function renderHistory(s) {
     });
   }
   if (!html) html = '<div class="empty-note">(empty)</div>';
-  return renderSub('sub-history', `History (${hist.length} msgs)`, false, html);
+  const histTokens = (s.token_analysis && s.token_analysis.history) ?? 0;
+  return renderSub('sub-history', `History (${hist.length} msgs · ${histTokens} tokens)`, false, html);
 }
 
 // ═══════════════════════════════════════════ CURRENT FRAME ═══
@@ -412,6 +415,7 @@ function renderHistory(s) {
 function renderCurrentFrame(s) {
   const req = s.current_request || {};
   const mom = req.moment || {};
+  const ta = (s.token_analysis && s.token_analysis.frame) || {};
   let html = '';
 
   // Order: Shell Report → Previous Reaction → Perspectives → Percepts → Hint/Command Logos
@@ -419,7 +423,7 @@ function renderCurrentFrame(s) {
   // 1. Shell Report
   if (s.shell_report) {
     html += `<div class="frame-card fc-shell"><div style="padding:8px 12px">
-      <div class="sec-label sl-shell" style="margin-bottom:6px;">SHELL REPORT</div>
+      <div class="sec-label sl-shell" style="margin-bottom:6px;">SHELL REPORT · ${ta.shell_report ?? 0} tokens</div>
       <div class="src-body">${highlightXML(s.shell_report)}</div>
     </div></div>`;
   }
@@ -430,7 +434,7 @@ function renderCurrentFrame(s) {
     const msgs = (pr.messages||[]).filter(m => m.trim());
     if (pr.executed_logos || pr.stop_reason || msgs.length > 0) {
       html += `<div class="frame-card fc-reaction"><div style="padding:8px 12px">
-        <div class="sec-label sl-reaction">PREVIOUS REACTION</div>`;
+        <div class="sec-label sl-reaction">PREVIOUS REACTION · ${ta.previous_reaction ?? 0} tokens</div>`;
       if (pr.executed_logos) html += `<div class="src-body" style="margin-bottom:4px;"><b>logos:</b> ${highlightXML(String(pr.executed_logos))}</div>`;
       if (pr.stop_reason) html += `<div class="src-body" style="margin-bottom:4px;"><b>stop:</b> ${esc(pr.stop_reason)}</div>`;
       msgs.forEach(m => { html += `<div class="src-body" style="margin-bottom:2px;">${highlightXML(m)}</div>`; });
@@ -448,12 +452,12 @@ function renderCurrentFrame(s) {
         const uid = 'md_' + s.turn_index;
         const joined = mdMsgs.join('\n');
         cardHtml += `<div class="src-block">
-          <div class="sec-label sl-moss" style="margin-bottom:4px;">moss_dynamic</div>
+          <div class="sec-label sl-moss" style="margin-bottom:4px;">moss_dynamic · ${ta.perspectives?.moss_dynamic ?? 0} tokens</div>
           <div class="mode-toggle">
             <button class="mode-btn active" onclick="switchMode('${uid}', 'structured', this)">Structured</button>
             <button class="mode-btn" onclick="switchMode('${uid}', 'raw', this)">Raw</button>
           </div>
-          <div id="${uid}_structured">${renderMossChannels(joined, uid + '_ch')}</div>
+          <div id="${uid}_structured">${renderMossChannels(joined, uid + '_ch', ta.perspectives_channels)}</div>
           <div id="${uid}_raw" style="display:none"><pre>${highlightXML(joined)}</pre></div>
         </div>`;
       }
@@ -463,7 +467,7 @@ function renderCurrentFrame(s) {
       if (src === 'moss_dynamic') continue;
       const filtered = (msgs||[]).filter(m => m.trim());
       if (!filtered.length) continue;
-      cardHtml += `<div class="src-block"><div class="src-label">${esc(src)}</div><div class="src-body">${highlightXML(filtered.join('\n'))}</div></div>`;
+      cardHtml += `<div class="src-block"><div class="src-label">${esc(src)} · ${ta.perspectives?.[src] ?? 0} tokens</div><div class="src-body">${highlightXML(filtered.join('\n'))}</div></div>`;
     }
     if (cardHtml) {
       html += `<div class="frame-card fc-perspectives"><div style="padding:8px 12px">
@@ -478,7 +482,7 @@ function renderCurrentFrame(s) {
     for (const [src, msgs] of Object.entries(mom.percepts)) {
       const filtered = (msgs||[]).filter(m => m.trim());
       if (!filtered.length) continue;
-      cardHtml += `<div class="src-block"><div class="src-label">${esc(src)}</div><div class="src-body">${highlightXML(filtered.join('\n'))}</div></div>`;
+      cardHtml += `<div class="src-block"><div class="src-label">${esc(src)} · ${ta.percepts?.[src] ?? 0} tokens</div><div class="src-body">${highlightXML(filtered.join('\n'))}</div></div>`;
     }
     if (cardHtml) {
       html += `<div class="frame-card fc-percepts"><div style="padding:8px 12px">
@@ -490,21 +494,22 @@ function renderCurrentFrame(s) {
   // 5. Hint + Command Logos
   if (mom.hint) {
     html += `<div class="frame-card fc-hint"><div style="padding:8px 12px">
-      <div class="sec-label sl-hint">HINT</div><pre>${highlightXML(mom.hint)}</pre>
+      <div class="sec-label sl-hint">HINT · ${ta.hint ?? 0} tokens</div><pre>${highlightXML(mom.hint)}</pre>
     </div></div>`;
   }
   if (mom.command_logos) {
     html += `<div class="frame-card fc-hint"><div style="padding:8px 12px">
-      <div class="sec-label sl-hint">COMMAND LOGOS</div><pre>${highlightXML(mom.command_logos)}</pre>
+      <div class="sec-label sl-hint">COMMAND LOGOS · ${ta.command_logos ?? 0} tokens</div><pre>${highlightXML(mom.command_logos)}</pre>
     </div></div>`;
   }
 
-  return renderSub('sub-frame', 'Current Frame', true, html || '<div class="empty-note">(empty)</div>');
+  const frameTokens = ta.total ?? 0;
+  return renderSub('sub-frame', `Current Frame (${frameTokens} tokens)`, true, html || '<div class="empty-note">(empty)</div>');
 }
 
 // ═══════════════════════════════════════════ MOSS CHANNELS ═══
 
-function renderMossChannels(xmlContent, uidPrefix) {
+function renderMossChannels(xmlContent, uidPrefix, counts) {
   const channels = parseMossChannels(xmlContent);
   if (!channels.length) return `<pre>${highlightXML(xmlContent)}</pre>`;
 
@@ -513,9 +518,10 @@ function renderMossChannels(xmlContent, uidPrefix) {
     const ch = channels[i];
     const cls = channelClass(ch.name);
     const cid = uidPrefix + '_' + i;
+    const chTokens = counts && counts[ch.name] != null ? ` · ${counts[ch.name]} tok` : '';
     h += `<div class="chan-card ${cls}" id="${cid}">`;
     h += `<div class="chan-card-head" onclick="document.getElementById('${cid}').classList.toggle('open')">`;
-    h += `<span>${esc(ch.name)}</span>`;
+    h += `<span>${esc(ch.name)}${chTokens}</span>`;
     h += `<span style="font-size:10px;color:var(--text-dim)">▶</span>`;
     h += `</div><div class="chan-card-body">`;
     if (ch.body.trim()) h += `<pre>${highlightXML(ch.body.trim())}</pre>`;
@@ -541,7 +547,8 @@ function renderResponse(s) {
   if (!text) return renderSub('sub-response', 'Response', true, '<div class="empty-note">(no response)</div>');
 
   const sourceHtml = `<div class="code-block"><button class="copy-btn" onclick="copyBlock(this)">Copy</button><pre>${highlightXML(text)}</pre></div>`;
-  return renderSub('sub-response', 'Response', true, sourceHtml);
+  const respTokens = (s.token_analysis && s.token_analysis.response) ?? 0;
+  return renderSub('sub-response', `Response (${respTokens} tokens)`, true, sourceHtml);
 }
 
 // ═══════════════════════════════════════════ HELPERS ═══
