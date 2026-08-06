@@ -17,7 +17,7 @@ from ghoshell_moss.core.blueprint.channel_builder import new_command
 from ghoshell_moss.core.ctml.shell.ctml_main import inject_system_primitives
 from ghoshell_moss.core.ctml.shell.primitives import branch
 from ghoshell_moss.core.speech import SpeechChannelModule
-from ghoshell_moss.channels.app_store_channel import AppStoreChannel
+from framework.channels.static_app_store import StaticAppStoreChannel
 from framework.apps.memory.lynn_memento_channel import memory_chan
 from framework.apps.volc_websearch import websearch_chan
 from framework.macro.commands import run_macro, save_macro
@@ -32,16 +32,13 @@ inject_system_primitives(main)
 main.build.add_command(new_command(branch))
 
 # -- App Store ---------------------------------------------------
-main.import_channels(AppStoreChannel(name='apps'))
+main.import_channels(StaticAppStoreChannel(name='apps'))
 
 # -- Speech --------------------------------------------------
 main.with_module(SpeechChannelModule())
 
 # -- fractal hub ---------------------------------------------
 main.import_channels(matrix_fractal_hub_channel_factory())
-
-# -- app store ---------------------------------------------
-main.import_channels(AppStoreChannel())
 
 # -- MCP Hub -------------------------------------------------
 main.import_channels(MCPHubChannel(name='mcp', scopes=['ghost', 'mode']))
