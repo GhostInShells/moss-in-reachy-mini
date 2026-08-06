@@ -70,10 +70,18 @@ class MacOSDesktopUI(DesktopUI):
         return result
 
     def windows(self) -> list[WindowInfo]:
-        options = (
+        return self._window_infos(
             Quartz.kCGWindowListOptionOnScreenOnly
             | Quartz.kCGWindowListExcludeDesktopElements
         )
+
+    def windows_all(self) -> list[WindowInfo]:
+        """全 Space 的普通窗口(含其他 Space 的),用于补全 moss 窗口的屏幕标注。"""
+        return self._window_infos(
+            Quartz.kCGWindowListOptionAll | Quartz.kCGWindowListExcludeDesktopElements
+        )
+
+    def _window_infos(self, options) -> list[WindowInfo]:
         window_list = Quartz.CGWindowListCopyWindowInfo(options, Quartz.kCGNullWindowID)
         windows = []
         for win in window_list or []:

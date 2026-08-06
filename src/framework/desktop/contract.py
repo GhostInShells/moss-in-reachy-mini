@@ -38,6 +38,10 @@ class DesktopUI(abc.ABC):
         """所有 on-screen 普通窗口,z-order 前→后。"""
 
     @abc.abstractmethod
+    def windows_all(self) -> list[WindowInfo]:
+        """所有 Space 的普通窗口(含当前 Space 看不到的),用于补全屏幕标注。"""
+
+    @abc.abstractmethod
     def running_pid(self, app_name: str) -> int | None:
         """按应用本地化名找运行中进程的 pid(含已 hide 的 app),找不到返回 None。"""
 

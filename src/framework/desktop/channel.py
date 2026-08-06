@@ -28,6 +28,7 @@ from framework.desktop.models import (
     DesktopAppsConfig,
     Layout,
     RegisteredApp,
+    WindowInfo,
     compute_layout_frame,
     screen_at,
     screen_relation,
@@ -71,10 +72,10 @@ class DesktopChannel:
 
     # --- 窗口宇宙三分:MOSS app / 注册表 app / 未纳管 ------------------
 
-    def _moss_windows(self) -> dict[str, int]:
-        """Cache 上报的 {fullname: pid},剔除已死进程。"""
+    def _moss_entries(self) -> dict[str, dict]:
+        """Cache 上报的 {fullname: {"pid", "window_title"}},剔除已死进程。"""
         data = json.loads(self.cache.get(DESKTOP_WINDOWS_CACHE_KEY) or "{}")
-        alive = {name: v["pid"] for name, v in data.items() if _pid_alive(v["pid"])}
+        alive = {name: v for name, v in data.items() if _pid_alive(v["pid"])}
         if len(alive) != len(data):
             self.cache.set(
                 DESKTOP_WINDOWS_CACHE_KEY,
@@ -84,11 +85,28 @@ class DesktopChannel:
             )
         return alive
 
-    def _resolve(self, target: str) -> int:
-        """target(MOSS fullname 或注册表 id)→ 运行中窗口的 pid。失败抛 RuntimeError。"""
-        moss = self._moss_windows()
+    def _moss_windows(self) -> dict[str, int]:
+        return {name: v["pid"] for name, v in self._moss_entries().items()}
+
+    @staticmethod
+    def _moss_fullname(moss: dict[str, int], target: str) -> str | None:
+        """MOSS 窗口定位:精确 fullname,或唯一短名别名 → 规范 fullname。
+
+        短名 = fullname 最后一段(如 'ai_eye' → 'games/ai_eye')。模型常按
+        口语简称(如 app 面板里的名字)说话,全名反而记错;同段重名时拒不接受
+        缩写,避免含糊。返回 None 表示不可定位。
+        """
         if target in moss:
-            return moss[target]
+            return target
+        cands = [full for full in moss if full.rsplit("/", 1)[-1] == target]
+        return cands[0] if len(cands) == 1 else None
+
+    def _resolve(self, target: str) -> int:
+        """target(MOSS fullname/短名 或注册表 id)→ 运行中窗口的 pid。失败抛 RuntimeError。"""
+        moss = self._moss_windows()
+        fullname = self._moss_fullname(moss, target)
+        if fullname is not None:
+            return moss[fullname]
         app = self.registry.get(target)
         if app is not None:
             pid = self.ui.running_pid(app.window_name)
@@ -110,13 +128,15 @@ class DesktopChannel:
 
         幂等,无进程托管责任——MOSS app 的启动仍走 apps channel。
 
-        :param app: MOSS app fullname(如 'ui/reflex')或注册表 app id(如 'doubao')。
+        :param app: MOSS app fullname(如 'ui/reflex')、唯一短名(如 'ai_eye')
+            或注册表 app id(如 'doubao')。
         """
         moss = await asyncio.to_thread(self._moss_windows)
-        if app in moss:
-            pid = moss[app]
+        fullname = self._moss_fullname(moss, app)
+        if fullname is not None:
+            pid = moss[fullname]
             await self._reveal(pid)
-            return f"'{app}' 已置顶 (pid={pid})"
+            return f"'{fullname}' 已置顶 (pid={pid})"
         entry = self.registry.get(app)
         if entry is None:
             raise RuntimeError(
@@ -321,16 +341,20 @@ class DesktopChannel:
                 f" y {local_y:.0f}~{local_y + s.avail_height:.0f}"
             )
 
-        moss = self._moss_windows()
-        pid_to_fullname = {pid: name for name, pid in moss.items()}
+        moss = self._moss_entries()
+        pid_to_fullname = {v["pid"]: name for name, v in moss.items()}
         lines.append("窗口(前→后):")
+        seen_moss: set[str] = set()
         seen_registry: set[str] = set()
         for w in self.ui.windows():
             geo = f"({w.x:.0f},{w.y:.0f}) {w.width:.0f}x{w.height:.0f}"
             on_screen = screen_at(w.x + w.width / 2, w.y + w.height / 2, screens)
             screen_tag = f"[screen {on_screen.index}] " if on_screen else ""
-            if w.pid in pid_to_fullname:
-                lines.append(f"- [moss:{pid_to_fullname[w.pid]}] {w.owner} {screen_tag}{geo}")
+            full = pid_to_fullname.get(w.pid)
+            if full is not None:
+                # 与其他注册 app 同格式:短名当 id,ghost 直接拿来 show/layout
+                seen_moss.add(full)
+                lines.append(f"- [id:{full.rsplit('/', 1)[-1]}] {w.owner} {screen_tag}{geo}")
                 continue
             entry = next(
                 (a for a in self.registry.values() if a.window_name in w.owner), None
@@ -340,6 +364,30 @@ class DesktopChannel:
                 lines.append(f"- [id:{entry.id}] {w.owner} {screen_tag}{geo}")
             else:
                 lines.append(f"- {w.owner} {screen_tag}{geo} [未纳管,不可操作]")
+
+        # on-screen 清单只反映当前 Space:别的 Space 的 MOSS 窗口看不到,但仍可
+        # 操作,必须照常展示。用全量清单取代表窗口(每 pid 面积最大)标屏幕。
+        if len(seen_moss) < len(moss):
+            by_pid: dict[int, WindowInfo] = {}
+            for w in self.ui.windows_all():
+                cur = by_pid.get(w.pid)
+                if cur is None or w.width * w.height > cur.width * cur.height:
+                    by_pid[w.pid] = w
+            for full in sorted(moss):
+                if full in seen_moss:
+                    continue
+                alias = full.rsplit("/", 1)[-1]
+                title = moss[full].get("window_title") or full
+                w = by_pid.get(moss[full]["pid"])
+                if w is None:
+                    lines.append(f"- [id:{alias}] {title}")
+                    continue
+                on_screen = screen_at(w.x + w.width / 2, w.y + w.height / 2, screens)
+                screen_tag = f"[screen {on_screen.index}] " if on_screen else ""
+                lines.append(
+                    f"- [id:{alias}] {title} {screen_tag}"
+                    f"({w.x:.0f},{w.y:.0f}) {w.width:.0f}x{w.height:.0f}"
+                )
 
         launchable = [
             f"{a.id}({a.window_name})"

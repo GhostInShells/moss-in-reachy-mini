@@ -76,6 +76,14 @@ def test_register_window_roundtrip(cache):
     assert chan._resolve("ui/reflex") == os.getpid()
 
 
+def test_moss_entries_keeps_window_title(cache):
+    register_window("games/ai_eye", window_title="AI Eye — MOSS", matrix=fake_matrix(cache))
+    chan = make_channel(cache)
+    entries = chan._moss_entries()
+    assert entries["games/ai_eye"] == {"pid": os.getpid(), "window_title": "AI Eye — MOSS"}
+    assert chan._moss_windows() == {"games/ai_eye": os.getpid()}
+
+
 def test_moss_windows_drops_dead_pids(cache):
     register_window("ui/alive", matrix=fake_matrix(cache))
     data = json.loads(cache.get(DESKTOP_WINDOWS_CACHE_KEY))
@@ -86,6 +94,29 @@ def test_moss_windows_drops_dead_pids(cache):
     assert chan._moss_windows() == {"ui/alive": os.getpid()}
     # 死条目被惰性清理,不再出现在 Cache
     assert "ui/dead" not in (cache.get(DESKTOP_WINDOWS_CACHE_KEY) or "")
+
+
+# --- 短名别名解析(MOSS 窗口)-----------------------------------------
+
+
+def test_moss_short_alias_resolves_unique(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    chan = make_channel(cache)
+    assert chan._moss_fullname({"games/ai_eye": os.getpid()}, "ai_eye") == "games/ai_eye"
+    # show 定位走同一套 _moss_fullname:短名 / 全名命中同一 pid
+    assert chan._resolve("ai_eye") == os.getpid()
+    assert chan._resolve("games/ai_eye") == os.getpid()
+
+
+def test_moss_short_alias_ambiguous_rejected(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    register_window("ui/ai_eye", matrix=fake_matrix(cache))
+    chan = make_channel(cache)
+    # 同段重名:短名含糊,拒不接受;全名仍可精确命中
+    with pytest.raises(RuntimeError, match="不可操作"):
+        chan._resolve("ai_eye")
+    assert chan._resolve("games/ai_eye") == os.getpid()
+    assert chan._resolve("ui/ai_eye") == os.getpid()
 
 
 # --- 三分法解析:错误分支(不动桌面)----------------------------------
