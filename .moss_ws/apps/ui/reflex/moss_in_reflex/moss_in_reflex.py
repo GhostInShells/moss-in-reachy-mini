@@ -279,18 +279,7 @@ def _describe_state(data: dict) -> str:
 
 
 async def context_messages():
-    # 层级1 披露:当前 layout 的使用说明(LAYOUT.md 正文,回退 docstring)
-    usage = ""
-    for l in LAYOUTS:
-        if l.name() == _LAYOUT.name:
-            usage = layout_description(l)
-            break
-    messages = [
-        Message.new(tag="current-layout").with_content(
-            Text(text=usage or f"(layout {_LAYOUT.name} 无使用说明)")
-        )
-    ]
-
+    messages = []
     snap = _SNAPSHOTS.get(_LAYOUT.name)
     if snap is not None:
         data = snap.get()
@@ -318,12 +307,12 @@ def _frontend_url():
 
 
 def _instruction() -> str:
-    """channel instruction:前端地址 + 切换指引。
-
-    可选 layout 名录(name + summary)由框架的 <states> 常驻输出,
-    此处不再重复;正文只在进入该 layout 时由 <current-layout> 注入。
-    """
-    return f"{_frontend_url()}\n用 switch_layout 切换 layout,可选 layout 见 <states>。"
+    usage = ""
+    for l in LAYOUTS:
+        if l.name() == _LAYOUT.name:
+            usage = layout_description(l)
+            break
+    return usage
 
 
 async def switch_layout(layout_name: str) -> Observe:
