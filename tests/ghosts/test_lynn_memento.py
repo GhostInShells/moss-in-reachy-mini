@@ -89,7 +89,7 @@ class _FailingGround:
 
 
 def _memory(tmp_path, **kwargs) -> LynnMemory:
-    defaults = dict(max_history_tokens=10000, preamble_commits=12)
+    defaults = dict(max_history_tokens=50000, preamble_commits=12)
     defaults.update(kwargs)
     ground = defaults.pop(
         "ground", LynnGround(tmp_path / "ground", "lynn.anon.test")
@@ -443,7 +443,64 @@ class TestCompactOverBudget:
         assert m.compact_if_over_budget() is not None
         after = _turns_text("", m.history_turns()[1])
         assert before == after
-        assert "帧1" in before and "帧0" not in before  # 近 3 轮细节保留, 最老帧被预算挤出
+        # T12/Phase 2: 预算只触发 compact, 不参与渲染裁剪——最老帧也全量渲染
+        assert "帧1" in before and "帧0" in before
+
+
+# ── T14/Phase 2 ③: in-reflection 块免预算 + 不踢出 + 落地折叠 ──
+
+
+class TestInReflectionBudget:
+    def test_in_reflection_committed_block_exempt_from_budget(self, tmp_path):
+        # 免预算: 预算只数 staging——已冻结的 in-reflection 块（committed）即使超大
+        # 也不计入，不会因「未落地块还在上下文」而重复触发 compact。
+        short = _frame_tokens("短", "x")
+        m = _memory(tmp_path, max_history_tokens=6 * short)  # 预算=6 短帧
+        m.remember(_moment("超长块", "x" * 200))  # 超大帧
+        for i in range(5):
+            m.remember(_moment(f"帧{i}", "x"))  # 5 短帧
+        # 6 帧超预算且 >3 轮 → 冻结「近 3 轮之前」= 超长块+帧0+帧1（in-reflection）
+        view = m.compact_if_over_budget()
+        assert view is not None and "超长块" in view.summary()
+        assert len(m.branch.staging()) == 3  # 帧2,帧3,帧4 保留
+        # 再加一轮 → staging = 4 短帧 = 4*short < 6*short 预算
+        m.remember(_moment("帧5", "x"))
+        assert len(m.branch.staging()) == 4
+        # 免预算 → 不触发; 若错误计入 in-reflection 超长块 → 超预算+4轮 → 误冻结帧2
+        assert m.compact_if_over_budget() is None
+        assert len(m.branch.staging()) == 4  # 帧2-5 仍完整 staged, 未被误冻结
+
+    def test_in_reflection_block_stays_full_in_detailed(self, tmp_path):
+        # 不踢出 detailed: 冻结前缀(未落地)仍在 turns 原文全量渲染, 不进 preamble
+        m = _memory(tmp_path, max_history_tokens=count_tokens("短\nok"))
+        m.remember(_moment("冻结的事实：暗号是猕猴桃", "x" * 200))  # 超大帧
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        view = m.compact_if_over_budget()
+        assert view is not None and "猕猴桃" in view.summary()
+        assert view.id in {c.id for c in m.reflection_candidates()}  # 仍是 in-reflection
+        preamble, turns = m.history_turns()
+        assert "猕猴桃" not in preamble  # 未落地 → 不进 preamble
+        text = _turns_text("", turns)
+        assert "猕猴桃" in text  # 原文仍全量渲染在 detailed
+        assert all(f"帧{i}" in text for i in range(4))
+
+    def test_in_reflection_block_folds_after_reflection_lands(self, tmp_path):
+        # 落地后折叠: LLM note 追加 → 该块由原文明细切换为 <memento> 摘要
+        m = _memory(tmp_path, max_history_tokens=count_tokens("短\nok"))
+        m.remember(_moment("冻结的事实：暗号是猕猴桃", "x" * 200))
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        view = m.compact_if_over_budget()
+        assert view is not None
+        before_preamble, before_turns = m.history_turns()
+        assert "猕猴桃" in _turns_text("", before_turns)
+        m.apply_reflection(view.id, "LLM 释义：用户提到某种水果")
+        preamble, turns = m.history_turns()
+        assert "LLM 释义" in preamble  # 折叠进 preamble
+        assert "猕猴桃" not in _turns_text(preamble, turns)  # 原文不再占 detailed
+        # 帧1-3（近 3 轮滚动重叠区）不受折叠影响, 仍原文保留
+        assert all(f"帧{i}" in _turns_text(preamble, turns) for i in range(1, 4))
 
 
 # ── model_history 渲染 ────────────────────────────────
@@ -484,8 +541,9 @@ class TestMementoHistory:
         text = _history_text(ghost.model_history())
         assert "讲个故事" in text and "第一段" in text
 
-    def test_preamble_folds_only_last_n_landed_commits(self, tmp_path):
-        # K2/P1: preamble 按条数 N —— 最老 commit 被挤出到明细, 不丢帧
+    def test_landed_commits_beyond_n_kicked_out_not_fallback_to_detail(self, tmp_path):
+        # ②踢出语义: summary_ids 覆盖所有落地 commit → 超出 preamble 显示窗口的
+        # 最老落地块被踢出上下文（不进 preamble、也不回退原文），内容留 store 可检索
         m = _memory(tmp_path, preamble_commits=2)
         for text in ["记忆一", "记忆二", "记忆三"]:
             m.remember(_moment(text, "x"))
@@ -493,8 +551,23 @@ class TestMementoHistory:
         preamble, turns = m.history_turns()
         assert "记忆一" not in preamble
         assert "记忆二" in preamble and "记忆三" in preamble
-        # 被挤出的 commit 帧仍在明细节省渲染 (预算 10k 足够)
-        assert "记忆一" in _turns_text("", turns)
+        assert "记忆一" not in _turns_text("", turns)  # 不回退原文 (摘要已在 preamble)
+        assert any(h.commit_id for h in m.search("记忆一"))  # 折叠≠丢失, store 可检索
+
+    def test_reflected_mechanical_beyond_n_kicked_out_of_context(self, tmp_path):
+        # 生产路径: compact 冻结 mechanical → 反射落地 → 超出窗口的最老落地块踢出
+        m = _memory(tmp_path, preamble_commits=2)
+        for i in range(3):
+            m.remember(_moment(f"冻结块{i}", f"reply{i}"))
+            m.compact()
+        assert len(m.reflection_candidates()) == 3
+        for view in m.reflection_candidates():
+            m.apply_reflection(view.id, "LLM 释义")
+        preamble, turns = m.history_turns()
+        assert preamble.count("<memento") == 2  # 只显示最近 2 个已落地摘要
+        assert "冻结块0" not in preamble
+        assert "冻结块0" not in _turns_text("", turns)  # 不回退原文
+        assert any(h.commit_id for h in m.search("冻结块0"))  # store 可检索
 
     def test_unreflected_mechanical_stays_detail_until_reflection(self, tmp_path):
         # K2/K3: 未落地摘要的机械块不进 preamble, 保持原文明细 (对渲染透明)
@@ -519,36 +592,113 @@ class TestMementoHistory:
         assert "管理员改写的释义" in preamble3
         assert "猕猴桃" not in preamble3
 
-    def test_token_window_drops_oldest_beyond_budget(self, tmp_path):
-        # K2 窗口: 从新到旧累计 token 计预算, 超预算的最旧帧舍弃
+    def test_history_never_drops_frames_over_budget(self, tmp_path):
+        # T12/Phase 2: 预算只作 compact 触发, 渲染永不硬截断——超预算的最旧帧仍全量渲染
         texts = [f"frame number {i} with filler text" for i in range(3)]
         costs = [_frame_tokens(t) for t in texts]
-        budget = costs[1] + costs[2]  # 只够最新两帧
+        budget = costs[1] + costs[2]  # 只够最新两帧的预算
         m = _memory(tmp_path, max_history_tokens=budget)
         for text in texts:
             m.remember(_moment(text, "ok"))
         preamble, turns = m.history_turns()
         text = _turns_text("", turns)
-        assert "frame number 2" in text and "frame number 1" in text
-        assert "frame number 0" not in text
+        assert all(f"frame number {i}" in text for i in range(3))
 
     def test_token_window_keeps_newest_even_over_budget(self, tmp_path):
-        # 单帧超预算也至少保留最新一帧 —— history 永不为空
+        # 单帧超预算仍完整渲染 —— history 永不为空（永不截断下平凡成立）
         m = _memory(tmp_path, max_history_tokens=5)
         m.remember(_moment("一个很长很长的中文句子", "回复"))
         preamble, turns = m.history_turns()
         assert "中文句子" in _turns_text("", turns)
 
-    def test_token_window_counts_tokens_not_frames(self, tmp_path):
-        # 记账用 token 而非帧数: 长 logos 帧占预算, 同帧数下长内容挤掉更旧帧
+    def test_budget_trigger_still_counts_tokens_not_frames(self, tmp_path):
+        # 渲染不丢帧; token 记账仍在, 但只服务于 compact 触发（内容长短不挤掉旧帧）
         m = _memory(tmp_path, max_history_tokens=count_tokens("short\nok"))
-        m.remember(_moment("short", "ok"))  # 占用约全部预算
+        m.remember(_moment("short", "ok"))
         for i in range(3):
             m.remember(_moment(f"长回复帧{i}：这是一段足够长的中文 logos", "x" * 80))
+        assert m.compact_if_over_budget() is not None  # 预算触发照常工作
         preamble, turns = m.history_turns()
         text = _turns_text("", turns)
         assert "长回复帧2" in text  # 最新帧保留
-        assert "short" not in text  # 旧帧被长内容挤掉
+        assert "short" in text  # 旧帧不被长内容挤掉
+
+
+# ── T12/Phase 2: 渲染永不硬截断 + append-only ──────────
+
+
+class TestHistoryAppendOnly:
+    def test_many_frames_over_tiny_budget_render_all_in_order(self, tmp_path):
+        # 压力场景: 预算仅够一帧, 20 帧仍全量渲染且保持时间序（永不硬截断）
+        c = _frame_tokens("帧", "x")
+        m = _memory(tmp_path, max_history_tokens=c)
+        for i in range(20):
+            m.remember(_moment(f"帧{i}", "x"))
+        preamble, turns = m.history_turns()
+        text = _turns_text("", turns)
+        assert all(f"帧{i}" in text for i in range(20))
+        assert text.index("帧0") < text.index("帧19")  # 时间序稳定, 不重排
+
+    def test_appending_frames_never_removes_old_ones(self, tmp_path):
+        # 铁律: 一帧进入 history 就不消失 —— 追加新帧后旧帧仍全量渲染且保序
+        m = _memory(tmp_path, max_history_tokens=count_tokens("短\nok"))
+        m.remember(_moment("第一帧", "ok"))
+        assert "第一帧" in _turns_text("", m.history_turns()[1])
+        for i in range(5):
+            m.remember(_moment(f"后续帧{i}", "ok"))
+        text = _turns_text("", m.history_turns()[1])
+        assert "第一帧" in text  # 旧帧不因追加新帧消失
+        assert all(f"后续帧{i}" in text for i in range(5))
+        assert text.index("第一帧") < text.index("后续帧4")  # 只增且保序
+
+    def test_frozen_unreflected_block_stays_full_even_over_budget(self, tmp_path):
+        # compact 冻结前缀(未反射) → 块仍是原文明细全量渲染, 不进 preamble
+        # （commit 对渲染透明; 永不截断保证冻结块不丢, 等待 reflection 落地）
+        c = _frame_tokens("帧", "x")
+        m = _memory(tmp_path, max_history_tokens=c)
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        assert m.compact_if_over_budget() is not None
+        preamble, turns = m.history_turns()
+        text = _turns_text("", turns)
+        assert "帧0" not in preamble  # 未落地机械块不进 preamble
+        assert all(f"帧{i}" in text for i in range(4))  # 冻结块原文仍全量渲染
+
+    def test_model_history_append_only_across_two_rounds(self, tmp_path):
+        # T16 铁律（真链路）: 连续两轮 model_history 只增不删——
+        # 无新帧时稳定重渲染（C1 Option B: 渲染从 store 状态确定）;
+        # 追加新帧后旧帧仍在、新帧追加、时间序稳定（折叠是唯一删来源,
+        # 见 test_folded_block_retrievable_not_dropped）。
+        m = _memory(tmp_path)
+        ghost = _ghost(m)
+        m.remember(_moment("第一轮输入：暗号是猕猴桃", "第一轮回复"))
+        text1 = _history_text(ghost.model_history())
+        assert "第一轮输入" in text1 and "第一轮回复" in text1
+        # 无新帧 → 重渲染稳定（不重排、不收缩）
+        assert _history_text(ghost.model_history()) == text1
+        # 追加第二轮 → 只增不删, 保序
+        m.remember(_moment("第二轮输入：雪松是猫", "第二轮回复"))
+        text2 = _history_text(ghost.model_history())
+        assert "第一轮输入" in text2 and "第一轮回复" in text2  # 旧帧不消失
+        assert "第二轮输入" in text2 and "第二轮回复" in text2  # 新帧追加
+        assert text2.index("第一轮输入") < text2.index("第二轮输入")  # 保序
+
+    def test_folded_block_retrievable_not_dropped(self, tmp_path):
+        # T16: 折叠是 append-only 唯一例外——落地摘要后该块从上下文消失
+        # 不是「删轮次」而是「原文→摘要」折叠; 原文留 store, memory:search 找回。
+        m = _memory(tmp_path)
+        ghost = _ghost(m)
+        m.remember(_moment("旧轮事实：暗号是猕猴桃", "收到"))
+        m.remember(_moment("新轮", "好"))
+        view = m.compact()
+        before = _history_text(ghost.model_history())
+        assert "猕猴桃" in before  # 未落地 → 原文全量渲染
+        m.apply_reflection(view.id, "LLM 释义：用户提到某种水果")
+        after = _history_text(ghost.model_history())
+        assert "LLM 释义" in after  # 折叠进 preamble
+        assert "猕猴桃" not in after  # 原文切为摘要（折叠除外）
+        hits = m.search("猕猴桃")  # 折叠≠丢失, store 可检索
+        assert hits and hits[0].frozen and hits[0].commit_id == view.id
 
 
 # ── articulate 真流落盘 ───────────────────────────────

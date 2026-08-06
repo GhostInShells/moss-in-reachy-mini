@@ -2,8 +2,8 @@
 
 配置遵循 Lynn 的环境变量惯例（与 LYNN_DEFAULT_THINKING 等同族）：
 
-- ``LYNN_MEMORY_MAX_HISTORY_TOKENS``  history 明细的 token 预算窗口（默认 10000；
-  窗口内 staging 帧全量渲染，超预算的最旧帧舍弃）；
+- ``LYNN_MEMORY_MAX_HISTORY_TOKENS``  history 明细的 token 预算窗口（默认 50000；
+  预算只作 compact 触发提示，渲染永不硬截断——一帧进入 history 就不消失）；
 - ``LYNN_MEMORY_PREAMBLE_COMMITS``    进入上下文的最近 commit 摘要条数（默认 12）；
 - ``LYNN_MEMORY_REFLECTION`` 0 关闭后台反思（默认开；模型取 LYNN_FLASH_MODEL，
   未配置则退化主模型，thinking 与主流程同款 adaptive 配置）；
@@ -124,7 +124,7 @@ class LynnMemoryProvider(Provider[LynnMemory]):
         return LynnMemory(
             root,
             owner,
-            max_history_tokens=max(1, _env_int(MAX_HISTORY_TOKENS_ENV, 10000)),
+            max_history_tokens=max(1, _env_int(MAX_HISTORY_TOKENS_ENV, 50000)),
             preamble_commits=max(0, _env_int(PREAMBLE_COMMITS_ENV, 12)),
             ground=ground,
         )

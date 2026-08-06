@@ -8,10 +8,19 @@ description: 取消 LynnMemory 每 3 帧的 mechanical commit 与 detail_n/summa
   做追赶压缩。显式记忆意图即时 semantic commit 保留不变。
 milestone: null
 priority: P1
-status: in-progress
-status_note: T8 清理与测试完成。T10 已先行完成(用户决定先清理 legacy 再 dogfood):_memory_backend/
-  LYNN_MEMORY_BACKEND/ConversationStore/local_store 代码残留清零,conversation 包删除,Memento 唯一记忆后端,
-  tests/ghosts + framework_channels 157 全绿。剩余 T9 dogfood。
+status: completed
+status_note: T8/T10 完成(tests/ghosts + framework_channels 157 全绿)。T9 dogfood 前,用户手动会话
+  + LYNN_DEBUG_SNAPSHOT 快照分析发现 history 非 append-only,进入 Phase 2 —— 机制已对齐并记录于「Phase
+  2 — History Append-Only 稳定化」:①=Option B、②=按条数12+踢出、③=reflection 落地+免预算保护 已定;缓存代价初判(压缩=缓存失效,接受每
+  compact 一次整对话重算),T17 实测推翻≈0——折叠不失效缓存前缀,见「已决—— preamble 缓存命中率」节。T11 决策 gate 收口完成
+  (② 拍板=按条数12+踢出c1,不 token 化;依赖标注收敛)。T12 完成(删截断,history 全量渲染未折叠帧,预算仅触发)。T13 完成
+  (max_history_tokens 默认 10000→50000,两处一致)。T14 完成(in-reflection 免预算+不踢出+落地折叠,结构性豁免已显式化+3 用例)。
+  T15 完成(summary_ids/views 分离,踢出语义:超窗落地块不回退原文、memory:search 可找回;2 用例)。
+  T16 完成(append-only 断言:连续两轮 model_history 只增不删、折叠后原文可检索;
+  tests/ghosts 98 + framework_channels 68 全绿)。T17 完成(dogfood 实测:真实会话快照确认
+  history 单调不减、无 789→790 型收缩;折叠帧 memory:search 可找回;缓存代价实测≈0——
+  折叠不失效缓存前缀(cache_read 恒定 8576、cache_write=0、hit 82.9-87.4%),推翻早期
+  「每 compact 整对话重算 +20-40%」预估,颠倒布局不再需要;回写本文档并关闭 T9)。
 title: Memento History Token-Budget Compaction — 取消按轮次 commit，改 token 预算 + 滑动窗口 +
   异步压缩 + exit commit
 updated: '2026-08-06'
@@ -202,10 +211,11 @@ commit 被整体排除的问题。
   `preamble_commits` 个**已落地摘要** commit 折叠为 `<memento>` preamble（语义
   commit 或已反射 mechanical；未反射机械块保持原文明细）→ 其余已提交帧 + 全部
   staging 帧按 `max_history_tokens` token 预算窗口从新到旧截取（`_within_history_budget`，
-  至少保留最新一帧）。
+  至少保留最新一帧）。**Phase 2 修订：删截断（永不硬截断）、踢出语义、in-reflection 免预算、
+  默认 50000——见「Phase 2」节。**
 - **env**（`lynn_memento_channel.py`）：`LYNN_MEMORY_MAX_HISTORY_TOKENS`（默认
-  10000）、`LYNN_MEMORY_PREAMBLE_COMMITS`（默认 12）替换旧的
-  DETAIL_N/SUMMARY_M/AUTO_COMMIT_EVERY（T2 完成）。
+  10000 → **Phase 2 改 50000**，T13）、`LYNN_MEMORY_PREAMBLE_COMMITS`（默认
+  12，Phase 2 保持 + 踢出语义）替换旧的 DETAIL_N/SUMMARY_M/AUTO_COMMIT_EVERY（T2 完成）。
 - **幽灵侧接线**：`_persist_turn`（`lynn.py:317-341`）每轮 `remember` 并把返回的
   commit 送 `_schedule_reflection`。压缩触发在 `articulate` 开头（`lynn.py:382` 附近）
   `_maybe_compact_history()` → `LynnMemory.compact_if_over_budget(recent_turns=3)`，
@@ -231,6 +241,94 @@ commit 被整体排除的问题。
 `uv run --project . python -c "..."` 是规范入口；测试跑
 `uv run --project . pytest tests/framework_channels/` 与 memory 相关测试目录。
 
+## Phase 2 — History Append-Only 稳定化(2026-08-06)
+
+### 动机:dogfood 前置观察 —— history 非 append-only
+
+T9 dogfood 之前,用户手动会话 + `LYNN_DEBUG_SNAPSHOT` 快照对比连续两轮模型调用,发现
+**history 没有 append-only**。稳态下每轮 +2 turns(785→789),但在特定点**收缩且内容重排**:
+789→790 由 64→56 turns、793→794 由 54→42 turns,且**首帧内容变化**。模型上下文在轮与轮
+之间不是「只增」,而是整体重渲染。
+
+五个根因(C1-C5)与用户判定:
+
+| # | 根因 | 用户判定 |
+|---|---|---|
+| C1 | **重渲染不累计**:每轮 `history_turns()` 从 store 重建,稳定态下未折叠帧全集应相同,但窗口截断 + 折叠时机导致首帧漂移 | 可否改累计?→ 待定点① |
+| C2 | **预算窗口截断丢帧**:`_within_history_budget` 超 `max_history_tokens` 丢最旧帧,无摘要 | 可改(用户:「我觉得ok」)→ 预算只触发 commit,不丢帧 |
+| C3 | **窗口边界重渲染不稳定**:`Moment.to_history_turns` 分组初始态(`last_moment_has_logos=False`)导致边界帧重排 | 接受(用户:若只是模型 react 仍算同一轮,进 history 稳定即可) |
+| C4 | **异步反射翻转内容**:mechanical commit 先原文全量渲染,LLM note 落地后同块切 `<memento>` 摘要——轮间内容「变」 | 澄清后定案:接受一次性全文→摘要翻转(③);不丢帧由「in-reflection 免预算 + 永不硬截断」保证 |
+| C5 | **moss_dynamic perspective ~21k chars 每轮重发**:perspective 主导每轮 payload,在 history 之外 | 澄清后确认:独立架构事实,不在本 phase scope,记录为后续优化候选 |
+
+### 新设计原则(已对齐)
+
+history 是 **append-only 的稳定视图**,一条铁律:**一旦一帧进入 history,它就不会消失**。
+每帧只可能处于两种状态——**详细帧**(原始 messages 全量)或 **摘要帧**(折叠进 `<memento>`
+preamble)。**折叠 ≠ 丢失**:折叠是把详细帧变成摘要,内容以摘要形式保留。因此整个系统只有
+两个动作——**追加新帧**、**把窗口外旧帧折叠成摘要**;不存在「删除轮次」的路径。
+
+### 具体机制(已对齐)
+
+```
+每轮:
+  1. 追加本轮帧                     → append-only
+  2. 渲染所有未折叠帧,永不硬截断    → 删掉 _within_history_budget 截断语义
+  3. 预算只作 compact 触发提示      → 总 token(排除 in-reflection 块)超 50k → 冻结「最近 N 轮之前」帧;窗口内永不折叠
+  4. 折叠由 reflection 压缩落地      → in-reflection 块保留原文全文、免预算、不踢出 detailed;LLM 落地后折叠为 <memento> 摘要
+  5. 掉出摘要窗口的已落地块直接踢出  → 不进 detailed、不回退原文;内容留 store 可检索
+```
+
+对照 C1-C5:机制 2 修 C2(永不硬截断);机制 3 的「窗口内永不折叠」修 C3(进入窗口即稳定);
+机制 4 的「免预算 + 不截断」保证 in-reflection 块不丢,折叠由 reflection 一次性落地(翻转
+被接受,见待定点③)。C1 由 ①=Option B 覆盖:渲染从 store 状态确定,只增不删,无需显式
+累计缓存(见待定点①)。
+
+### 对 Phase 1 决策的修订
+
+- **K2 修订**:`_within_history_budget` 的**截断语义删除**——**永不硬截断**。预算只作
+  compact 触发提示,绝不丢帧。`max_history_tokens` 默认 **10000 → 50000**。
+- **K3/K4 修订(③已定)**:折叠由 **reflection 异步压缩**落地——in-reflection 块**免预算计算、
+  保留原文全文、不踢出 detailed**,LLM note 落地后折叠为 `<memento>` 摘要。接受每个块一次性的
+  「全文→摘要」翻转(用户确认,内容不丢);不丢帧由「免预算 + 永不硬截断」保证。
+- **P1 修订(②已定)**:preamble 按条数 12 + **踢出语义**——已落地块超出 12 窗口后直接不在上下文
+  出现(不回退原文),内容留 store 可检索。渲染修正:`summary_ids` 覆盖**所有已落地 commit**的帧
+  (排除出 detailed),`summary_views`(preamble 显示)只取最近 N 个——避免第 13 块掉回 detailed
+  (现实现的 bug:`summary_ids` 从显示集推导导致回退)。
+- 折叠边界 =「近 N 轮之前一帧」(沿用 `_compaction_boundary`),staging 滚动重叠区完整保留
+  最新几轮原文细节;窗口内永不折叠。
+
+### 决策 gate(T11 拍板收口,2026-08-06)
+
+- **① C1 做到什么程度** —— **已定(2026-08-06):Option B 稳定重渲染**。靠「不截断 + 窗口外折叠
+  + reflection 落地折叠」让渲染从 store 状态确定,模型视角 history 只增;store 保持唯一真源、守契约。
+  Option A 纯内存累计被否:折叠发生在列表中间,做不到纯 append,且引入第二个数据源/重启漂移,
+  需额外 reconcile。
+- **② preamble 上限** —— **已定(2026-08-06,T11 拍板):按条数 12 + 踢出语义,不 token 化**。已折叠块掉出摘要窗口时
+  **直接不在上下文出现**(踢出),不回退原文、不进 detailed;内容留在 store 可检索
+  (`memory:search`/`describe_commit`)。「折叠≠丢失」是 store 层面保证,不是「一直占着上下文」。
+  滑动窗口语义:preamble 显示**最近 12 条已落地摘要**(c1 最旧…c12 最新);第 13 块(c13)落地
+  折叠后窗口滑为 c2…c13,**c1 被踢出上下文**。token 化 preamble 留待后续。
+
+### 已决—— preamble 缓存命中率(2026-08-06)
+
+折叠落地时该块全文从 detailed 移除 → **history 本身改变**(不止 preamble 滚动),折叠点后的
+回合缓存全部失效。压缩 = 改变模型看到的输入 = 前缀缓存失效,**不可避免**(任何压缩系统都付)。
+「摘要移到 user_prompt」(方案 A)被否决:折叠仍会改 history,治标不治本。
+
+**决策:接受每轮 compact 一次整段对话重算的 miss**。compact 预算驱动(~每 20-50 轮一次,
+reflection 滞后 ~1-2 轮),命中价约 0.1x → 折算输入成本约 +20-40%。备选「颠倒布局」(近期回合
+在前、旧内容区在后)只缩小爆炸半径但改阅读顺序、语义未知,留待 dogfood(T17)量化成本再议。
+
+**T17 实测(2026-08-06,LYNN_MEMORY_MAX_HISTORY_TOKENS=250 dogfood)**:**折叠不失效缓存前缀**。9 轮
+articulate 全程 cache_read 恒定 8576、cache_write=0、hit 82.9-87.4%,commits 0→5 五次折叠均无变化
+——缓存前缀由系统提示主导,history 尾部本就不在缓存区,折叠改变的是 uncached tail。「每 compact
+整对话重算 +20-40%」预估**未发生**;颠倒布局因缓存原因不再需要(缓存收益≈0)。注:此结论针对本
+host/模型(DeepSeek V4)「system prompt 在前、history 在尾」的布局;若未来 history 移入缓存前缀区,
+需重新量化。
+- **③ mechanical summary 落地** —— **已定(2026-08-06):reflection 落地 + 免预算保护**。折叠不立即
+  落地;in-reflection 块保留原文全文、免预算、不踢出 detailed,LLM note 落地后折叠为 `<memento>`
+  摘要。接受每个块一次性的「全文→摘要」翻转(内容不丢、不是硬截断)。
+
 ## Task Breakdown
 
 任务按依赖序编号 T1→T9（会话内 Task 列表同构，本表是持久副本）。每个任务是一个可
@@ -246,5 +344,17 @@ commit 被整体排除的问题。
 | T6 ✓ | exit 收尾：`lynn.py __aexit__` await 最终 compact（剩余 staging 全量机械冻结，交反射循环） | T3 | exit 后 staging 空；末 commit 覆盖会话尾部，含 LLM 摘要 note |
 | T7 ✓ | 启动追赶压缩：启动时 staging 非空 → schedule compact（交反射循环）；处理 frozen-id-in-staging（崩溃中间态剔除） | T3 | `TestStartupCatchUpCompaction` 5 用例（启动冻结遗留 staging/空 staging no-op/失败不阻塞启动/追赶 commit 交反思循环含 LLM note/崩溃中间态剔除后无重复冻结）；模拟崩溃（staging 残留）→ 重启 → 追赶压缩完成 |
 | T8 ✓ | 清理与测试：删 `auto_commit_every` 机械路径残留、`detail_n/summary_m` 引用（改 preamble 条数配置）；docstring 更新；新增 token 预算/窗口/preamble 条数/异步压缩/崩溃恢复测试，改写旧相关测试 | T2-T7 | 相关测试全绿（tests/ghosts 99 + framework_channels 68）；grep 无 `auto_commit_every` 残留；LynnMemory/通道/幽灵侧无 `detail_n`/`summary_m` 引用；**底层 memento v1/v2 契约层 `window()`/`BranchWindow` 保留**（FORMAT.md 冻结契约、人类 review 才可改，v1 为上游 verbatim vendored）。**⚠ 但 `history_turns` 已完全绕过 `window()` —— 契约漂移风险，接手必读「契约漂移风险」节** |
-| T9 | dogfood + 关闭：真实会话观察压缩行为与 history 连贯性；确认显式记忆/Ground/搜索不受影响 | T1-T8 | 流走通 + `moss features set-status memento-history-compaction completed` |
+| T9 ✓ | dogfood + 关闭：真实会话观察压缩行为与 history 连贯性；确认显式记忆/Ground/搜索不受影响 | T1-T8 | 流走通 + `moss features set-status memento-history-compaction completed`（2026-08-06 完成：由 T17 dogfood 实测一并关闭——append-only 无收缩、折叠帧可检索、缓存代价≈0，见 T17 行验证） |
 | T10 ✓ | 废弃 legacy 回滚路径与 ConversationStore（feature 关闭后清理）：删 `_memory_backend` 与 `LYNN_MEMORY_BACKEND`/`memory_backend()` 分支，Memento 收敛为唯一记忆后端；移除 `lynn.py` 的 `_store`/`_conversation`/`_get_conversation`/`_conversation.flush()` 与 `model_history`/`_persist_turn`/`__aexit__` 的 legacy 分支与 `_memory_backend != "legacy"` guard；删 `framework/apps/conversation/local_store.py`；删 `test_lynn_history.py`（纯 legacy 路径测试），改写 `test_lynn_thinking.py` legacy turns 断言与 `_clean_env` backend env | T9 | grep 无 `_memory_backend`/`LYNN_MEMORY_BACKEND`/`ConversationStore`/`local_store` 残留；Memento 唯一记忆后端；相关测试全绿（2026-08-06 完成：**先行于 T9 dogfood 执行**，用户决定先清理 legacy；代码残留清零、conversation 包删除、test_lynn_history.py 删除、tests/ghosts + framework_channels 157 全绿） |
+
+### Phase 2 任务（接续 T1-T10）
+
+| # | 任务 | 依赖 | 验证 |
+|---|---|---|---|
+| T11 ✓ | 决策 gate 收口：①②③ 全部定案，回写本文档与任务表 | — | ② 拍板(2026-08-06)：按条数 12 + 踢出 c1（滑动窗口,第 13 块落地踢最旧）,**不 token 化**；依赖标注收敛（T12-T15→T11、T16→T12-T15、T17→T16） |
+| T12 ✓ | 删 `_within_history_budget` 截断：history_turns 渲染**所有未折叠帧**（已折叠进 preamble，其余全量），预算仅作 commit 触发判断 | T11 | 渲染不再丢帧；单帧超预算仍渲染；grep 无截断残留（2026-08-06 完成：删 `_within_history_budget` 方法，`history_turns` 全量渲染未折叠帧；3 个 dropping 测试改写为 append-only 断言（预算触发测试不受影响）+ 新增 `TestHistoryAppendOnly` 3 用例（20 帧极小预算全量渲染保序/追加帧旧帧不消失/冻结未反射块全量渲染）；tests/ghosts + framework_channels 160 全绿） |
+| T13 ✓ | `max_history_tokens` 默认 **10000 → 50000**：`lynn_memory.py` 构造默认 + `lynn_memento_channel.py` env 默认 | T11 | 两处默认一致（构造 + env 均 50000，channel docstring 同步）；测试 helper 默认同步（2026-08-06 完成：tests/ghosts 92 + framework_channels 全绿） |
+| T14 ✓ | ③ 定案落地：in-reflection 块**免预算计算、不踢出 detailed**（保留原文全文）；预算检查排除 in-reflection 块后作 compact 触发；LLM note 落地后折叠为 `<memento>` 摘要 | T11 | 预算检查排除 in-reflection 块；未落地块不丢、保留全文；落地后折叠（2026-08-06 完成：预算只数 staging、in-reflection 块 committed 结构性免预算——`compact_if_over_budget`/`_staging_token_total` docstring 显式化；新增 `TestInReflectionBudget` 3 用例锁定免预算/不踢出/落地折叠；tests/ghosts + framework_channels 163 全绿） |
+| T15 ✓ | preamble 按②定案：保持按条数 12 + **踢出语义**；修正 `summary_ids`/`summary_views` 分离（summary_ids 覆盖所有落地 commit、preamble 显示取最近 N） | T11 | 落地块超出 12 后直接不在上下文（不回退原文）；`memory:search` 可找回（2026-08-06 完成：`history_turns` 的 `summary_ids` 改由 `_landed_views`（全部已落地 commit）推导、`summary_views` 只取最近 N 显示；新增 `_landed_views` helper、`_preamble_views` 收窄为显示集。改写 `test_landed_commits_beyond_n_kicked_out_not_fallback_to_detail`（语义路径）+ 新增 `test_reflected_mechanical_beyond_n_kicked_out_of_context`（compact→反射生产路径），2 用例断言：超窗落地块不进 preamble/不回退原文/`memory:search` 可找回；tests/ghosts 96 + framework_channels 68 全绿） |
+| T16 ✓ | 测试重写 + append-only 断言：改写 3 个 dropping 测试（`test_token_window_drops_oldest_beyond_budget`/`_keeps_newest_even_over_budget`/`_counts_tokens_not_frames`，`test_lynn_memento.py:522-551`），新增「连续两轮 model_history 只增不删（折叠除外）」「折叠后原文可检索」断言 | T12-T15 | tests/ghosts + framework_channels 全绿；append-only 断言通过（2026-08-06 完成：3 个 dropping 测试已在 T12 改写为 append-only 断言；本次新增 `TestHistoryAppendOnly.test_model_history_append_only_across_two_rounds`——无新帧稳定重渲染 + 追加新帧旧帧不消失保序，与 `test_folded_block_retrievable_not_dropped`——折叠是唯一删来源 + 折叠后 `memory:search` 找回；tests/ghosts 98 + framework_channels 68 全绿） |
+| T17 ✓ | dogfood 验证 append-only：真实会话 + 快照确认无 789→790 型收缩；折叠帧 `memory:search` 找回；量化缓存代价（每 compact 整对话重算是否显著抬输入成本）；关闭 T9 | T16 | 连续轮次 history 单调不减；缓存代价可接受（若显著则回看颠倒布局）；T9 关闭（2026-08-06 完成：默认 50k 预算 5 轮真实会话快照对比——history 严格前缀扩展 +2 msgs/turn、首帧稳定，无 789→790 型收缩（快照存档 /tmp/dogfood_snapshots_appendonly/ 5 个）；250 预算 9 轮 dogfood 5 次折叠后 memory:search '深夜'/'咖啡'/'咸阳' 均命中 frozen commit（seq1/4/3，cmt_01KZBV6YK2…/01KZBV8406…/01KZBV8157…），折叠帧可找回（debug_snapshots/lynn/ 9 个快照）；缓存代价实测≈0——折叠不失效缓存前缀（9 轮 articulate cache_read 恒定 8576、cache_write=0、hit 82.9-87.4%，commits 0→5），推翻「+20-40% 整对话重算」预估，颠倒布局不需回看） |

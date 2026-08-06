@@ -131,7 +131,7 @@ class LynnMemory:
         root: str | Path,
         owner: str,
         *,
-        max_history_tokens: int = 10000,
+        max_history_tokens: int = 50000,
         preamble_commits: int = 12,
         ground: LynnGround | None = None,
         index_user_sources: tuple[str, ...] = ("input_signal_nucleus", "input", "user"),
@@ -285,6 +285,11 @@ class LynnMemory:
         「近 ``recent_turns`` 轮之前」的前缀，返回冻结 commit（交反射队列异步
         LLM 释义）。近 N 轮是滚动重叠区——最新几轮永远保持原文细节（K2/K3）。
 
+        **in-reflection 免预算（T14/Phase 2 ③）**：预算只数 staging——已冻结的
+        机械 commit（committed、未落地摘要，正等反射循环）天然不在 staging，其
+        token **不计入**触发判断。未落地块即使超大（仍在 detailed 全量渲染）也
+        不会因「它还在上下文里」而重复触发 compact；折叠由 reflection 一次性落地。
+
         staging 未超预算、为空、或全部落在近 N 轮内（无更旧帧可冻结）时返回
         None（对渲染透明，不阻塞 articulate）。
         """
@@ -300,7 +305,11 @@ class LynnMemory:
             return self.compact(boundary_moment_id=boundary)
 
     def _staging_token_total(self, records: list[MomentRecord]) -> int:
-        """staging 帧渲染成本的 token 总和，供预算触发记账。"""
+        """staging 帧渲染成本的 token 总和，供预算触发记账。
+
+        只累计 staging——in-reflection 块（已冻结、未落地摘要的 mechanical
+        commit）是 committed 不在 staging，**结构性免预算**（T14/Phase 2 ③）。
+        """
         return sum(self._moment_tokens(record) for record in records)
 
     def _compaction_boundary(
@@ -349,10 +358,12 @@ class LynnMemory:
           第一条真实用户回合前（不伪造模型轮次）。语义 commit 的摘要即用户
           显式记忆；mechanical commit 需等反射循环追加 ``Reflection: llm``
           note 后才落地——未落地摘要的机械块保持原文明细（对渲染透明，K2/K3）。
-        - turns：明细 = 未折叠进 preamble 的已提交帧 + staging 帧，从新到旧
-          按 ``max_history_tokens`` token 预算窗口截取——超出预算的最旧帧
-          舍弃（其 commit 已折叠进 preamble，模型经摘要读到）。staging 永在
-          窗口新端正常总是保留；极端下也保证至少保留最新一帧（history 不空）。
+          超出显示窗口的最老落地块被踢出上下文（不回退原文，②踢出语义），内容
+          留 store 可检索。
+        - turns：明细 = 未折叠进 preamble 的已提交帧 + staging 帧，**全量渲染、
+          永不硬截断**（T12/Phase 2 铁律：一帧进入 history 就不消失）。预算只作
+          ``compact_if_over_budget`` 的触发提示，不参与渲染裁剪——超预算的帧仍
+          完整渲染，由 reflection 压缩落地后该块才切为 preamble 摘要。
 
         failed 帧参与渲染但其 logos 为已流出的部分文本——与 Lynn 旧
         "打断轮部分输出也入史" 语义一致。
@@ -363,9 +374,12 @@ class LynnMemory:
                 view.id: self._memento.show(view.id).moments for view in views
             }
             summary_views = self._preamble_views(views)
+            # ②踢出语义: summary_ids 覆盖**所有已落地 commit** 的帧（从 detailed 排除），
+            # summary_views 只取最近 N 个显示——超出窗口的最老落地块不进 preamble、也
+            # 不回退原文，直接出上下文（内容留 store 可检索）。
             summary_ids = {
                 record.id
-                for view in summary_views
+                for view in self._landed_views(views)
                 for record in view_records[view.id]
             }
             preamble = ""
@@ -386,27 +400,29 @@ class LynnMemory:
                     continue
                 detailed.extend(view_records[view.id])
             detailed.extend(self._branch.staging())
-            within_budget = self._within_history_budget(detailed)
-            moments = [_record_to_moment(record) for record in within_budget]
+            moments = [_record_to_moment(record) for record in detailed]
             turns = list(Moment.to_history_turns(moments))
             return preamble, turns
 
+    def _landed_views(self, views: list[LynnCommitView]) -> list[LynnCommitView]:
+        """全部「已落地摘要」commit（chronological）——summary_ids 的源。
+
+        落地 = 语义 commit（摘要即显式记忆）或已反射 mechanical。所有落地块的
+        帧从 detailed 踢出（②踢出语义）：即使超出 preamble 显示窗口也不回退
+        原文，内容留 store 可检索（memory:search/describe_commit）。
+        """
+        return [view for view in views if self._has_landed_summary(view)]
+
     def _preamble_views(self, views: list[LynnCommitView]) -> list[LynnCommitView]:
-        """最近 ``preamble_commits`` 个「已落地摘要」commit（新→旧取 N 再倒序）。
+        """最近 ``preamble_commits`` 个「已落地摘要」commit（显示集，chronological）。
 
         未落地摘要（mechanical 但无 ``Reflection: llm`` note）的 commit 不进
         preamble——其帧保持原文明细，等反射落地后才折叠（K2/K3 对渲染透明）。
+        超出显示窗口的最老落地块被踢出上下文（不回退原文，②踢出语义）。
         """
         if self._preamble_commits <= 0:
             return []
-        landed: list[LynnCommitView] = []
-        for view in reversed(views):
-            if self._has_landed_summary(view):
-                landed.append(view)
-                if len(landed) >= self._preamble_commits:
-                    break
-        landed.reverse()
-        return landed
+        return self._landed_views(views)[-self._preamble_commits:]
 
     def _has_landed_summary(self, view: LynnCommitView) -> bool:
         if view.note.kind() != "mechanical":
@@ -417,28 +433,6 @@ class LynnMemory:
         return any(
             note.by == REFLECTION_BY for note in self._memento.notes(view.id)
         )
-
-    def _within_history_budget(
-        self, records: list[MomentRecord]
-    ) -> list[MomentRecord]:
-        """从新到旧按 token 预算窗口截取明细，渲染 ≤ max_history_tokens。
-
-        帧是回合的不可切分单元：首个超预算的帧及其更旧帧一起舍弃。保证至少
-        保留最新一帧（history 不空）。预算只管连贯性/成本，短暂超标由 K4
-        余量吸收，故按整帧丢弃、不做半帧切分。
-        """
-        if not records:
-            return records
-        kept: list[MomentRecord] = []
-        remaining = self._max_history_tokens
-        for record in reversed(records):
-            cost = self._moment_tokens(record)
-            if kept and cost > remaining:
-                break
-            kept.append(record)
-            remaining -= cost
-        kept.reverse()
-        return kept
 
     def _moment_tokens(self, record: MomentRecord) -> int:
         """明细渲染的近似 token 数：percepts 全文 + logos，供预算窗口记账。"""
