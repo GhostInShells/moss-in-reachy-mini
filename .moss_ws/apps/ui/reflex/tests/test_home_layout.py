@@ -34,7 +34,7 @@ def test_create_component():
 def test_build_registers_handlers():
     comp = HomeLayout.create()
     state_cls = comp.State
-    commands = build("home", state_cls, HomeLayout, asyncio.Queue())
+    commands = build("home", state_cls, asyncio.Queue(), HomeLayout)
     for handler in [
         # boost: str — 舞台布局唯一字段(solo/并排),系统自动推导 + ghost 手动覆盖
         "set_boost", "clear_boost",
@@ -66,7 +66,7 @@ def test_float_layout_readonly():
     """float_layout 是 str 字段,生成 set/clear 命令但语义上 ghost 只读不写。"""
     comp = HomeLayout.create()
     state_cls = comp.State
-    build("home", state_cls, HomeLayout, asyncio.Queue())
+    build("home", state_cls, asyncio.Queue(), HomeLayout)
     assert hasattr(state_cls, "set_float_layout")
     assert hasattr(state_cls, "clear_float_layout")
 
@@ -105,7 +105,7 @@ def test_orb_mood_hidden_from_ai():
     assert "orb_mood" not in HomeLayout.__annotations__
     assert "orb_mood" not in state_cls.__annotations__
     assert "orb_mood" in state_cls.vars
-    state = build("home", state_cls, HomeLayout, asyncio.Queue())
+    state = build("home", state_cls, asyncio.Queue(), HomeLayout)
     assert not hasattr(state_cls, "set_orb_mood")
     assert not hasattr(state_cls, "stream_orb_mood")
 
@@ -126,7 +126,7 @@ def test_folder_views_hidden_from_ai():
     assert "folder_views" not in HomeLayout.__annotations__
     assert "folder_views" not in state_cls.__annotations__
     assert "folder_views" in state_cls.vars
-    build("home", state_cls, HomeLayout, asyncio.Queue())
+    build("home", state_cls, asyncio.Queue(), HomeLayout)
     assert not hasattr(state_cls, "set_folder_views")
     assert not hasattr(state_cls, "clear_folder_views")
 
@@ -136,7 +136,7 @@ def test_arrival_hidden_from_ai():
     state_cls = comp.State
     assert "arrival" not in HomeLayout.__annotations__
     assert "arrival" not in state_cls.__annotations__
-    build("home", state_cls, HomeLayout, asyncio.Queue())
+    build("home", state_cls, asyncio.Queue(), HomeLayout)
     assert not hasattr(state_cls, "append_arrival")
     assert not hasattr(state_cls, "set_arrival")
     assert not hasattr(state_cls, "clear_arrival")
@@ -149,7 +149,7 @@ def test_scroll_seq_hidden_from_ai():
     assert "scroll_seq" not in state_cls.__annotations__
     assert "ping_seq" not in HomeLayout.__annotations__
     assert "ping_seq" not in state_cls.__annotations__
-    build("home", state_cls, HomeLayout, asyncio.Queue())
+    build("home", state_cls, asyncio.Queue(), HomeLayout)
     assert not hasattr(state_cls, "set_scroll_seq")
     assert not hasattr(state_cls, "set_ping_seq")
 

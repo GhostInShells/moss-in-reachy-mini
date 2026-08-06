@@ -101,7 +101,7 @@ def test_home_md_commands_subset_of_build():
     assert doc_cmds, "LAYOUT.md 正文应包含 CTML 命令示例"
 
     comp = HomeLayout.create()
-    state = build("home", comp.State, asyncio.Queue())
+    state = build("home", comp.State, asyncio.Queue(), HomeLayout)
     real_cmds = set(state.own_commands())
     unknown = doc_cmds - real_cmds
     assert not unknown, f"LAYOUT.md 提及了不存在的命令: {unknown}(实际命令面: {sorted(real_cmds)})"
