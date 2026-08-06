@@ -2,11 +2,9 @@
 
 配置遵循 Lynn 的环境变量惯例（与 LYNN_DEFAULT_THINKING 等同族）：
 
-- ``LYNN_MEMORY_BACKEND``    cognitive（默认）| memento | legacy；
-- ``LYNN_MEMORY_DETAIL_N``   模型上下文保留的最近完整帧数（默认 8）；
-- ``LYNN_MEMORY_SUMMARY_M``  进入上下文的早期 commit 摘要数（默认 12，有界——
-  不采用上游曾经的 -1 无界默认）；
-- ``LYNN_MEMORY_AUTO_COMMIT_EVERY``  staged 帧达到该值时 mechanical commit（默认 3）；
+- ``LYNN_MEMORY_MAX_HISTORY_TOKENS``  history 明细的 token 预算窗口（默认 10000；
+  窗口内 staging 帧全量渲染，超预算的最旧帧舍弃）；
+- ``LYNN_MEMORY_PREAMBLE_COMMITS``    进入上下文的最近 commit 摘要条数（默认 12）；
 - ``LYNN_MEMORY_REFLECTION`` 0 关闭后台反思（默认开；模型取 LYNN_FLASH_MODEL，
   未配置则退化主模型，thinking 与主流程同款 adaptive 配置）；
 - ``LYNN_MEMORY_OWNER``      显式 owner 覆盖（默认 lynn.anon.{session_scope}）。
@@ -38,16 +36,13 @@ __all__ = [
     "LynnMemoryProvider",
     "LynnReflector",
     "lynn_memento_chan",
-    "memory_backend",
     "memory_chan",
     "memory_ground_enabled",
     "memory_reflection_enabled",
 ]
 
-BACKEND_ENV = "LYNN_MEMORY_BACKEND"
-DETAIL_N_ENV = "LYNN_MEMORY_DETAIL_N"
-SUMMARY_M_ENV = "LYNN_MEMORY_SUMMARY_M"
-AUTO_COMMIT_ENV = "LYNN_MEMORY_AUTO_COMMIT_EVERY"
+MAX_HISTORY_TOKENS_ENV = "LYNN_MEMORY_MAX_HISTORY_TOKENS"
+PREAMBLE_COMMITS_ENV = "LYNN_MEMORY_PREAMBLE_COMMITS"
 REFLECTION_ENV = "LYNN_MEMORY_REFLECTION"
 OWNER_ENV = "LYNN_MEMORY_OWNER"
 GROUND_ENV = "LYNN_MEMORY_GROUND"
@@ -57,29 +52,13 @@ _REFLECTION_MAX_SOURCE_CHARS = 9000
 _REFLECTION_STARTUP_LIMIT = 8
 
 
-def memory_backend() -> str:
-    """Select the cognitive default or an explicit rollback mode."""
-    value = os.environ.get(BACKEND_ENV, "").strip().lower()
-    if value in ("", "cognitive"):
-        return "cognitive"
-    if value in ("memento", "legacy"):
-        return value
-    get_moss_logger().warning(
-        "[lynn memory] %s=%r is not cognitive/memento/legacy — treated as cognitive",
-        BACKEND_ENV,
-        value,
-    )
-    return "cognitive"
-
-
 def memory_reflection_enabled() -> bool:
     return os.environ.get(REFLECTION_ENV, "").strip().lower() not in ("0", "false", "off", "no")
 
 
 def memory_ground_enabled() -> bool:
     return (
-        memory_backend() == "cognitive"
-        and os.environ.get(GROUND_ENV, "").strip().lower()
+        os.environ.get(GROUND_ENV, "0").strip().lower()
         not in ("0", "false", "off", "no")
     )
 
@@ -145,9 +124,8 @@ class LynnMemoryProvider(Provider[LynnMemory]):
         return LynnMemory(
             root,
             owner,
-            detail_n=max(1, _env_int(DETAIL_N_ENV, 8)),
-            summary_m=max(-1, _env_int(SUMMARY_M_ENV, 12)),
-            auto_commit_every=max(0, _env_int(AUTO_COMMIT_ENV, 3)),
+            max_history_tokens=max(1, _env_int(MAX_HISTORY_TOKENS_ENV, 10000)),
+            preamble_commits=max(0, _env_int(PREAMBLE_COMMITS_ENV, 12)),
             ground=ground,
         )
 

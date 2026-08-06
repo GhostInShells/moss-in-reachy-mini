@@ -11,7 +11,6 @@
 import asyncio
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +25,8 @@ from ghoshell_moss.core.ctml import new_ctml_shell
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
+from framework.apps.memory.lynn_memory import LynnMemory
+
 from MOSS.ghosts.lynn import (
     DEFAULT_THINKING_ENV,
     FLASH_MODEL_ENV,
@@ -36,8 +37,21 @@ from MOSS.ghosts.lynn import (
 
 
 class _FakeContainer:
+    """窄容器: 只提供本文件测试用到的契约 (LynnMemory)。"""
+
+    def __init__(self, memory: LynnMemory | None = None):
+        self._memory = memory
+
     def get(self, contract):
+        if contract is LynnMemory:
+            return self._memory
         return None
+
+    def force_fetch(self, contract):
+        value = self.get(contract)
+        if value is None:
+            raise RuntimeError(f"contract not bound: {contract}")
+        return value
 
 
 class _FakeSession:
@@ -171,18 +185,19 @@ class TestFlashModelRouting:
 
 
 class TestOnArticulateExit:
-    """继承自 Atom 的版本统计内存 _history(Lynn 不用, 恒空) — 必须基于 conversation turns."""
+    """on_articulate_exit 的 inspect 观测面 — Memento 是唯一记忆后端。"""
 
-    def test_history_turns_from_conversation(self, monkeypatch):
+    def test_inspect_shows_memento_state(self, tmp_path, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
         monkeypatch.delenv(FLASH_MODEL_ENV, raising=False)
-        # 本用例断言 legacy 后端的 turns 统计; memento 后端的 inspect 见
-        # tests/ghosts/test_lynn_memento.py。
-        monkeypatch.setenv("LYNN_MEMORY_BACKEND", "legacy")
-        ghost = _meta().factory(_FakeContainer())
-        ghost._conversation = SimpleNamespace(turns=[object()] * 3)
+        monkeypatch.setenv("LYNN_MEMORY_REFLECTION", "0")  # 断言确定性
+        memory = LynnMemory(tmp_path / "memento-v2", "lynn.anon.test")
+        ghost = _meta().factory(_FakeContainer(memory))
         ghost.on_articulate_exit(None, "", None)
-        assert ghost.inspect_context()["history_turns"] == 3
+        state = ghost.inspect_context()
+        assert state["memory"]["commit_count"] == 0
+        assert state["reflection"]["enabled"] is False
+        assert state["reflection"]["running"] == 0
 
 
 # ── thinking_effort 映射 ─────────────────────────────

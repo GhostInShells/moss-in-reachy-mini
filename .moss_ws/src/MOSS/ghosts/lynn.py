@@ -35,7 +35,6 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
-from framework.apps.conversation import LocalConversationStore
 from framework.apps.memory.lynn_thinking import (
     DEFAULT_THINKING_ENV,
     FLASH_MODEL_ENV,
@@ -49,7 +48,6 @@ from framework.apps.memory.lynn_thinking import (
 from framework.apps.memory.lynn_memory import LynnMemory
 from framework.apps.memory.lynn_memento_channel import (
     LynnReflector,
-    memory_backend,
     memory_reflection_enabled,
 )
 from framework.apps.memory.debug.snapshot import (
@@ -101,7 +99,7 @@ class _ToolExpressionLog:
 
 
 class LynnGhost(Atom):
-    """Lynn Ghost — 在 Atom 基础上接入 ConversationStore，提供持久化和轮次管理。
+    """Lynn Ghost — 在 Atom 基础上接入 Memento 记忆，提供持久化和轮次管理。
 
     thinking / interleaved thinking 逻辑迁移自上游 MOSShell atom 原型
     （安装版 0.1.0b0 的 atom 是旧版），上游发新版后可退役这些覆写。
@@ -116,16 +114,10 @@ class LynnGhost(Atom):
         super().__init__(meta=meta, agent=agent, container=container)
         self._lynn_meta = meta
         self._flash_model = meta.build_flash_model()
-        self._store: LocalConversationStore | None = None
-        self._conversation = None
         # 打断执行记账 stash: moment_id → Interpretation
         self._interp_stash: dict[str, Interpretation] = {}
-        # ── Cognitive/Memento 记忆；legacy 仅用于紧急回滚 ──
-        # legacy 回滚开关下 Memento 完全旁路，走旧 ConversationStore。
-        self._memory_backend = memory_backend()
-        self._reflector = LynnReflector() if (
-            self._memory_backend != "legacy" and memory_reflection_enabled()
-        ) else None
+        # ── Cognitive/Memento 记忆：唯一记忆后端 ──
+        self._reflector = LynnReflector() if memory_reflection_enabled() else None
         self._last_persisted_moment_id: str | None = None
         self._reflection_tasks: set[asyncio.Task] = set()
         self._reflection_inflight: set[str] = set()
@@ -144,15 +136,6 @@ class LynnGhost(Atom):
 
     def _get_memory(self) -> LynnMemory:
         return self._container.force_fetch(LynnMemory)
-
-    def _get_conversation(self):
-        if self._conversation is not None:
-            return self._conversation
-        if self._store is None:
-            self._store = LocalConversationStore()
-            self._store.bootstrap(self._container)
-        self._conversation = self._store.get_current()
-        return self._conversation
 
     # ── 打断执行报告 ──────────────────────────────────
     #
@@ -248,18 +231,13 @@ class LynnGhost(Atom):
         )
 
     def model_history(self) -> list[ModelMessage]:
-        """重建历史。memento 后端：近 detail_n 帧全量 + 早期 commit 折叠为带
-        note_seq 打戳的 <memento> 摘要（附着首条真实用户回合，不伪造模型轮次）；
-        legacy 后端：旧 ConversationStore 的 max_turns 截断路径，原样保留。
+        """重建历史：最近 commit 折叠为带 note_seq 打戳的 <memento> 摘要
+        （附着首条真实用户回合，不伪造模型轮次），其余已提交帧与 staging 帧
+        全量渲染明细。
 
-        两条路径都以 logos 为回合分割线: 无 logos 的 moment 被 buffer 进下一
-        回合; previous_reaction_messages 与 executed_logos 缝合由框架完成。
+        以 logos 为回合分割线: 无 logos 的 moment 被 buffer 进下一回合;
+        previous_reaction_messages 与 executed_logos 缝合由框架完成。
         """
-        if self._memory_backend != "legacy":
-            return self._memento_history()
-        return self._legacy_history()
-
-    def _memento_history(self) -> list[ModelMessage]:
         memory = self._get_memory()
         preamble, turns = memory.history_turns()
         history: list[ModelMessage] = []
@@ -280,30 +258,6 @@ class LynnGhost(Atom):
             )
         return history
 
-    def _legacy_history(self) -> list[ModelMessage]:
-        convo = self._get_conversation()
-        moments = convo.moments()
-        max_turns = convo.config.max_turns
-        skipped = len(moments) - max_turns if max_turns > 0 else 0
-        if skipped > 0:
-            moments = moments[-max_turns:]
-
-        history: list[ModelMessage] = []
-        first_request = True
-        for messages, logos in Moment.to_history_turns(moments):
-            parts = messages_to_parts(messages)
-            if first_request and skipped > 0:
-                parts.insert(0, TextContent(content=(
-                    f"<history_truncated>{skipped} earlier turns omitted"
-                    "</history_truncated>"
-                )))
-            first_request = False
-            if parts:
-                history.append(ModelRequest(parts=parts))
-            if logos:
-                history.append(ModelResponse(parts=[TextPart(content=logos)]))
-        return history
-
     def save_model_request(self, moment: Moment, response: ModelResponse) -> None:
         # 只取 TextPart: thinking 开启时 response.parts 里可能混有 ThinkingPart
         # (也有 content 属性), 不能泄漏进持久化的 logos.
@@ -317,7 +271,7 @@ class LynnGhost(Atom):
     def _persist_turn(self, moment: Moment, text: str, *, failed: bool = False) -> None:
         """落盘一轮: tool 伴随表达(思考期先于正文)拼在 logos 前。
 
-        正常轮与打断轮共用 — memento 后端给打断/异常轮打 `failed` thread tag
+        正常轮与打断轮共用 — 打断/异常轮打 `failed` thread tag
         (如实 witness 但可与完成回合区分); 哪些命令未执行由持久层
         Reaction.messages 与精确层 <shell_report> 注记。
         """
@@ -325,34 +279,26 @@ class LynnGhost(Atom):
         if text:
             pieces.append(text)
         logos = "\n".join(pieces)
-        if self._memory_backend != "legacy":
-            memory = self._get_memory()
-            stored = moment if moment.logos == logos else moment.model_copy(
-                update={"logos": logos}
-            )
-            commit = memory.remember(stored, threads=("failed",) if failed else ())
-            if commit is not None:
-                self._schedule_reflection([commit])
-        else:
-            convo = self._get_conversation()
-            convo.append_with_logos(moment, logos)
-            convo.save()
+        memory = self._get_memory()
+        stored = moment if moment.logos == logos else moment.model_copy(
+            update={"logos": logos}
+        )
+        commit = memory.remember(stored, threads=("failed",) if failed else ())
+        if commit is not None:
+            self._schedule_reflection([commit])
         self._last_persisted_moment_id = moment.id
         self._stash_interpretation(moment.id)
 
     def on_articulate_exit(self, articulator, logos, error) -> None:
-        # Atom 版统计内存 _history — Lynn 的历史在 Memento/ConversationStore,
-        # _history 永远为空, 继承会让 inspect 恒报 history_turns=0.
+        # Atom 版统计内存 _history — Lynn 的历史在 Memento, _history 永远为空,
+        # 继承会让 inspect 恒报 history_turns=0.
         state: dict = {"system": self.system_prompt()}
-        if self._memory_backend != "legacy":
-            state["memory"] = self._get_memory().inspect()
-            state["reflection"] = {
-                "enabled": self._reflector is not None,
-                "running": len(self._reflection_tasks),
-                "errors": list(self._reflection_errors[-3:]),
-            }
-        else:
-            state["history_turns"] = len(self._get_conversation().turns)
+        state["memory"] = self._get_memory().inspect()
+        state["reflection"] = {
+            "enabled": self._reflector is not None,
+            "running": len(self._reflection_tasks),
+            "errors": list(self._reflection_errors[-3:]),
+        }
         self._last_context = state
 
     # ── thinking effort → per-call settings ─────────
@@ -378,6 +324,9 @@ class LynnGhost(Atom):
     # 显式 cancel + await producer，让 run_stream 在自己的作用域内优雅关闭。
     async def articulate(self, articulator: Articulator) -> AsyncIterator[str]:
         moment = articulator.moment
+        # T5: 预算触发压缩先于 model_history 渲染——冻结后历史反映收缩后的
+        # staging；commit 对渲染透明（未反射机械块仍原文明细，K2/K3）。
+        self._maybe_compact_history()
         request = self.to_model_request(moment)
         history = self.model_history()
 
@@ -603,6 +552,22 @@ class LynnGhost(Atom):
         text = "\n".join(p.strip() for p in parts if p and p.strip())
         return text[:200]
 
+    @staticmethod
+    def _usage_report(usage) -> str:
+        """每轮 usage + 缓存命中率摘要 (log 与 TUI 共用).
+
+        命中率 = cache_read / input_tokens (pydantic-ai 已把 cache_read 计入
+        input_tokens, 跨 provider 可比); usage 缺失时给 'n/a'.
+        """
+        if usage is None:
+            return "usage=n/a"
+        return (
+            f"in={usage.input_tokens} out={usage.output_tokens} "
+            f"cache_read={usage.cache_read_tokens} "
+            f"cache_write={usage.cache_write_tokens} "
+            f"hit={usage.cache_hit_ratio * 100:.1f}%"
+        )
+
     def _log_round(self, moment_id: str, new_messages: list[ModelMessage], usage) -> None:
         tool_calls: list[str] = []
         thinking_parts = 0
@@ -614,20 +579,26 @@ class LynnGhost(Atom):
                     tool_calls.append(part.tool_name)
                 elif isinstance(part, ThinkingPart):
                     thinking_parts += 1
-        if self._memory_backend != "legacy":
-            snap = self._get_memory().inspect()
-            turns_note = (
-                f"staging={snap['staging_count']} commits={snap['commit_count']}"
-            )
-        else:
-            turns_note = f"turns={len(self._get_conversation().turns)}"
+        snap = self._get_memory().inspect()
+        turns_note = (
+            f"staging={snap['staging_count']} commits={snap['commit_count']}"
+        )
+        report = self._usage_report(usage)
         self._logger.info(
             "[lynn:%s] articulate done: moment=%s new_messages=%d "
-            "tool_calls=%s thinking_parts=%d usage=%s %s",
+            "tool_calls=%s thinking_parts=%d %s %s",
             self._meta.name(), moment_id, len(new_messages),
-            tool_calls or "[]", thinking_parts, usage,
+            tool_calls or "[]", thinking_parts, report,
             turns_note,
         )
+        # 每轮 usage 面板外显到 TUI (与 thinking/tool:exec 同一条 session.output 链路).
+        matrix = self._container.get(Matrix)
+        if matrix is not None:
+            matrix.session.output(
+                "usage",
+                Message.new().with_content(report),
+                log=f"moment={moment_id}",
+            )
 
     # ── 反思旁路调度 ─────────────────────────────────
     #
@@ -653,6 +624,30 @@ class LynnGhost(Atom):
     def _track(self, task: asyncio.Task) -> None:
         self._reflection_tasks.add(task)
         task.add_done_callback(self._reflection_tasks.discard)
+
+    def _maybe_compact_history(self) -> None:
+        """articulate 开头的 token 预算检查：staging 超阈 → 机械冻结近 3 轮之前。
+
+        非致命旁路：失败只记观测，不阻塞 articulate。冻结 commit 送反思队列
+        异步 LLM 释义——摘要落地后该块才在 history 中折叠为 <memento>
+        （K2/K3 对渲染透明，未落地前保持原文明细）。
+        """
+        memory = self._get_memory()
+        try:
+            commit = memory.compact_if_over_budget()
+        except Exception as error:  # noqa: BLE001 - 压缩是非致命旁路
+            self._logger.warning(
+                "[lynn:%s] memory budget compaction failed: %s",
+                self._meta.name(), error,
+            )
+            return
+        if commit is not None:
+            self._logger.info(
+                "[lynn:%s] memory budget compaction: froze seq=%s id=%s "
+                "(staging over max_history_tokens)",
+                self._meta.name(), commit.seq, commit.id,
+            )
+            self._schedule_reflection([commit])
 
     def _schedule_reflection(self, commits=None) -> None:
         if self._reflector is None:
@@ -695,6 +690,24 @@ class LynnGhost(Atom):
     async def __aenter__(self):
         self._loop = asyncio.get_running_loop()
         result = await super().__aenter__()
+        # T7：启动追赶压缩——上次进程遗留的 staging 全量机械冻结（崩溃兜底，
+        # 与 __aexit__ 收尾成对）。冻结 commit 交反思循环异步 LLM 释义；
+        # frozen-id-in-staging 已由存储层 _recover 在加载时剔除，不会重复冻结。
+        # 非致命旁路：失败只记观测，不阻塞启动。
+        try:
+            commit = self._get_memory().compact()
+        except Exception as error:  # noqa: BLE001 - 追赶压缩是非致命旁路
+            commit = None
+            self._logger.warning(
+                "[lynn:%s] memory startup catch-up compaction failed: %s",
+                self._meta.name(), error,
+            )
+        if commit is not None:
+            self._schedule_reflection([commit])
+            self._logger.info(
+                "[lynn:%s] memory startup catch-up: froze seq=%s id=%s",
+                self._meta.name(), commit.seq, commit.id,
+            )
         if self._reflector is not None:
             try:
                 pending = self._get_memory().reflection_candidates()
@@ -712,13 +725,27 @@ class LynnGhost(Atom):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        if self._conversation is not None:
-            self._conversation.flush()
+        # T6: 退出前收尾——剩余 staging 全量机械冻结（best-effort，失败不阻塞
+        # 退出）。冻结 commit 交反思循环异步 LLM 释义，退出前 await 落地，让
+        # 末 commit 带完整摘要 note；kill -9/断电兜底由启动追赶压缩承接（K5）。
+        try:
+            commit = self._get_memory().compact()
+        except Exception as error:  # noqa: BLE001 - 收尾压缩是非致命旁路
+            self._logger.warning(
+                "[lynn:%s] memory exit compaction failed: %s",
+                self._meta.name(), error,
+            )
+            commit = None
+        if commit is not None:
+            self._schedule_reflection([commit])
+            final = list(self._reflection_tasks)
+            if final:
+                await asyncio.gather(*final, return_exceptions=True)
         await super().__aexit__(exc_type, exc_val, exc_tb)
 
 
 class LynnMeta(AtomMeta):
-    """Lynn Ghost 元数据 — 使用 LynnGhost 运行时（替代 Atom），接入 ConversationStore。
+    """Lynn Ghost 元数据 — 使用 LynnGhost 运行时（替代 Atom），接入 Memento 记忆。
 
     覆写 build_agent: 安装版 AtomMeta.build_agent 写死 thinking disabled 且无
     tools, 无法参数化. 按环境变量决定 thinking / interleaved thinking / tool.
@@ -729,13 +756,11 @@ class LynnMeta(AtomMeta):
         return _default_thinking()
 
     def build_instruction_from_ioc(self, container: IoCContainer) -> str:
-        """Append evidence discipline for cognitive and Memento backends.
+        """Append evidence discipline for the Memento backend.
 
         纪律替代任何输出后校验: 判断权在模型, 系统只保证证据可检索。
         """
         base = super().build_instruction_from_ioc(container)
-        if memory_backend() == "legacy":
-            return base
         discipline = (
             "记忆纪律：Ground 是当前应持续关注的认知表面，Memento 是不可变的"
             "经历证据。回答名字、偏好、日期、约定等具体事实时，若当前上下文"

@@ -792,10 +792,25 @@ class FsMemento(MementoABC):
         # 清理 staging 残留 (crash between ref-write and staging-truncate)
         sp = self._staging_path(name)
         if sp.exists():
-            _, recs = self._resolve_staging_of(name)
+            order, recs = self._resolve_staging_of(name)
             frozen = self._frozen_ids(name)
-            if recs and all(rid in frozen for rid in recs):
-                sp.write_text("", encoding="utf-8")
+            stale = [rid for rid in order if rid in frozen]
+            if stale:
+                # 崩溃窗口内 staging 标记可能引用已冻结 id：boundary commit 冻结
+                # 前缀后、清空 staging 前崩溃，staging 仍是全量。全部冻结 → 直接
+                # 清空；部分冻结 → 只留未冻结后缀，避免启动追赶压缩重复冻结。
+                if len(stale) == len(order):
+                    sp.write_text("", encoding="utf-8")
+                else:
+                    remaining = [recs[rid] for rid in order if rid not in frozen]
+                    sp.write_text(
+                        "\n".join(
+                            _dump({"t": _T_MOMENT, **r.model_dump(mode="json")})
+                            for r in remaining
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
 
     def _truncate_commits_jsonl_tail(self) -> None:
         cjl = self._commits_jsonl()

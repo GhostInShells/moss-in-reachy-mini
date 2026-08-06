@@ -6,9 +6,10 @@ The adapter preserves Reachy's recent-detail history contract while adopting
 the mainline filesystem format, stable Memento-Ref, and semantic/mechanical
 commit boundary:
 
-- remember：完成/失败帧写入 staging，按阈值 mechanical commit（保真摘录索引）；
-- model_history：近 detail_n 帧全量 + 早期 commit 折叠为带 note_seq 打戳的
-  ``<memento>`` 摘要，附着到下一条真实用户回合，不伪造模型轮次；
+- remember：完成/失败帧写入 staging，显式记忆意图即时 semantic commit
+  （Ground promote）；机械冻结由 ``compact``（token 预算 / exit 触发）完成；
+- model_history：最近 commit 折叠为带 note_seq 打戳的 ``<memento>`` 摘要
+  （preamble），其余已提交帧与 staging 帧全量渲染为明细；
 - search / describe_commit：grep 式字面检索 + 缺页展开——记忆的查询语言；
 - reflection 候选与 reinterpret：为异步反思旁路提供追加式释义。
 
@@ -29,6 +30,7 @@ from ghoshell_moss.core.blueprint.mindflow import Moment
 from pydantic import BaseModel
 
 from .cognitive_ground import LynnGround, MemoryIntent, detect_memory_intent
+from .token_count import count_tokens
 from .upstream_compat.memento_v2 import (
     CommitView,
     Line,
@@ -129,23 +131,19 @@ class LynnMemory:
         root: str | Path,
         owner: str,
         *,
-        detail_n: int = 8,
-        summary_m: int = 12,
-        auto_commit_every: int = 3,
+        max_history_tokens: int = 10000,
+        preamble_commits: int = 12,
         ground: LynnGround | None = None,
         index_user_sources: tuple[str, ...] = ("input_signal_nucleus", "input", "user"),
     ) -> None:
-        if detail_n <= 0:
-            raise ValueError("detail_n must be greater than zero")
-        if summary_m < -1:
-            raise ValueError("summary_m must be -1 or greater")
-        if auto_commit_every < 0:
-            raise ValueError("auto_commit_every must be zero or greater")
+        if max_history_tokens <= 0:
+            raise ValueError("max_history_tokens must be greater than zero")
+        if preamble_commits < 0:
+            raise ValueError("preamble_commits must be zero or greater")
         self._root = Path(root)
         self._owner = owner
-        self._detail_n = detail_n
-        self._summary_m = summary_m
-        self._auto_commit_every = auto_commit_every
+        self._max_history_tokens = max_history_tokens
+        self._preamble_commits = preamble_commits
         self._ground = ground
         self._index_user_sources = tuple(index_user_sources)
         self._memento: Memento = new_filesystem_memento(self._root, owner)
@@ -174,10 +172,6 @@ class LynnMemory:
     @property
     def branch(self) -> Line:
         return self._branch
-
-    @property
-    def detail_n(self) -> int:
-        return self._detail_n
 
     # ── 写入 ────────────────────────────────────────
 
@@ -218,13 +212,8 @@ class LynnMemory:
                         # 对话变成失败回合，也不能回滚其不可变 commit。
                         self._record_ground_error(exc)
                 return sequenced
-            if (
-                self._auto_commit_every > 0
-                and len(self._branch.staging()) >= self._auto_commit_every
-            ):
-                return self._sequence_view(self._branch.commit(
-                    self._mechanical_summary(), kind="mechanical", by=self._owner
-                ))
+            # K1：取消按轮次 mechanical commit。机械冻结改由 compact()（token
+            # 预算打满 / ghost 退出）触发，见 FEATURE memento-history-compaction。
             return None
 
     def semantic_commit(self, summary: str) -> LynnCommitView:
@@ -252,6 +241,87 @@ class LynnMemory:
             )
             return self._sequence_view(updated)
 
+    def compact(self, boundary_moment_id: str | None = None) -> LynnCommitView | None:
+        """机械冻结 staging 前缀——纯冻结，不含 LLM。
+
+        - ``boundary=None``（ghost 退出收尾）：冻结全部 staging；
+        - ``boundary=<moment_id>``（token 预算触发）：只冻结 staging 中首次出现序
+          小于等于 boundary 的前缀（**含 boundary 帧**，v2 boundary 语义），
+          剩余帧留 staging——近 3 轮滚动重叠区保持原文细节。
+
+        冻结 commit 的 kind = ``mechanical``，初始 note 用提取式
+        ``_mechanical_summary``；LLM 释义由现有反射循环异步追加
+        （``reflection_candidates()`` 只认 ``kind=="mechanical"``，见 FEATURE
+        memento-history-compaction K3）。staging 为空时返回 None（退出收尾的
+        best-effort 无操作）。
+        """
+        with self._lock:
+            records = self._branch.staging()
+            if not records:
+                return None
+            if boundary_moment_id is None:
+                summary = self._mechanical_summary(records)
+                view = self._branch.commit(summary, kind="mechanical", by=self._owner)
+            else:
+                staged_ids = [record.id for record in records]
+                if boundary_moment_id not in staged_ids:
+                    raise ValueError(
+                        f"boundary_moment_id {boundary_moment_id!r} not in staging"
+                    )
+                idx = staged_ids.index(boundary_moment_id)
+                summary = self._mechanical_summary(records[: idx + 1])
+                view = self._branch.commit(
+                    summary,
+                    kind="mechanical",
+                    boundary_moment_id=boundary_moment_id,
+                    by=self._owner,
+                )
+            return self._sequence_view(view)
+
+    def compact_if_over_budget(
+        self, *, recent_turns: int = 3
+    ) -> LynnCommitView | None:
+        """token 预算触发压缩：staging 超 ``max_history_tokens`` → 机械冻结
+        「近 ``recent_turns`` 轮之前」的前缀，返回冻结 commit（交反射队列异步
+        LLM 释义）。近 N 轮是滚动重叠区——最新几轮永远保持原文细节（K2/K3）。
+
+        staging 未超预算、为空、或全部落在近 N 轮内（无更旧帧可冻结）时返回
+        None（对渲染透明，不阻塞 articulate）。
+        """
+        with self._lock:
+            records = self._branch.staging()
+            if not records:
+                return None
+            if self._staging_token_total(records) <= self._max_history_tokens:
+                return None
+            boundary = self._compaction_boundary(records, recent_turns)
+            if boundary is None:
+                return None
+            return self.compact(boundary_moment_id=boundary)
+
+    def _staging_token_total(self, records: list[MomentRecord]) -> int:
+        """staging 帧渲染成本的 token 总和，供预算触发记账。"""
+        return sum(self._moment_tokens(record) for record in records)
+
+    def _compaction_boundary(
+        self, records: list[MomentRecord], recent_turns: int
+    ) -> str | None:
+        """「近 recent_turns 轮之前一帧」的 moment_id——传此边界冻结 order[:idx+1]，
+        近 N 轮完整留在 staging。
+
+        以 logos 为回合分割线（与 ``Moment.to_history_turns`` 同源）：无 logos 的
+        moment buffer 进下一回合。新→旧数回合结束，恰好超过 N 的那一帧即边界；
+        全程不足 N 回合返回 None（无可冻结）。
+        """
+        seen_turns = 0
+        for record in reversed(records):
+            moment = _record_to_moment(record)
+            if moment.logos.strip():
+                seen_turns += 1
+                if seen_turns > recent_turns:
+                    return record.id
+        return None
+
     def _intent_for(self, moment: Moment) -> MemoryIntent:
         # TODO(bitter-lesson): 这些输入来源名称和 4000 字符观察上限是 Reachy
         # 兼容期的选择。长期应由主线记忆装配机制依据通用、可学习的相关性选择证据，
@@ -271,48 +341,33 @@ class LynnMemory:
 
     # ── 渲染（历史回合）───────────────────────────────
 
-    def history_turns(
-        self,
-        *,
-        detail_n: int | None = None,
-        summary_m: int | None = None,
-    ) -> tuple[str, list[tuple[list, str | None]]]:
+    def history_turns(self) -> tuple[str, list[tuple[list, str | None]]]:
         """渲染当前 branch 为 (折叠摘要 preamble, [(messages, logos), ...])。
 
-        - preamble：早期 commit 的 ``<memento commit=.. note_seq=..>`` 打戳摘要块，
-          调用方应把它附着在第一条真实用户回合前（不伪造模型轮次）；
-        - turns：`Moment.to_history_turns` 的原始输出，交由调用方做 pydantic-ai
-          适配（Lynn 保有自己的 messages_to_parts）。
+        - preamble：最近 ``preamble_commits`` 个**已落地摘要** commit 的
+          ``<memento commit=.. note_seq=..>`` 打戳摘要块，调用方应把它附着在
+          第一条真实用户回合前（不伪造模型轮次）。语义 commit 的摘要即用户
+          显式记忆；mechanical commit 需等反射循环追加 ``Reflection: llm``
+          note 后才落地——未落地摘要的机械块保持原文明细（对渲染透明，K2/K3）。
+        - turns：明细 = 未折叠进 preamble 的已提交帧 + staging 帧，从新到旧
+          按 ``max_history_tokens`` token 预算窗口截取——超出预算的最旧帧
+          舍弃（其 commit 已折叠进 preamble，模型经摘要读到）。staging 永在
+          窗口新端正常总是保留；极端下也保证至少保留最新一帧（history 不空）。
 
         failed 帧参与渲染但其 logos 为已流出的部分文本——与 Lynn 旧
         "打断轮部分输出也入史" 语义一致。
         """
         with self._lock:
-            keep_details = self._detail_n if detail_n is None else detail_n
-            keep_summaries = self._summary_m if summary_m is None else summary_m
             views = self._sequenced_log()
-            committed: list[tuple[MomentRecord, LynnCommitView]] = []
-            records_by_commit: dict[str, list[MomentRecord]] = {}
-            for view in views:
-                records = self._memento.show(view.id).moments
-                records_by_commit[view.id] = records
-                committed.extend((record, view) for record in records)
-            staged = [(record, None) for record in self._branch.staging()]
-            ordered = committed + staged
-            selected = ordered[-keep_details:] if keep_details > 0 else []
-            selected_ids = {record.id for record, _ in selected}
-            summary_views = [
-                view
-                for view in views
-                if not any(
-                    record.id in selected_ids
-                    for record in records_by_commit.get(view.id, [])
-                )
-            ]
-            if keep_summaries == 0:
-                summary_views = []
-            elif keep_summaries > 0:
-                summary_views = summary_views[-keep_summaries:]
+            view_records = {
+                view.id: self._memento.show(view.id).moments for view in views
+            }
+            summary_views = self._preamble_views(views)
+            summary_ids = {
+                record.id
+                for view in summary_views
+                for record in view_records[view.id]
+            }
             preamble = ""
             if summary_views:
                 lines = [
@@ -323,9 +378,75 @@ class LynnMemory:
                     for view in summary_views
                 ]
                 preamble = "\n".join(lines)
-            moments = [_record_to_moment(record) for record, _ in selected]
+            detailed: list[MomentRecord] = []
+            for view in views:
+                if any(
+                    record.id in summary_ids for record in view_records[view.id]
+                ):
+                    continue
+                detailed.extend(view_records[view.id])
+            detailed.extend(self._branch.staging())
+            within_budget = self._within_history_budget(detailed)
+            moments = [_record_to_moment(record) for record in within_budget]
             turns = list(Moment.to_history_turns(moments))
             return preamble, turns
+
+    def _preamble_views(self, views: list[LynnCommitView]) -> list[LynnCommitView]:
+        """最近 ``preamble_commits`` 个「已落地摘要」commit（新→旧取 N 再倒序）。
+
+        未落地摘要（mechanical 但无 ``Reflection: llm`` note）的 commit 不进
+        preamble——其帧保持原文明细，等反射落地后才折叠（K2/K3 对渲染透明）。
+        """
+        if self._preamble_commits <= 0:
+            return []
+        landed: list[LynnCommitView] = []
+        for view in reversed(views):
+            if self._has_landed_summary(view):
+                landed.append(view)
+                if len(landed) >= self._preamble_commits:
+                    break
+        landed.reverse()
+        return landed
+
+    def _has_landed_summary(self, view: LynnCommitView) -> bool:
+        if view.note.kind() != "mechanical":
+            return True  # 语义 commit：摘要即用户显式记忆
+        # 与 reflection_candidates() 同源判定：有反射 note（by=memento-reflection）
+        # 即落地。reinterpret 覆盖后最新 note 的 by 会变，但反射 note 仍在历史上，
+        # 该 commit 不应跌回明细（否则永远无人再总结它）。
+        return any(
+            note.by == REFLECTION_BY for note in self._memento.notes(view.id)
+        )
+
+    def _within_history_budget(
+        self, records: list[MomentRecord]
+    ) -> list[MomentRecord]:
+        """从新到旧按 token 预算窗口截取明细，渲染 ≤ max_history_tokens。
+
+        帧是回合的不可切分单元：首个超预算的帧及其更旧帧一起舍弃。保证至少
+        保留最新一帧（history 不空）。预算只管连贯性/成本，短暂超标由 K4
+        余量吸收，故按整帧丢弃、不做半帧切分。
+        """
+        if not records:
+            return records
+        kept: list[MomentRecord] = []
+        remaining = self._max_history_tokens
+        for record in reversed(records):
+            cost = self._moment_tokens(record)
+            if kept and cost > remaining:
+                break
+            kept.append(record)
+            remaining -= cost
+        kept.reverse()
+        return kept
+
+    def _moment_tokens(self, record: MomentRecord) -> int:
+        """明细渲染的近似 token 数：percepts 全文 + logos，供预算窗口记账。"""
+        moment = _record_to_moment(record)
+        parts = moment.percepts_texts()
+        if moment.logos.strip():
+            parts = [*parts, moment.logos]
+        return count_tokens("\n".join(parts))
 
     # ── 检索（grep 即查询语言）─────────────────────────
 
@@ -538,8 +659,9 @@ class LynnMemory:
                 )
         return result
 
-    def _mechanical_summary(self) -> str:
-        records = self._branch.staging()
+    def _mechanical_summary(self, records: list[MomentRecord] | None = None) -> str:
+        if records is None:
+            records = self._branch.staging()
         extracts: list[str] = []
         for record in records:
             moment = _record_to_moment(record)
@@ -584,9 +706,8 @@ class LynnMemory:
                 "staging_count": len(self._branch.staging()),
                 "commit_count": len(commits),
                 "head_commit_id": head.id if head else None,
-                "detail_n": self._detail_n,
-                "summary_m": self._summary_m,
-                "auto_commit_every": self._auto_commit_every,
+                "max_history_tokens": self._max_history_tokens,
+                "preamble_commits": self._preamble_commits,
                 "reflection_pending": len(self.reflection_candidates()),
                 "last_intent": self._last_intent.model_dump(mode="json"),
                 "last_promotion": self._last_promotion,

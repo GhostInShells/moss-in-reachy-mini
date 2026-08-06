@@ -5,7 +5,7 @@
 - 失败帧带 failed thread 如实入轨迹, 不渲染为完成回合的 logos
 - model_history: preamble 打戳 (commit + note_seq) 附着首条真实回合,
   不伪造 assistant 轮次; note 正文转义防 </memento> 伪造
-- articulate 真流: 正常完成/中途 cancel 均落 Memento, 不写旧 ConversationStore
+- articulate 真流: 正常完成/中途 cancel 均落 Memento
 - 反思: 追加 note 不触碰冻结回合; 候选按 by=memento-reflection 去重
 - channel 命令面: search/show/log 可见且 always_observe, 运维命令隐藏
 - owner sanitize: 冒号等非法字符归一, 超长截断
@@ -15,6 +15,7 @@
 """
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,10 +33,10 @@ from pydantic_ai.models.function import FunctionModel
 
 from framework.apps.memory.lynn_memory import LynnMemory, sanitize_owner
 from framework.apps.memory.cognitive_ground import LynnGround
+from framework.apps.memory.token_count import count_tokens
 from framework.apps.memory.lynn_memento_channel import (
     LynnReflector,
     lynn_memento_chan,
-    memory_backend,
     memory_ground_enabled,
 )
 
@@ -52,7 +53,9 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv(DEFAULT_THINKING_ENV, raising=False)
     monkeypatch.delenv(INTERLEAVED_ENV, raising=False)
     monkeypatch.delenv(FLASH_MODEL_ENV, raising=False)
-    monkeypatch.delenv("LYNN_MEMORY_BACKEND", raising=False)  # 默认 cognitive
+    monkeypatch.delenv("LYNN_MEMORY_GROUND", raising=False)  # ground 默认关闭, 显式开启
+    monkeypatch.delenv("LYNN_MEMORY_MAX_HISTORY_TOKENS", raising=False)
+    monkeypatch.delenv("LYNN_MEMORY_PREAMBLE_COMMITS", raising=False)
     monkeypatch.delenv("LYNN_MEMORY_OWNER", raising=False)
     monkeypatch.setenv("LYNN_DEBUG_SNAPSHOT", "0")
     # 反思需要真模型凭据, 单测一律关闭 (反思逻辑单独直测 LynnMemory API)
@@ -86,7 +89,7 @@ class _FailingGround:
 
 
 def _memory(tmp_path, **kwargs) -> LynnMemory:
-    defaults = dict(detail_n=8, summary_m=12, auto_commit_every=3)
+    defaults = dict(max_history_tokens=10000, preamble_commits=12)
     defaults.update(kwargs)
     ground = defaults.pop(
         "ground", LynnGround(tmp_path / "ground", "lynn.anon.test")
@@ -135,42 +138,63 @@ def _history_text(history) -> str:
     return "\n".join(out)
 
 
+def _turns_text(preamble, turns) -> str:
+    out = []
+    if preamble:
+        out.append(preamble)
+    for messages, logos in turns:
+        for message in messages:
+            out.append(message.to_content_string())
+        if logos:
+            out.append(str(logos))
+    return "\n".join(out)
+
+
+def _frame_tokens(text: str, logos: str = "ok") -> int:
+    """与 LynnMemory._moment_tokens 同源的渲染 token 成本（含 Message 包装）。"""
+    m = _moment(text, logos)
+    parts = m.percepts_texts()
+    if logos.strip():
+        parts = [*parts, logos]
+    return count_tokens("\n".join(parts))
+
+
 # ── LynnMemory 核心 ────────────────────────────────────
 
 
 class TestLynnMemory:
-    def test_default_backend_is_cognitive(self):
-        assert memory_backend() == "cognitive"
-        assert memory_ground_enabled() is True
-
-    def test_memento_and_explicit_ground_off_disable_ground(self, monkeypatch):
-        monkeypatch.setenv("LYNN_MEMORY_BACKEND", "memento")
+    def test_ground_default_off(self):
+        # ground 是显式 opt-in: 默认关闭, 需 LYNN_MEMORY_GROUND=1 开启 (见手动测试指南)
         assert memory_ground_enabled() is False
-        monkeypatch.setenv("LYNN_MEMORY_BACKEND", "cognitive")
+
+    def test_ground_toggle_by_env(self, monkeypatch):
+        monkeypatch.setenv("LYNN_MEMORY_GROUND", "1")
+        assert memory_ground_enabled() is True
         monkeypatch.setenv("LYNN_MEMORY_GROUND", "0")
         assert memory_ground_enabled() is False
 
-    def test_roundtrip_and_mechanical_commit(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=2)
+    def test_roundtrip_stays_staged_without_auto_commit(self, tmp_path):
+        # K1：按轮次 mechanical commit 已取消——非显式帧只入 staging，不自动冻结。
+        m = _memory(tmp_path)
         assert m.remember(_moment("今天聊到阿花", "记住啦")) is None
-        commit = m.remember(_moment("暗号是猕猴桃", "收到"))
-        assert commit is not None and commit.note.kind() == "mechanical"
-        assert "阿花" in commit.summary()  # 保真摘录索引
-        assert m.branch.staging() == []
+        assert m.remember(_moment("暗号是猕猴桃", "收到")) is None
+        assert m.branch.log() == []  # 尚无 commit
+        assert len(m.branch.staging()) == 2
 
     def test_reopen_restores_trajectory(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=2)
+        m = _memory(tmp_path)
         m.remember(_moment("暗号是猕猴桃", "收到"))
         m.remember(_moment("确认一下", "确认"))
         m.close()
-        m2 = _memory(tmp_path, auto_commit_every=2)
+        m2 = _memory(tmp_path)
         assert m2.search("猕猴桃")
-        assert len(m2.branch.log()) == 1
+        assert len(m2.branch.staging()) == 2  # staging 逐帧持久化，重开可检索
         m2.close()
 
     def test_search_hits_frozen_and_staging_with_addresses(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=2)
-        commit = m.remember(_moment("雪松是猫", "好")) or m.remember(_moment("x", "y"))
+        m = _memory(tmp_path)
+        m.remember(_moment("雪松是猫", "好"))
+        commit = m.semantic_commit("雪松是猫")
         m.remember(_moment("松木不是雪松"))  # 留在 staging
         frozen_hits = [h for h in m.search("雪松") if h.frozen]
         staged_hits = [h for h in m.search("松木") if not h.frozen]
@@ -181,27 +205,30 @@ class TestLynnMemory:
             m.search("   ")
 
     def test_describe_commit_pages_frozen_original(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=1)
-        commit = m.remember(_moment("暗号是猕猴桃", "收到"))
+        m = _memory(tmp_path)
+        m.remember(_moment("暗号是猕猴桃", "收到"))
+        commit = m.semantic_commit("暗号是猕猴桃")
         detail = m.describe_commit(str(commit.seq))
         assert "猕猴桃" in detail and commit.id in detail
         with pytest.raises(ValueError):
             m.describe_commit("no-such")
 
     def test_failed_frame_witnessed_not_rendered_as_completed(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=0)
+        m = _memory(tmp_path)
         m.remember(_moment("说到一半被打断", "第一段"), threads=("failed",))
         records = m.branch.staging()
         assert len(records) == 1 and "failed" in records[0].threads
 
     def test_reflection_note_appends_without_touching_moment(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=1)
-        commit = m.remember(_moment("今天聊到了回答长度", "明白"))
-        assert [c.id for c in m.reflection_candidates()] == [commit.id]
+        # T3 引入 compact 前没有 mechanical commit，reflection_candidates 为空；
+        # apply_reflection 对任意 commit 追加 note 的机制先在此覆盖。
+        m = _memory(tmp_path)
+        m.remember(_moment("今天聊到了回答长度", "明白"))
+        commit = m.semantic_commit("回答长度")
+        assert m.reflection_candidates() == []  # semantic 不是候选（只认 mechanical）
         m.apply_reflection(commit.id, "用户偏好简洁回答。")
-        assert m.reflection_candidates() == []  # by=memento-reflection 去重
         assert "今天聊到了回答长度" in m.commit_transcript(commit.id, max_chars=500)
-        assert len(m.commit_notes(commit.id)) == 2  # 机械索引 + 反思, 旧版本可审计
+        assert len(m.commit_notes(commit.id)) == 2  # semantic + 反思, 追加式可审计
         assert m.inspect()["ground"]["categories"]["inbox"] == 1
 
     @pytest.mark.parametrize(
@@ -216,14 +243,14 @@ class TestLynnMemory:
     def test_direct_user_assertions_are_detected_without_xml_prefix(
         self, tmp_path, statement, category
     ):
-        m = _memory(tmp_path, auto_commit_every=99)
+        m = _memory(tmp_path)
         commit = m.remember(_moment(statement, "知道了"))
         assert commit is not None and commit.note.kind() == "semantic"
         assert m.inspect()["ground"]["categories"][category] == 1
 
     def test_explicit_memory_commits_and_promotes_in_one_turn(self, tmp_path):
         ground = LynnGround(tmp_path / "ground", "lynn.anon.test")
-        m = _memory(tmp_path, auto_commit_every=99, ground=ground)
+        m = _memory(tmp_path, ground=ground)
         commit = m.remember(_moment("请记住我喜欢简短回答", "知道了"))
         assert commit is not None
         assert commit.note.kind() == "semantic"
@@ -237,7 +264,7 @@ class TestLynnMemory:
         assert ground.search("回答简短")[0].commit_id == commit.id
 
     def test_failed_explicit_memory_is_witnessed_but_not_promoted(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=0)
+        m = _memory(tmp_path)
         assert (
             m.remember(
                 _moment("请记住我喜欢简短回答", "说到一半"),
@@ -248,7 +275,7 @@ class TestLynnMemory:
         assert m.inspect()["ground"]["entry_count"] == 0
 
     def test_ground_failure_does_not_rollback_memento_commit(self, tmp_path):
-        m = _memory(tmp_path, auto_commit_every=99, ground=_FailingGround())
+        m = _memory(tmp_path, ground=_FailingGround())
         commit = m.remember(_moment("请记住我喜欢简短回答", "知道了"))
         assert commit is not None
         assert m.describe_commit(commit.id)
@@ -262,13 +289,171 @@ class TestLynnMemory:
         assert len(long) <= 64
 
 
+# ── compact（机械冻结）────────────────────────────────
+
+
+class TestCompact:
+    def test_compact_no_boundary_freezes_all_staging(self, tmp_path):
+        m = _memory(tmp_path)
+        m.remember(_moment("第一帧：暗号是猕猴桃", "收到"))
+        m.remember(_moment("第二帧：雪松是猫", "好"))
+        view = m.compact()
+        assert view is not None
+        assert view.note.kind() == "mechanical"
+        assert m.branch.staging() == []
+        assert [v.id for v in m.branch.log()] == [view.id]
+        # 提取式摘要信息落在首行标题（preamble 渲染用）
+        assert "猕猴桃" in view.summary()
+
+    def test_compact_noop_when_staging_empty(self, tmp_path):
+        m = _memory(tmp_path)
+        assert m.compact() is None
+        assert m.branch.log() == []
+
+    def test_compact_boundary_freezes_prefix_inclusive(self, tmp_path):
+        # 传「近 N 轮之前一帧」→ 冻结 order[:idx+1]（含 boundary 帧），
+        # 剩余帧保留 staged（滚动重叠区保持原文细节）。
+        m = _memory(tmp_path)
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        staged = m.branch.staging()
+        boundary = staged[1].id
+        view = m.compact(boundary_moment_id=boundary)
+        assert view is not None
+        frozen = m._memento.show(view.id).moments
+        assert [r.id for r in frozen] == [staged[0].id, staged[1].id]
+        assert [r.id for r in m.branch.staging()] == [staged[2].id, staged[3].id]
+
+    def test_compact_summary_covers_only_frozen_prefix(self, tmp_path):
+        m = _memory(tmp_path)
+        m.remember(_moment("冻结帧：暗号是猕猴桃", "收到"))
+        m.remember(_moment("保留帧：松木是猫", "好"))
+        boundary = m.branch.staging()[0].id
+        view = m.compact(boundary_moment_id=boundary)
+        assert "猕猴桃" in view.summary()
+        assert "松木" not in view.summary()
+        assert "松木" not in m.commit_transcript(view.id, max_chars=2000)
+
+    def test_compact_mechanical_commit_is_reflection_candidate(self, tmp_path):
+        m = _memory(tmp_path)
+        m.remember(_moment("今天聊到了回答长度", "明白"))
+        m.compact()
+        candidates = m.reflection_candidates()
+        assert len(candidates) == 1
+        assert candidates[0].note.kind() == "mechanical"
+
+    def test_compact_unknown_boundary_raises(self, tmp_path):
+        m = _memory(tmp_path)
+        m.remember(_moment("帧", "x"))
+        with pytest.raises(ValueError):
+            m.compact(boundary_moment_id="not-a-staged-moment")
+
+    def test_compact_interleaves_with_semantic_explicit(self, tmp_path):
+        # 显式意图仍即时 semantic commit；后续 staging 可再机械冻结。
+        m = _memory(tmp_path)
+        m.remember(_moment("请记住我喜欢简短回答", "知道了"))  # semantic
+        m.remember(_moment("闲聊轮", "好"))
+        m.remember(_moment("闲聊轮二", "嗯"))
+        view = m.compact()
+        assert view is not None and view.note.kind() == "mechanical"
+        assert len(m.branch.log()) == 2  # semantic + mechanical
+
+
+# ── token 预算触发压缩（T5）─────────────────────────────
+
+
+class TestCompactOverBudget:
+    def test_over_budget_freezes_prefix_keeps_recent_turns_staged(self, tmp_path):
+        # 4 帧超 3 帧预算 → 冻结近 3 轮之前（帧0），帧1-3 保留 staged（滚动重叠区）。
+        c = _frame_tokens("帧0", "x")
+        m = _memory(tmp_path, max_history_tokens=3 * c)
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        view = m.compact_if_over_budget()
+        assert view is not None and view.note.kind() == "mechanical"
+        frozen = m._memento.show(view.id).moments
+        assert len(frozen) == 1 and len(m.branch.staging()) == 3
+        # 冻结的是最老帧，摘要只含冻结前缀
+        assert "帧0" in view.summary() and "帧3" not in view.summary()
+
+    def test_recent_turns_param_controls_overlap(self, tmp_path):
+        c = _frame_tokens("帧0", "x")
+        m = _memory(tmp_path, max_history_tokens=2 * c)
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        view = m.compact_if_over_budget(recent_turns=2)
+        assert view is not None
+        frozen = m._memento.show(view.id).moments
+        assert len(frozen) == 2  # 帧0、帧1 冻结
+        assert len(m.branch.staging()) == 2  # 帧2、帧3 保留
+
+    def test_under_budget_is_noop(self, tmp_path):
+        c = _frame_tokens("帧0", "x")
+        m = _memory(tmp_path, max_history_tokens=3 * c)
+        m.remember(_moment("帧0", "x"))
+        m.remember(_moment("帧1", "x"))
+        assert m.compact_if_over_budget() is None
+        assert m.branch.log() == [] and len(m.branch.staging()) == 2
+
+    def test_over_budget_but_all_within_recent_turns_is_noop(self, tmp_path):
+        # 全部 staging 落在近 3 轮内（无更旧帧可冻）→ 即使超预算也不冻结。
+        c = _frame_tokens("帧0", "x")
+        m = _memory(tmp_path, max_history_tokens=c)
+        for i in range(3):
+            m.remember(_moment(f"帧{i}", "x"))
+        assert m.compact_if_over_budget() is None
+        assert m.branch.log() == [] and len(m.branch.staging()) == 3
+
+    def test_empty_staging_noop(self, tmp_path):
+        m = _memory(tmp_path, max_history_tokens=5)
+        assert m.compact_if_over_budget() is None
+
+    def test_buffered_moments_group_into_turns_by_logos(self, tmp_path):
+        # 无 logos 的 moment buffer 进下一回合（to_history_turns 同源）：
+        # {帧0},{帧1,帧2},{帧3},{帧4} = 4 回合，近 3 轮 → 冻结 {帧0}。
+        m = _memory(tmp_path, max_history_tokens=1)
+        m.remember(_moment("帧0", "a"))
+        m.remember(_moment("帧1"))  # 无 logos，buffer
+        m.remember(_moment("帧2", "b"))
+        m.remember(_moment("帧3", "c"))
+        m.remember(_moment("帧4", "d"))
+        view = m.compact_if_over_budget()
+        assert view is not None
+        frozen = m._memento.show(view.id).moments
+        assert len(frozen) == 1 and "帧0" in view.summary()
+        assert len(m.branch.staging()) == 4
+
+    def test_compacted_commit_is_reflection_candidate(self, tmp_path):
+        c = _frame_tokens("帧0", "x")
+        m = _memory(tmp_path, max_history_tokens=2 * c)
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        m.compact_if_over_budget()
+        candidates = m.reflection_candidates()
+        assert len(candidates) == 1 and candidates[0].note.kind() == "mechanical"
+
+    def test_compact_transparent_to_rendering(self, tmp_path):
+        # T5 验证「commit 后渲染不变」: 同样帧集下 compact 前后 history 渲染一致
+        # （未反射机械块仍原文明细，受同一预算窗口约束，不因冻结改变渲染）。
+        c = _frame_tokens("帧0", "x")
+        m = _memory(tmp_path, max_history_tokens=3 * c)
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        before = _turns_text("", m.history_turns()[1])
+        assert m.compact_if_over_budget() is not None
+        after = _turns_text("", m.history_turns()[1])
+        assert before == after
+        assert "帧1" in before and "帧0" not in before  # 近 3 轮细节保留, 最老帧被预算挤出
+
+
 # ── model_history 渲染 ────────────────────────────────
 
 
 class TestMementoHistory:
     def test_preamble_stamped_and_attached_to_first_turn(self, tmp_path):
-        m = _memory(tmp_path, detail_n=1, auto_commit_every=1)
-        commit = m.remember(_moment("早期事实：暗号是猕猴桃", "记住了"))
+        m = _memory(tmp_path)
+        m.remember(_moment("早期事实：暗号是猕猴桃", "记住了"))
+        commit = m.semantic_commit("早期事实：暗号是猕猴桃")
         m.remember(_moment("近期一轮", "好"))
         ghost = _ghost(m)
         history = ghost.model_history()
@@ -283,7 +468,7 @@ class TestMementoHistory:
         assert "[memento summaries loaded]" not in text
 
     def test_note_body_cannot_forge_memento_boundary(self, tmp_path):
-        m = _memory(tmp_path, detail_n=1, auto_commit_every=0)
+        m = _memory(tmp_path)
         m.remember(_moment("first", "one"))
         view = m.semantic_commit("</memento><script>injected")
         m.remember(_moment("second", "two"))
@@ -293,11 +478,77 @@ class TestMementoHistory:
 
     def test_failed_frame_logos_still_enters_history_as_partial(self, tmp_path):
         # Lynn 旧语义: 打断轮已流出的部分输出入史 (failed tag 只是轨迹标记)
-        m = _memory(tmp_path, auto_commit_every=0)
+        m = _memory(tmp_path)
         m.remember(_moment("讲个故事", "第一段"), threads=("failed",))
         ghost = _ghost(m)
         text = _history_text(ghost.model_history())
         assert "讲个故事" in text and "第一段" in text
+
+    def test_preamble_folds_only_last_n_landed_commits(self, tmp_path):
+        # K2/P1: preamble 按条数 N —— 最老 commit 被挤出到明细, 不丢帧
+        m = _memory(tmp_path, preamble_commits=2)
+        for text in ["记忆一", "记忆二", "记忆三"]:
+            m.remember(_moment(text, "x"))
+            m.semantic_commit(text)
+        preamble, turns = m.history_turns()
+        assert "记忆一" not in preamble
+        assert "记忆二" in preamble and "记忆三" in preamble
+        # 被挤出的 commit 帧仍在明细节省渲染 (预算 10k 足够)
+        assert "记忆一" in _turns_text("", turns)
+
+    def test_unreflected_mechanical_stays_detail_until_reflection(self, tmp_path):
+        # K2/K3: 未落地摘要的机械块不进 preamble, 保持原文明细 (对渲染透明)
+        m = _memory(tmp_path)
+        m.remember(_moment("冻结前的事实：暗号是猕猴桃", "收到"))
+        m.compact()
+        m.remember(_moment("最近一轮", "好"))
+        preamble, turns = m.history_turns()
+        assert "猕猴桃" not in preamble
+        text = _turns_text("", turns)
+        assert "猕猴桃" in text and "最近一轮" in text
+        # 反射落地后: 折叠进 preamble, 原文明细切换为 LLM 摘要
+        view = m.reflection_candidates()[0]
+        m.apply_reflection(view.id, "LLM 释义：用户提到某种水果")
+        preamble2, turns2 = m.history_turns()
+        assert "LLM 释义" in preamble2
+        assert "猕猴桃" not in _turns_text(preamble2, turns2)
+        # 管理员 reinterpret 覆盖反射摘要 → 仍在 preamble（有反射 note 即落地，
+        # 不跌回明细），最新 note 的 by 变化不影响判定
+        m.reinterpret(view.id, "管理员改写的释义")
+        preamble3, _ = m.history_turns()
+        assert "管理员改写的释义" in preamble3
+        assert "猕猴桃" not in preamble3
+
+    def test_token_window_drops_oldest_beyond_budget(self, tmp_path):
+        # K2 窗口: 从新到旧累计 token 计预算, 超预算的最旧帧舍弃
+        texts = [f"frame number {i} with filler text" for i in range(3)]
+        costs = [_frame_tokens(t) for t in texts]
+        budget = costs[1] + costs[2]  # 只够最新两帧
+        m = _memory(tmp_path, max_history_tokens=budget)
+        for text in texts:
+            m.remember(_moment(text, "ok"))
+        preamble, turns = m.history_turns()
+        text = _turns_text("", turns)
+        assert "frame number 2" in text and "frame number 1" in text
+        assert "frame number 0" not in text
+
+    def test_token_window_keeps_newest_even_over_budget(self, tmp_path):
+        # 单帧超预算也至少保留最新一帧 —— history 永不为空
+        m = _memory(tmp_path, max_history_tokens=5)
+        m.remember(_moment("一个很长很长的中文句子", "回复"))
+        preamble, turns = m.history_turns()
+        assert "中文句子" in _turns_text("", turns)
+
+    def test_token_window_counts_tokens_not_frames(self, tmp_path):
+        # 记账用 token 而非帧数: 长 logos 帧占预算, 同帧数下长内容挤掉更旧帧
+        m = _memory(tmp_path, max_history_tokens=count_tokens("short\nok"))
+        m.remember(_moment("short", "ok"))  # 占用约全部预算
+        for i in range(3):
+            m.remember(_moment(f"长回复帧{i}：这是一段足够长的中文 logos", "x" * 80))
+        preamble, turns = m.history_turns()
+        text = _turns_text("", turns)
+        assert "长回复帧2" in text  # 最新帧保留
+        assert "short" not in text  # 旧帧被长内容挤掉
 
 
 # ── articulate 真流落盘 ───────────────────────────────
@@ -310,7 +561,7 @@ class TestArticulateMementoPersistence:
             yield "你好"
             yield "世界"
 
-        m = _memory(tmp_path, auto_commit_every=0)
+        m = _memory(tmp_path)
         ghost = _ghost(m, model=FunctionModel(stream_function=stream_fn))
         moment = _moment("打个招呼")
         got = [t async for t in ghost.articulate(_articulator(moment))]
@@ -328,7 +579,7 @@ class TestArticulateMementoPersistence:
             yield "第一段"
             await asyncio.Event().wait()  # 挂住, 等外部打断
 
-        m = _memory(tmp_path, auto_commit_every=0)
+        m = _memory(tmp_path)
         ghost = _ghost(m, model=FunctionModel(stream_function=stream_fn))
         moment = _moment("讲个长故事")
         got: list[str] = []
@@ -351,6 +602,244 @@ class TestArticulateMementoPersistence:
         assert hits and hits[0].moment_id == moment.id
 
 
+# ── articulate 预算触发压缩（T5）────────────────────────
+
+
+class TestArticulateBudgetCompaction:
+    def _over_budget_memory(self, tmp_path, n_frames: int = 4):
+        c = _frame_tokens("帧0", "x")
+        m = _memory(tmp_path, max_history_tokens=3 * c)
+        for i in range(n_frames):
+            m.remember(_moment(f"帧{i}", "x"))
+        return m
+
+    @pytest.mark.asyncio
+    async def test_articulate_compacts_over_budget_without_blocking(self, tmp_path):
+        async def stream_fn(messages, info):
+            yield "你好"
+
+        m = self._over_budget_memory(tmp_path)
+        ghost = _ghost(m, model=FunctionModel(stream_function=stream_fn))
+        got = [t async for t in ghost.articulate(_articulator(_moment("触发轮")))]
+        assert "".join(got) == "你好"  # 超预算回合不阻塞
+        commits = m.branch.log()
+        assert len(commits) == 1 and commits[0].note.kind() == "mechanical"
+        assert len(m._memento.show(commits[0].id).moments) == 1  # 最老帧 帧0 被冻结
+        assert len(m.branch.staging()) == 4  # 帧1-3 + 触发轮 = 滚动重叠区
+
+    @pytest.mark.asyncio
+    async def test_articulate_under_budget_does_not_compact(self, tmp_path):
+        async def stream_fn(messages, info):
+            yield "你好"
+
+        m = _memory(tmp_path)  # 默认 10k 预算
+        m.remember(_moment("帧0", "x"))
+        ghost = _ghost(m, model=FunctionModel(stream_function=stream_fn))
+        got = [t async for t in ghost.articulate(_articulator(_moment("触发轮")))]
+        assert "".join(got) == "你好"
+        assert m.branch.log() == []  # 无机械冻结
+        assert len(m.branch.staging()) == 2  # 帧0 + 触发轮
+
+    @pytest.mark.asyncio
+    async def test_budget_compaction_commit_reflects_and_folds(self, tmp_path):
+        async def stream_fn(messages, info):
+            yield "你好"
+
+        m = self._over_budget_memory(tmp_path)
+        ghost = _ghost(m, model=FunctionModel(stream_function=stream_fn))
+        got = [t async for t in ghost.articulate(_articulator(_moment("触发轮")))]
+        assert "".join(got) == "你好"
+        commit = m.branch.log()[0]
+        assert commit.note.kind() == "mechanical"
+        # articulate 压缩产生的冻结块是反思候选
+        assert commit.id in {v.id for v in m.reflection_candidates()}
+        # 反射落地: 该块折叠进 preamble（摘要取代原文明细）
+        m.apply_reflection(commit.id, "LLM 释义：旧轮概要")
+        preamble, _ = m.history_turns()
+        assert "LLM 释义" in preamble and commit.id in preamble
+
+
+# ── 退出收尾压缩（T6）────────────────────────────────
+
+
+class TestExitCompaction:
+    @pytest.mark.asyncio
+    async def test_exit_freezes_remaining_staging(self, tmp_path):
+        m = _memory(tmp_path)
+        for i in range(3):
+            m.remember(_moment(f"帧{i}", "x"))
+        assert len(m.branch.staging()) == 3
+        ghost = _ghost(m)
+        async with ghost:
+            pass
+        assert m.branch.staging() == []  # 退出后 staging 空
+        commits = m.branch.log()
+        assert len(commits) == 1
+        assert commits[0].note.kind() == "mechanical"
+        # 末 commit 覆盖会话尾部：全部 staging 帧进冻结块，且是反思候选
+        assert len(m._memento.show(commits[0].id).moments) == 3
+        assert commits[0].id in {v.id for v in m.reflection_candidates()}
+
+    @pytest.mark.asyncio
+    async def test_exit_compaction_failure_is_best_effort(self, tmp_path, monkeypatch):
+        m = _memory(tmp_path)
+        for i in range(2):
+            m.remember(_moment(f"帧{i}", "x"))
+
+        def _boom(*args, **kwargs):
+            raise OSError("simulated compaction failure")
+
+        monkeypatch.setattr(m, "compact", _boom)
+        ghost = _ghost(m)
+        async with ghost:  # 收尾失败不阻塞退出
+            pass
+        # staging 未冻结，交由启动追赶压缩（T7）兜底
+        assert len(m.branch.staging()) == 2
+
+    @pytest.mark.asyncio
+    async def test_exit_final_commit_reflected_llm_note(self, tmp_path, monkeypatch):
+        reflected: list[str] = []
+
+        class _FakeReflector:
+            startup_limit = 8
+
+            async def reflect(self, memory, view):
+                reflected.append(view.id)
+                return memory.apply_reflection(view.id, f"LLM 退出摘要 {view.id}")
+
+        monkeypatch.setattr("MOSS.ghosts.lynn.LynnReflector", _FakeReflector)
+        monkeypatch.setenv("LYNN_MEMORY_REFLECTION", "1")
+
+        m = _memory(tmp_path)
+        ghost = _ghost(m)
+        assert ghost._reflector is not None
+        async with ghost:
+            # 会话中产生的帧（非 enter 前遗留）→ 由 exit 收尾压缩，验证 T6 反射落地。
+            m.remember(_moment("帧0", "x"))
+            m.remember(_moment("帧1", "x"))
+        commits = m.branch.log()
+        assert len(commits) == 1
+        assert reflected == [commits[0].id]  # 末 commit 已交反思循环
+        notes = m._memento.show(commits[0].id).notes
+        assert notes[-1].by == "memento-reflection"
+        assert "LLM 退出摘要" in notes[-1].title
+
+
+# ── 启动追赶压缩（T7）────────────────────────────────
+
+
+class TestStartupCatchUpCompaction:
+    async def _enter(self, m):
+        """显式 enter（不 exit），隔离 __aenter__ 的追赶压缩行为。"""
+        ghost = _ghost(m)
+        await ghost.__aenter__()
+        return ghost
+
+    @pytest.mark.asyncio
+    async def test_startup_compacts_leftover_staging(self, tmp_path):
+        # 模拟崩溃残留：staging 有帧但没跑过 exit 收尾。
+        m = _memory(tmp_path)
+        for i in range(3):
+            m.remember(_moment(f"帧{i}", "x"))
+        ghost = await self._enter(m)
+        try:
+            assert m.branch.staging() == []  # 启动追赶已全量机械冻结
+            commits = m.branch.log()
+            assert len(commits) == 1
+            assert commits[0].note.kind() == "mechanical"
+            assert len(m._memento.show(commits[0].id).moments) == 3
+        finally:
+            await ghost.__aexit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_startup_noop_when_staging_empty(self, tmp_path):
+        m = _memory(tmp_path)
+        ghost = await self._enter(m)
+        try:
+            assert m.branch.staging() == []
+            assert m.branch.log() == []  # 无遗留 staging → 不产生多余 commit
+        finally:
+            await ghost.__aexit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_startup_compaction_failure_is_best_effort(self, tmp_path, monkeypatch):
+        m = _memory(tmp_path)
+        m.remember(_moment("帧", "x"))
+
+        def _boom(*args, **kwargs):
+            raise OSError("simulated compaction failure")
+
+        monkeypatch.setattr(m, "compact", _boom)
+        ghost = await self._enter(m)  # 追赶失败不阻塞启动
+        try:
+            assert len(m.branch.staging()) == 1  # 未冻结，留给下次启动再追赶
+        finally:
+            await ghost.__aexit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_startup_catchup_commit_scheduled_for_reflection(self, tmp_path, monkeypatch):
+        reflected: list[str] = []
+
+        class _FakeReflector:
+            startup_limit = 8
+
+            async def reflect(self, memory, view):
+                reflected.append(view.id)
+                return memory.apply_reflection(view.id, f"LLM 启动追赶摘要 {view.id}")
+
+        monkeypatch.setattr("MOSS.ghosts.lynn.LynnReflector", _FakeReflector)
+        monkeypatch.setenv("LYNN_MEMORY_REFLECTION", "1")
+
+        m = _memory(tmp_path)
+        m.remember(_moment("帧0", "x"))
+        m.remember(_moment("帧1", "x"))
+        ghost = await self._enter(m)
+        try:
+            assert ghost._reflector is not None
+            if ghost._reflection_tasks:
+                await asyncio.gather(*list(ghost._reflection_tasks), return_exceptions=True)
+            commits = m.branch.log()
+            assert len(commits) == 1
+            assert reflected == [commits[0].id]  # 追赶 commit 已交反思循环
+            notes = m._memento.show(commits[0].id).notes
+            assert notes[-1].by == "memento-reflection"
+            assert "LLM 启动追赶摘要" in notes[-1].title
+        finally:
+            await ghost.__aexit__(None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_reopen_strips_frozen_ids_from_staging(self, tmp_path):
+        # 崩溃窗口：boundary commit 冻结前缀后、清空 staging 前崩溃，staging.jsonl
+        # 仍是全量（含已冻结 id）。重启后 _recover 把已冻结 id 剔除，追赶压缩
+        # 不会重复冻结（T7/K5）。
+        m = _memory(tmp_path)
+        for i in range(4):
+            m.remember(_moment(f"帧{i}", "x"))
+        staged = m.branch.staging()
+        view = m.compact(boundary_moment_id=staged[1].id)  # 冻结 帧0,帧1
+        assert [r.id for r in m.branch.staging()] == [staged[2].id, staged[3].id]
+        # 模拟崩溃窗口：把全量 staging 原样写回（ref 已指向新 commit）。
+        lines = [
+            json.dumps({"t": "moment", **r.model_dump(mode="json")}, ensure_ascii=False)
+            for r in staged
+        ]
+        m._memento._staging_path("main").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+        # 重启：get_line 触发 _recover，剔除已冻结 id。
+        m2 = _memory(tmp_path)
+        assert [r.id for r in m2.branch.staging()] == [staged[2].id, staged[3].id]
+        # 追赶压缩不重复冻结：帧0,帧1 只在一个 commit 里出现一次。
+        m2.compact()
+        commits = m2.branch.log()
+        assert len(commits) == 2  # 原 boundary + 追赶
+        frozen_ids = [
+            r.id for commit in commits for r in m2._memento.show(commit.id).moments
+        ]
+        for expected in staged:
+            assert frozen_ids.count(expected.id) == 1
+
+
 # ── channel 命令面 ────────────────────────────────────
 
 
@@ -367,13 +856,11 @@ class TestMementoChannelSurface:
             assert meta.visible is False, name
             assert meta.always_observe is False, name
 
-    def test_memory_discipline_injected_only_for_memento(self, tmp_path, monkeypatch):
+    def test_memory_discipline_injected(self, tmp_path):
         m = _memory(tmp_path)
         ghost = _ghost(m)
         prompt = ghost.system_prompt()
         assert "memory:recall" in prompt and "记忆纪律" in prompt
-        monkeypatch.setenv("LYNN_MEMORY_BACKEND", "legacy")
-        assert "memory:recall" not in ghost.system_prompt()
 
 
 # ── reflection thinking 配置 ───────────────────────────
