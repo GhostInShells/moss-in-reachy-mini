@@ -1,6 +1,6 @@
 ---
 arguments: ''
-description: 'ASR consumer — 一个进程内按 listener.yml ambient_channel 跑识别 pipeline(共享一份 ECAPA 声纹)，audio → ASR (volcengine|funasr) → SpeechTopic + HearingSignal'
+description: '语音识别'
 executable: uv
 respawn: false
 script: main.py
