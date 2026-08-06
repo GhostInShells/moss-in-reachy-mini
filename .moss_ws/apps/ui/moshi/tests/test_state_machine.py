@@ -239,20 +239,37 @@ async def test_authoring_context_has_overview_detail_and_editable(tmp_path):
         assert "一行大纲" in ctx
         # 当前章节正文
         assert "单章正文MARK_DETAIL" in ctx
-        # 可编辑文件清单
-        assert "可编辑文件" in ctx
+        # channel 级共享的文件清单（所有状态可见）
+        assert "【课程文件】" in ctx
         assert "01-all.md" in ctx
 
 
 @pytest.mark.asyncio
-async def test_narrating_context_has_overview_and_detail(tmp_path):
+@pytest.mark.parametrize("state_name", ["narrating", "following"])
+async def test_lecture_context_has_file_map_no_chapter_body(tmp_path, state_name):
+    # D4/T1：narrating/following 不再 pin 章节正文；
+    # 课程数据不常驻 context——load_course 的 observe 已把 COURSE.md 放进 history；
+    # channel 级文件清单（全量绝对路径）给出当前章路径供按需 file_editor:view。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:switch_state name="narrating"/>')
+        await h.run(f'<moshi:switch_state name="{state_name}"/>')
         ctx = await h.context_text()
-        assert "DISCIPLINE_NARRATING" in ctx
-        assert "【当前剧本】" in ctx  # 概况
-        assert "单章正文MARK_DETAIL" in ctx  # 详文留槽
+        assert f"DISCIPLINE_{state_name.upper()}" in ctx
+        assert "【当前剧本】" not in ctx  # 概况不 pin——课程数据经 observe 进 history
+        assert "【课程文件】" in ctx  # channel 级共享清单
+        assert "01-all.md" in ctx  # 当前章路径在
+        assert "单章正文MARK_DETAIL" not in ctx  # 正文不在 context
+
+
+@pytest.mark.asyncio
+async def test_load_course_observe_returns_course_meta(tmp_path):
+    # 课程数据随 observe 进 history：COURSE.md 原文（frontmatter + 大纲 body）+ 当前章提示
+    async with moshi_harness(tmp_path) as h:
+        res = await h.result('<moshi:load_course name="show"/>')
+        assert "已加载「show」" in res
+        assert "当前章：第1章" in res
+        assert "【COURSE.md 全文】" in res
+        assert "一行大纲" in res  # COURSE.md body 在 observe 里
 
 
 
@@ -278,11 +295,14 @@ async def test_switch_unknown_state_reports_not_found(tmp_path):
 @pytest.mark.asyncio
 async def test_plot_slot_survives_state_switch(tmp_path):
     async with moshi_harness(tmp_path) as h:
-        # authoring 态加载 → 切 narrating，详文仍在（course/current_id 闭包共享）
+        # authoring 态加载 → 切 narrating，剧情槽仍在（course/current_id 闭包共享）；
+        # 通道级文件清单随之可见，但章节正文不再随切态注入。
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
         await h.run('<moshi:switch_state name="narrating"/>')
-        assert "单章正文MARK_DETAIL" in await h.context_text()
+        ctx = await h.context_text()
+        assert "01-all.md" in ctx  # 剧情槽存活：文件清单随课程加载出现
+        assert "单章正文MARK_DETAIL" not in ctx  # 正文不注入
 
 
 # ── 状态铭文（人面观测点）───────────────────────────────────────────────────
@@ -325,14 +345,14 @@ async def test_glyph_two_axes_compose(tmp_path):
         assert h.window.glyphs[-1] == ("AI 讲", title)
 
 
-# ── 可编辑文件清单（绝对路径）──────────────────────────────────────────────
+# ── channel 级共享文件清单（绝对路径）──────────────────────────────────────
 
 
 @pytest.mark.asyncio
 async def test_editable_manifest_absolute_paths(tmp_path):
     # K3/K6：COURSE.md 与章节都以绝对路径列出，喂 file_editor 命令的 path 参数
     # （file_editor 拒相对路径）。COURSE.md 的 body 是备课主内容，纳入清单；
-    # frontmatter 风险与章节对等，无 precheck 护栏。
+    # frontmatter 风险与章节对等，无 precheck 护栏。channel 级共享，所有状态可见。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')

@@ -81,6 +81,7 @@ class Moshi:
 
         # ── context ────────────────────────────────────────────────────────
         channel.build.context_messages(self._context_messages)
+        channel.build.context_messages(self._file_map)
 
         default_state.context_messages(self._default_ctx)
         authoring_state.context_messages(self._authoring_ctx)
@@ -234,30 +235,33 @@ class Moshi:
             return "◇"
         return "✎"
 
-    def _editable_manifest(self) -> Message:
-        # K3/K6：绝对路径喂 file_editor 的 path 参数（相对路径直接报错）。
-        # COURSE.md 纳入清单——body（大纲/素材索引/音色/表演提示）是备课主内容；
-        # frontmatter 风险与章节对等，无 precheck 护栏（K6 拍板）。
-        # K8：每轮从磁盘重读，章节增删后清单即时反映。
+    def _read_course_meta(self, name: str) -> str:
+        # COURSE.md 原文（frontmatter + body）——随 load_course/create_course 的 observe 进 history。
+        # 物理路径与文件清单给 file_editor:view 的一致（不走 storage 的 _meta 虚拟编码）。
+        path = self._course_storage.course_dir(name) / COURSE_META_FILENAME
+        try:
+            return path.read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    async def _file_map(self) -> list[Message]:
+        # channel 级共享：所有状态都能看到当前课程的路径清单（正文按需 view，不 pin）。
+        # 绝对路径喂 file_editor 的 path 参数（相对路径直接报错）；K8 每轮磁盘重读。
         course = self._fresh_course()
         if not course:
-            return Message.new("moshi_editable").with_content("（未加载课程）")
+            return []
         course_dir = self._course_storage.course_dir(course.course.name)
         lines = [f"  {course_dir / COURSE_META_FILENAME}  ← 课程元数据（大纲/素材索引/角色音色/表演提示）"]
         for pos, ch in enumerate(course.chapters, start=1):
             path = course_dir / f"{ch.id}.md"
             lines.append(f"  {path}  ← 第{pos}章「{ch.title}」")
-        return Message.new("moshi_editable").with_content(
-            "【可编辑文件】(file_editor 命令的 path 参数用绝对路径)\n" + "\n".join(lines)
-        )
+        header = "【课程文件】(正文可按需用 file_editor:view 读取，path 参数用绝对路径)\n"
+        return [Message.new("moshi_file_map").with_content(header + "\n".join(lines))]
 
-    async def _lecture_ctx(self, state_name: str, with_detail: bool) -> list[Message]:
-        msgs = [self._state_discipline(state_name)]
-        if self.current_course:
-            msgs.append(await self._overview())
-            if with_detail and (d := await self._detail()) is not None:
-                msgs.append(d)
-        return msgs
+    async def _lecture_ctx(self, state_name: str) -> list[Message]:
+        # 课程数据不常驻 context：load_course 的 observe 已把 COURSE.md 放进 history，
+        # 丢失后可用 file_editor:view 重拉；章节正文按需 view。这里只留纪律。
+        return [self._state_discipline(state_name)]
 
     # ── context ────────────────────────────────────────────────────────────
 
@@ -295,7 +299,6 @@ class Moshi:
                 msgs.append(idx)
             if (d := await self._detail()) is not None:
                 msgs.append(d)
-            msgs.append(self._editable_manifest())
         else:
             msgs.append(Message.new("moshi_warning").with_content(
                 "⚠️ 当前未加载课程。你对这门课一无所知——不要根据课程名凭训练数据"
@@ -305,10 +308,10 @@ class Moshi:
         return msgs
 
     async def _narrating_ctx(self) -> list[Message]:
-        return await self._lecture_ctx("narrating", True)
+        return await self._lecture_ctx("narrating")
 
     async def _following_ctx(self) -> list[Message]:
-        return await self._lecture_ctx("following", True)
+        return await self._lecture_ctx("following")
 
     # ── 命令 ───────────────────────────────────────────────────────────────
 
@@ -316,6 +319,9 @@ class Moshi:
         """
         加载指定课程到剧情槽。只在用户明确说出课程名时调用。
         不推断、不自动选——即使课程列表只有一门课，用户没指名就不调。
+
+        课程数据（COURSE.md 全文）随 observe 进 history，不常驻 context：
+        被压缩丢失后用 file_editor:view 重拉；章节正文按需 view。
 
         :param name: 可用课程列表中的课程名。
         """
@@ -328,9 +334,17 @@ class Moshi:
         await self._refresh_course()  # 切课：从磁盘重读，反映外部章节变更
         if self.current_course is None:
             return Observe.new(f"课程「{name}」已不存在（可能已被删除）。")
-        chaps = " → ".join(ch.id for ch in self.current_course.chapters)
+        if self.current_chapter:
+            chap_hint = (
+                f"当前章：第{self._chapter_pos(self.current_chapter)}章「{self.current_chapter.title}」。"
+                "章节正文按需用 file_editor:view 读取（path 见【课程文件】）。"
+            )
+        else:
+            chap_hint = "课程无章节。"
+        meta_content = self._read_course_meta(name)
         return Observe.new(
-            f"已加载「{self.current_course.course.name}」（{len(self.current_course.chapters)}章：{chaps}）。"
+            f"已加载「{self.current_course.course.name}」。{chap_hint}\n\n"
+            f"【COURSE.md 全文】\n{meta_content}"
         )
 
     async def create_course(self, name: str, description: str = "") -> Observe:
@@ -348,8 +362,10 @@ class Moshi:
             return Observe.new(f"课程「{name}」建课落盘成功，但扫描索引失败，请检查 COURSE.md。")
         self.current_chapter = self.current_course.chapters[0] if self.current_course.chapters else None
         self._refresh_glyph()
+        meta_content = self._read_course_meta(name)
         return Observe.new(
             f"已建课「{name}」并加载（{len(self.current_course.chapters)}章）。"
+            f"\n\n【COURSE.md 全文】\n{meta_content}"
         )
 
     async def create_chapter(self, name: str, description: str) -> Observe:
