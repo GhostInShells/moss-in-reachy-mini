@@ -6,6 +6,7 @@ PyCommand 因此推导出 _is_dynamic_itf=True，say 进 <moss_dynamic>。这里
 实时声音状态改走 get_context_messages() 留在 <moss_dynamic> 的 <context> 里。
 """
 import json
+import os
 
 from ghoshell_moss.contracts.speech import SpeechStream, TTSSpeech
 from ghoshell_moss.core.concepts.command import PyCommand
@@ -18,13 +19,19 @@ def build_static_say_doc(tts) -> str:
 
     以框架 say_doc()（speech_module.py:91-110）为模板，删掉「当前声音状态/当前音色」
     两行动态行；voice_schema / tones 是静态配置，构建时取一次。
+    首行随 LYNN_SILENT_BARE_TEXT 切换（默认静默：「必须用 <say>」；设 "0" 时裸文本直接说话，say 可省略）。
     """
     info = tts.get_info()
     voice_schema_str = json.dumps(info.voice_schema, ensure_ascii=False, indent=0)
     tone_descriptions = [f"`{tone}`: {description}" for tone, description in info.tones.items()]
     tone_descriptions_str = ";".join(tone_descriptions)
+    first_line = (
+        "使用指定的声音状态说话. 要发声必须用 <say>, 标签外文字不会被念出来. \n"
+        if os.environ.get("LYNN_SILENT_BARE_TEXT", "1") != "0"
+        else "使用指定的声音状态说话. 当它在 __main__ channel 时, 默认可以省略. \n"
+    )
     return (
-        f"使用指定的声音状态说话. 当它在 __main__ channel 时, 默认可以省略. \n"
+        first_line +
         f":param voice: 声音的速度, 音调等. json 结构, json schema 是 {voice_schema_str}\n "
         f"  使用 CTML 调用时, voice 必须是 JSON 字符串, 例如: voice:dict=\"{{'speed': 1.0, 'pitch': 'high'}}\"\n"
         f":param as_default: 将本轮设置的声音状态变成默认.\n"
