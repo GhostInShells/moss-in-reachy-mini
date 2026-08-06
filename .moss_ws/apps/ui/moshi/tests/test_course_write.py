@@ -2,8 +2,8 @@
 
 不 mock 内部状态——storage 构造在真目录上，建课→扫→读全走真实文件系统，
 覆盖写前预检、脚手架建课、资源级 put/delete、locator 回读。逐字编辑机制
-（SEARCH/REPLACE 解析、命中报错、read/write/edit）已下放通用 editor channel，
-在 host 侧 tests/framework_channels/test_editor.py 覆盖。
+已下放通用 editor channel（file_editor 五动词契约），在 host 侧
+tests/framework_channels/test_editor_contract.py / test_editor_channel.py 覆盖。
 """
 
 from pathlib import Path

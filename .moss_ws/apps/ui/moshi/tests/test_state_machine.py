@@ -208,19 +208,6 @@ async def test_default_context_has_course_list_no_discipline_line(tmp_path):
 # ── 切态：命令随状态并入/移出 ────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_authoring_state_has_edit_file(tmp_path):
-    # authoring 态有 edit_file（内建在 moshi channel），pin/unpin 不再需要。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        assert await h.state() == "authoring"
-        cmds = await h.commands()
-        assert "edit_file" in cmds
-        assert "create_course" in cmds
-        assert "load_course" in cmds
-        assert "next_chapter" not in cmds
-
-
-@pytest.mark.asyncio
 async def test_narrating_chapter_commands_visible_for_single_chapter(tmp_path):
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
@@ -242,7 +229,7 @@ async def test_narrating_multi_chapter_shows_chapter_commands(tmp_path):
 @pytest.mark.asyncio
 async def test_authoring_context_has_overview_detail_and_editable(tmp_path):
     # authoring context 注入行为纪律 + 课程概况 + 章节正文 + 可编辑文件清单。
-    # context 即磁盘最新内容，SEARCH 段从中逐字复制。
+    # context 即磁盘最新内容，编辑目标从清单（绝对路径）中逐字取。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
@@ -338,354 +325,71 @@ async def test_glyph_two_axes_compose(tmp_path):
         assert h.window.glyphs[-1] == ("AI 讲", title)
 
 
-# ── edit_file 命令 ──────────────────────────────────────────────────────────
+# ── 可编辑文件清单（绝对路径）──────────────────────────────────────────────
+
 
 @pytest.mark.asyncio
-async def test_edit_file_in_authoring_writes_to_disk(tmp_path):
-    # edit_file 在 authoring 态可调用，写后刷新 storage + course 闭包，返回成功回执。
+async def test_editable_manifest_absolute_paths(tmp_path):
+    # K3/K6：COURSE.md 与章节都以绝对路径列出，喂 file_editor 命令的 path 参数
+    # （file_editor 拒相对路径）。COURSE.md 的 body 是备课主内容，纳入清单；
+    # frontmatter 风险与章节对等，无 precheck 护栏。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        result = await h.result(
-            '<moshi:edit_file name="01-all.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\n单章正文MARK_DETAIL\n=======\n单章正文UPDATED\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        assert "✅ 已写入 01-all.md" in result
-        assert "## 大纲行标题" in result
-        # context 写后已刷新
         ctx = await h.context_text()
-        assert "单章正文UPDATED" in ctx
+        # 引导模型走 file_editor 命令
+        assert "file_editor" in ctx
+        # COURSE.md 与章节都以绝对路径出现
+        assert str(tmp_path / "moshi_courses" / "show" / "COURSE.md") in ctx
+        assert str(tmp_path / "moshi_courses" / "show" / "01-all.md") in ctx
+
+
+# ── K8: context 每轮磁盘重读（外部 file_editor 编辑后最新投影）──────────────
+
+
+@pytest.mark.asyncio
+async def test_context_refreshes_after_external_chapter_edit(tmp_path):
+    # K8：file_editor 在 host 进程编辑课程文件，moshi 没有写后钩子。
+    # 每轮 context 从磁盘重读——下一轮注入的 detail 是磁盘最新投影。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        assert "单章正文MARK_DETAIL" in await h.context_text()
+        # 模拟外部 file_editor 改写章节文件
+        chap = tmp_path / "moshi_courses" / "show" / "01-all.md"
+        chap.write_text("# all\n\n## 大纲行标题\n\n外部改写的新章节正文\n", encoding="utf-8")
+        ctx = await h.context_text()
+        assert "外部改写的新章节正文" in ctx
         assert "单章正文MARK_DETAIL" not in ctx
 
 
 @pytest.mark.asyncio
-async def test_edit_file_not_visible_outside_authoring(tmp_path):
-    # edit_file 仅挂 authoring 态，其他态不可见。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:switch_state name="narrating"/>')
-        assert "edit_file" not in await h.commands()
-
-
-@pytest.mark.asyncio
-async def test_edit_file_no_course_rejected(tmp_path):
-    # 未加载课程时 edit_file 被 _course_file 拦下。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        result = await h.result(
-            '<moshi:edit_file name="01-all.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\ntext\n=======\nnew\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        assert "未加载课程" in result
-
-
-@pytest.mark.asyncio
-async def test_edit_file_path_traversal_rejected(tmp_path):
-    # 路径穿越被 _course_file relative_to 防护。
+async def test_context_refreshes_after_external_course_edit(tmp_path):
+    # K8：COURSE.md 的 body（大纲）同样每轮重读——外部改写后 overview 即时反映。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        result = await h.result(
-            '<moshi:edit_file name="../escape.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\ntext\n=======\nnew\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        assert "越界" in result
-
-
-@pytest.mark.asyncio
-async def test_edit_file_zero_match_reports_error(tmp_path):
-    # SEARCH 段 0 匹配时返回指引信息，不修改文件。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        result = await h.result(
-            '<moshi:edit_file name="01-all.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\n不存在的文本\n=======\nnew\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        assert "0 处" in result
-        assert "read_file" in result
-
-
-# ── read_file 命令 ──────────────────────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_read_file_returns_file_content(tmp_path):
-    """read_file 返回文件完整内容，可供 SEARCH 逐字复制。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        result = await h.result('<moshi:read_file name="01-all.md"/>')
-        assert "单章正文MARK_DETAIL" in result
-
-
-@pytest.mark.asyncio
-async def test_read_file_not_visible_outside_authoring(tmp_path):
-    """read_file 仅在 authoring 态可见。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:switch_state name="narrating"/>')
-        assert "read_file" not in await h.commands()
-
-
-@pytest.mark.asyncio
-async def test_read_file_no_course_rejected(tmp_path):
-    """未加载课程时 read_file 被 _course_file 拦下。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        result = await h.result('<moshi:read_file name="01-all.md"/>')
-        assert "未加载课程" in result
-
-
-@pytest.mark.asyncio
-async def test_read_file_path_traversal_rejected(tmp_path):
-    """路径穿越被 _course_file relative_to 防护。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        result = await h.result('<moshi:read_file name="../escape.md"/>')
-        assert "越界" in result
-
-
-# ── extend_file 命令 ──────────────────────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_extend_file_in_authoring_appends_to_disk(tmp_path):
-    """extend_file 在 authoring 态可调用，末尾追加后 context 刷新，返回成功回执。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        result = await h.result('<moshi:extend_file name="01-all.md">APPENDED</moshi:extend_file>')
-        assert "✅ 已追加到 01-all.md" in result
-        ctx = await h.context_text()
-        assert "APPENDED" in ctx
-
-
-@pytest.mark.asyncio
-async def test_extend_file_not_visible_outside_authoring(tmp_path):
-    """extend_file 仅在 authoring 态可见。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:switch_state name="narrating"/>')
-        assert "extend_file" not in await h.commands()
-
-
-@pytest.mark.asyncio
-async def test_extend_file_no_course_rejected(tmp_path):
-    """未加载课程时 extend_file 返回错误。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        result = await h.result('<moshi:extend_file name="01-all.md">X</moshi:extend_file>')
-        assert "未加载课程" in result
-
-
-# ── write_file 命令 ──────────────────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_write_file_overwrites_content(tmp_path):
-    """write_file 整写覆盖文件，写后 context 刷新，返回成功回执。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        result = await h.result('<moshi:write_file name="01-all.md">FULL OVERWRITE</moshi:write_file>')
-        assert "✅ 已整写 01-all.md" in result
-        ctx = await h.context_text()
-        assert "FULL OVERWRITE" in ctx
-        assert "单章正文MARK_DETAIL" not in ctx
-
-
-@pytest.mark.asyncio
-async def test_write_file_write_without_read_succeeds(tmp_path):
-    """write_file 不加乐观锁，未 read 直接写放行。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:write_file name="01-all.md">NO LOCK</moshi:write_file>')
-        ctx = await h.context_text()
-        assert "NO LOCK" in ctx
-
-
-# ── COURSE.md 课程元数据编辑 ──────────────────────────────────────────────
-
-
-@pytest.mark.asyncio
-async def test_editable_manifest_includes_course_meta(tmp_path):
-    # AC#1：<moshi_editable> 清单含 COURSE.md 条目，标注"课程元数据"。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        ctx = await h.context_text()
-        assert "COURSE.md" in ctx
-        assert "课程元数据" in ctx
-
-
-@pytest.mark.asyncio
-async def test_edit_course_meta_searches_from_overview_body(tmp_path):
-    # AC#2 + AC#3：SEARCH 从 <moshi_overview> 正文（素材索引表一行）逐字复制能一次
-    # 命中落盘；写后 context 的 <moshi_overview> 刷新显示改动内容（storage 重扫生效）。
-    async with moshi_harness(
-        tmp_path, meta_body=_META_WITH_MATERIALS.format(desc="单章课程")
-    ) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        # overview 正文含素材索引表行（【当前剧本】合成头在文件之外，不进 SEARCH）
-        ctx = await h.context_text()
-        assert "pil-image://materials/leaf.jpg" in ctx
-        result = await h.result(
-            '<moshi:edit_file name="COURSE.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\n"
-            "| 叶子图 | pil-image://materials/leaf.jpg | 开场主视觉 |\n"
-            "=======\n"
-            "| 叶子图 | pil-image://materials/leaf.jpg | 开场主视觉 · 已定稿 |\n"
-            ">>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        assert "✅ 已写入 COURSE.md" in result
-        # 磁盘已落盘
-        disk = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
-        assert "开场主视觉 · 已定稿" in disk
-        # 写后 context 刷新（<moshi_overview> 重扫生效）
-        ctx2 = await h.context_text()
-        assert "开场主视觉 · 已定稿" in ctx2
-
-
-@pytest.mark.asyncio
-async def test_read_course_meta_returns_full_content(tmp_path):
-    # AC#1：read_file 接受 COURSE.md，返回含 frontmatter 的全文供 SEARCH 逐字复制。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        result = await h.result('<moshi:read_file name="COURSE.md"/>')
-        assert "description: 单章课程" in result
-        assert "一行大纲" in result
-
-
-@pytest.mark.asyncio
-async def test_edit_course_meta_corrupt_frontmatter_rejected(tmp_path):
-    # AC#5：COURSE.md 写盘被预检拦下——REPLACE 把 frontmatter 改成坏 YAML 时拒写且报错明确。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        before = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
-        result = await h.result(
-            '<moshi:edit_file name="COURSE.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\n"
-            "description: 单章课程\n"
-            "=======\n"
-            "description: : :\n"
-            ">>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        assert "未修改" in result
-        assert "frontmatter" in result
-        # 磁盘未变
-        after = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
-        assert after == before
-
-
-@pytest.mark.asyncio
-async def test_write_course_meta_empty_description_rejected(tmp_path):
-    # AC#5：整写 COURSE.md 缺 description 被预检拒写且报错明确，磁盘不变。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        before = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
-        result = await h.result(
-            '<moshi:write_file name="COURSE.md">'
-            "<![CDATA[\n---\ntitle: x\n---\nbody\n]]>"
-            "</moshi:write_file>"
-        )
-        assert "未修改" in result
-        assert "description" in result
-        after = (tmp_path / "moshi_courses" / "show" / "COURSE.md").read_text(encoding="utf-8")
-        assert after == before
-
-
-@pytest.mark.asyncio
-async def test_write_course_meta_with_description_succeeds(tmp_path):
-    # 整写 COURSE.md 保留非空 description → 预检放行，落盘并刷新 overview。
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        result = await h.result(
-            '<moshi:write_file name="COURSE.md">'
-            "<![CDATA[\n---\ndescription: 整写课程\n---\n\n## 大纲\n\n整写大纲\n]]>"
-            "</moshi:write_file>"
-        )
-        assert "✅ 已整写 COURSE.md" in result
-        ctx = await h.context_text()
-        assert "整写大纲" in ctx
-
-
-# ── 乐观锁 ───────────────────────────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_edit_file_stale_rejected(tmp_path):
-    """read 后外部修改 → edit 抛 StaleFileError。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:read_file name="01-all.md"/>')
-        # 外部直接修改磁盘
-        f = tmp_path / "moshi_courses" / "show" / "01-all.md"
-        f.write_text("EXTERNALLY MODIFIED", encoding="utf-8")
-        result = await h.result(
-            '<moshi:edit_file name="01-all.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\n单章正文MARK_DETAIL\n=======\nNEW\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        assert "外部修改" in result
-
-
-@pytest.mark.asyncio
-async def test_extend_file_stale_rejected(tmp_path):
-    """read 后外部修改 → extend_file 抛 StaleFileError。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:read_file name="01-all.md"/>')
-        f = tmp_path / "moshi_courses" / "show" / "01-all.md"
-        f.write_text("EXTERNALLY MODIFIED", encoding="utf-8")
-        result = await h.result('<moshi:extend_file name="01-all.md">X</moshi:extend_file>')
-        assert "外部修改" in result
-
-
-@pytest.mark.asyncio
-async def test_edit_without_read_succeeds(tmp_path):
-    """未 read 直接 edit 放行（乐观锁不拦）。"""
-    async with moshi_harness(tmp_path) as h:
-        await h.run('<moshi:switch_state name="authoring"/>')
-        await h.run('<moshi:load_course name="show"/>')
-        await h.run(
-            '<moshi:edit_file name="01-all.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\n单章正文MARK_DETAIL\n=======\nNEW\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
+        assert "一行大纲" in await h.context_text()
+        meta_file = tmp_path / "moshi_courses" / "show" / "COURSE.md"
+        meta_file.write_text(
+            "---\ndescription: 外部改写\n---\n\n## 大纲\n\n外部改写的新大纲\n",
+            encoding="utf-8",
         )
         ctx = await h.context_text()
-        assert "NEW" in ctx
+        assert "外部改写的新大纲" in ctx
+        assert "一行大纲" not in ctx
 
 
 @pytest.mark.asyncio
-async def test_consecutive_edits_succeed(tmp_path):
-    """read 后连续 edit 不触发乐观锁（写成功更新 mtime）。"""
+async def test_next_chapter_sees_externally_added_chapter(tmp_path):
+    # 切章前 _refresh_course 从磁盘重读：外部新增章节文件后，next_chapter 推进到新章，
+    # 且下一轮 context 注入新章正文。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
-        await h.run('<moshi:read_file name="01-all.md"/>')
-        # 第一次 edit
-        await h.run(
-            '<moshi:edit_file name="01-all.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\n单章正文MARK_DETAIL\n=======\nFIRST\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
+        assert "next_chapter" in await h.commands()
+        (tmp_path / "moshi_courses" / "show" / "02-b.md").write_text(
+            "# b\n\n## s2\n\n外部新增的第二章正文\n", encoding="utf-8"
         )
-        # 第二次 edit（无中间 read）——应成功，context 含 SECOND
-        await h.run(
-            '<moshi:edit_file name="01-all.md">'
-            "<![CDATA[\n<<<<<<< SEARCH\nFIRST\n=======\nSECOND\n>>>>>>> REPLACE\n]]>"
-            "</moshi:edit_file>"
-        )
-        ctx = await h.context_text()
-        assert "SECOND" in ctx
+        await h.run('<moshi:next_chapter />')
+        assert "外部新增的第二章正文" in await h.context_text()

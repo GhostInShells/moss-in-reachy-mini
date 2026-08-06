@@ -32,8 +32,6 @@ from ghoshell_moss.contracts.resource import (
 )
 from ghoshell_container import IoCContainer, INSTANCE
 
-from framework.channels.text_edit import FileEditError
-
 # 课程级元信息的物理文件名（path token `_meta` 映射到它）。
 COURSE_META_FILENAME = "COURSE.md"
 
@@ -44,8 +42,13 @@ __all__ = [
     "CourseResourceItem",
     "CourseResourceStorage",
     "CourseResourceStorageMeta",
+    "FileEditError",
     "precheck_content",
 ]
+
+
+class FileEditError(Exception):
+    """文件编辑校验失败。message 面向 AI，channel 层直接转 Observe 报错。"""
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
@@ -64,7 +67,7 @@ def _decode_path(path: str) -> tuple[str, str]:
     return course_name, filename
 
 
-# ── 写通道：预检（course 领域规则，非通用；通用机制见 channels.text_edit）──────
+# ── 写通道：预检（course 领域规则，非通用；逐字编辑机制已下放通用 editor channel）──────
 
 def precheck_content(filename: str, content: str) -> None:
     """写前预检：落盘前在内存里校验，不过则抛 FileEditError（拒写）。
@@ -403,7 +406,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             raise FileEditError(f"课程 '{course_name}' 不存在。请先 create_course。")
         existing = list(course_dir.glob(f"[0-9]*-{name}.md"))
         if existing:
-            raise FileEditError(f"章节 '{name}' 已存在（{existing[0].name}），请用 edit_file 修改而非重复创建。")
+            raise FileEditError(f"章节 '{name}' 已存在（{existing[0].name}），请直接编辑该章节文件而非重复创建。")
         next_order = len(list(course_dir.glob("0*.md"))) + 1
         filename = f"0{next_order}-{name}.md"
         target = course_dir / filename
@@ -417,6 +420,24 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
 
     def course_dir(self, name: str) -> Path:
         return self._root / name
+
+    def read_course(self, name: str) -> CourseResourceInfo | None:
+        """从磁盘重读单门课程（不写缓存索引）。
+
+        K8：moshi 每轮 context 重读当前课程，保证外部 file_editor 编辑后
+        overview/detail 是磁盘最新投影。课程目录不存在或解析失败返回 None。
+        """
+        course_dir = self._root / name
+        meta_file = course_dir / COURSE_META_FILENAME
+        if not course_dir.is_dir() or not meta_file.exists():
+            return None
+        try:
+            return self._parse_course(course_dir, meta_file)
+        except Exception:
+            logging.getLogger("moshi.course_storage").exception(
+                "重读课程失败: %s", name
+            )
+            return None
 
     # ── scan ─────────────────────────────────────────────────────────
 
@@ -454,8 +475,12 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         if not self._scanned:
             self.scan()
 
-    def _scan_course(self, course_dir: Path, meta_file: Path) -> None:
-        """扫描单个课程目录。"""
+    def _parse_course(self, course_dir: Path, meta_file: Path) -> CourseResourceInfo:
+        """纯解析单门课程（frontmatter + 章节），不写缓存索引。
+
+        供 _scan_course（scan 缓存路径）与 read_course（每轮最新投影）共用，
+        保证两条读取路径的解析结果一致。
+        """
         course_name = course_dir.name
         raw = meta_file.read_text()
         post = frontmatter.loads(raw)
@@ -486,8 +511,6 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             ch_description = ch_fm.get("description") or ""
             ch_status = ch_fm.get("status") or "in-progress"
 
-            ch_path = f"{course_name}/{ch_file.name}"
-
             chapter_metas.append(ChapterMeta(
                 id=ch_id,
                 title=ch_title,
@@ -495,18 +518,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
                 status=ch_status,
                 body=ch_body,
             ))
-            # 为 get(chapter_path) 兼容：注册轻量条目到 _by_path 和 _file_paths
-            self._by_path[ch_path] = CourseResourceInfo(
-                host=self._host,
-                path=ch_path,
-                description=f"第{pos}章「{ch_title}」",
-                course=CourseMeta(name=name),
-            )
-            self._file_paths[ch_path] = ch_file
 
         # 课程级 meta（章节已按文件名排序，消费方可直接遍历）
         meta_path = f"{course_name}/_meta"
-        course_info = CourseResourceInfo(
+        return CourseResourceInfo(
             host=self._host,
             path=meta_path,
             description=description,
@@ -518,6 +533,23 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             ),
             chapters=chapter_metas,
         )
+
+    def _scan_course(self, course_dir: Path, meta_file: Path) -> None:
+        """扫描单个课程目录（解析 + 写缓存索引）。"""
+        course_info = self._parse_course(course_dir, meta_file)
+        course_name = course_info.course.name
+        dir_name = course_dir.name
+        # 为 get(chapter_path) 兼容：注册轻量条目到 _by_path 和 _file_paths
+        for pos, ch in enumerate(course_info.chapters, start=1):
+            ch_path = f"{dir_name}/{ch.id}.md"
+            self._by_path[ch_path] = CourseResourceInfo(
+                host=self._host,
+                path=ch_path,
+                description=f"第{pos}章「{ch.title}」",
+                course=CourseMeta(name=course_name),
+            )
+            self._file_paths[ch_path] = course_dir / f"{ch.id}.md"
+        meta_path = f"{dir_name}/_meta"
         self._metas.append(course_info)
         self._by_path[meta_path] = course_info
         self._file_paths[meta_path] = meta_file

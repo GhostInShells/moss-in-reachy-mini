@@ -9,14 +9,11 @@ from ghoshell_moss.core.concepts.command import CommandTaskResult, Observe, PyCo
 from ghoshell_moss.contracts import Storage
 from ghoshell_moss.message import Message
 
-from framework.channels.text_edit import FileEditError, parse_search_replace_block
-from framework.file_editor import FileEditor, StaleFileError
 from framework.resources.course import (
     COURSE_META_FILENAME,
     ChapterMeta,
     CourseResourceInfo,
     CourseResourceStorage,
-    precheck_content,
 )
 from src.browse_channel import build_browse_channel
 
@@ -53,8 +50,6 @@ class Moshi:
         self.current_chapter: ChapterMeta | None = None
         self.available_courses: list[CourseResourceInfo] = []
         self.active_glyph: str = ""
-        self._editor_cache: FileEditor | None = None
-        self._editor_course_name: str | None = None
 
     # ── 生命周期 ────────────────────────────────────────────────────────────
 
@@ -97,10 +92,6 @@ class Moshi:
 
         authoring_state.command()(self.create_course)
         authoring_state.command()(self.create_chapter)
-        authoring_state.command()(self.edit_file)
-        authoring_state.command()(self.read_file)
-        authoring_state.command()(self.extend_file)
-        authoring_state.command()(self.write_file)
         authoring_state.command()(self.next_chapter)
         authoring_state.command()(self.jump_chapter)
 
@@ -155,18 +146,6 @@ class Moshi:
                 return idx
         return 0
 
-    @property
-    def _editor(self) -> FileEditor | None:
-        if not self.current_course:
-            self._editor_cache = None
-            self._editor_course_name = None
-            return None
-        name = self.current_course.course.name
-        if self._editor_course_name != name:
-            self._editor_cache = FileEditor(self._course_storage.course_dir(name))
-            self._editor_course_name = name
-        return self._editor_cache
-
     def _refresh_glyph(self) -> None:
         self._window.set_state_glyph(
             STATE_GLYPHS.get(self.active_glyph, ""),
@@ -194,35 +173,49 @@ class Moshi:
             self._read_state(name)
         )
 
-    async def _overview(self) -> Message:
+    def _fresh_course(self) -> CourseResourceInfo | None:
+        """K8：每轮从磁盘重读当前课程，保证 file_editor 外部编辑后 context 是最新投影。
+
+        课程目录不存在/解析失败时回退缓存（保持连续性，不让 context 凭空消失）。
+        """
         if not self.current_course:
+            return None
+        return self._course_storage.read_course(self.current_course.course.name) or self.current_course
+
+    async def _overview(self) -> Message:
+        course = self._fresh_course()
+        if not course:
             return Message.new("moshi_overview").with_content("（未加载课程）")
-        overview = f"【当前剧本】{self.current_course.course.name}\n"
-        if len(self.current_course.chapters) > 1:
+        overview = f"【当前剧本】{course.course.name}\n"
+        if len(course.chapters) > 1:
             chapters_summary = "\n".join(
-                f"  {self._chapter_pos(ch)}. {ch.title}" for ch in self.current_course.chapters
+                f"  {pos}. {ch.title}" for pos, ch in enumerate(course.chapters, start=1)
             )
             overview += f"【章节索引】\n{chapters_summary}\n"
-        overview += f"\n{self.current_course.course.body}"
+        overview += f"\n{course.course.body}"
         return Message.new("moshi_overview").with_content(overview)
 
     async def _detail(self) -> Message | None:
         if not self.current_chapter:
             return None
-        chap = self.current_chapter
+        course = self._fresh_course()
+        if not course:
+            return None
+        chap = course.get_chapter(self.current_chapter.id) or self.current_chapter
         body = chap.body
-        if len(self.current_course.chapters) == 1:
+        if len(course.chapters) == 1:
             detail = body.strip()
         else:
-            detail = f"第{self._chapter_pos(chap)}章「{chap.title}」\n\n{body.strip()}"
+            pos = next((i for i, c in enumerate(course.chapters, start=1) if c.id == chap.id), 0)
+            detail = f"第{pos}章「{chap.title}」\n\n{body.strip()}"
         return Message.new("moshi_chapter").with_content(detail)
 
     async def _chapters_index(self) -> Message | None:
-        if not self.current_course or len(self.current_course.chapters) <= 1:
+        course = self._fresh_course()
+        if not course or len(course.chapters) <= 1:
             return None
         lines = []
-        for ch in self.current_course.chapters:
-            pos = self._chapter_pos(ch)
+        for pos, ch in enumerate(course.chapters, start=1):
             glyph = self._status_glyph(ch.status)
             desc = ch.description or ""
             if desc:
@@ -242,47 +235,21 @@ class Moshi:
         return "✎"
 
     def _editable_manifest(self) -> Message:
-        lines = [f"  {COURSE_META_FILENAME}  ← 课程元数据（大纲/素材索引/角色音色/表演提示）"]
-        for ch in self.current_course.chapters:
-            fname = f"{ch.id}.md"
-            lines.append(f"  {fname}  ← 第{self._chapter_pos(ch)}章「{ch.title}」")
+        # K3/K6：绝对路径喂 file_editor 的 path 参数（相对路径直接报错）。
+        # COURSE.md 纳入清单——body（大纲/素材索引/音色/表演提示）是备课主内容；
+        # frontmatter 风险与章节对等，无 precheck 护栏（K6 拍板）。
+        # K8：每轮从磁盘重读，章节增删后清单即时反映。
+        course = self._fresh_course()
+        if not course:
+            return Message.new("moshi_editable").with_content("（未加载课程）")
+        course_dir = self._course_storage.course_dir(course.course.name)
+        lines = [f"  {course_dir / COURSE_META_FILENAME}  ← 课程元数据（大纲/素材索引/角色音色/表演提示）"]
+        for pos, ch in enumerate(course.chapters, start=1):
+            path = course_dir / f"{ch.id}.md"
+            lines.append(f"  {path}  ← 第{pos}章「{ch.title}」")
         return Message.new("moshi_editable").with_content(
-            "【可编辑文件】edit_file 时 name 参数填写文件名：\n" + "\n".join(lines)
+            "【可编辑文件】(file_editor 命令的 path 参数用绝对路径)\n" + "\n".join(lines)
         )
-
-    def _precheck_meta_write(self, name: str, text__: str, mode: str) -> None:
-        """COURSE.md 写前预检：frontmatter 损坏或 description 为空时拒写。
-
-        仅课程元数据承重文件做领域校验——正文章节由 <moshi_chapter> 纪律保证。
-        FileEditor 是通用编辑器、不承载 course 领域规则，预检收敛在命令层，
-        复用 framework.resources.course.precheck_content（资源 put 层同一套规则）。
-
-        三种写法的"写后内容"在内存里算出（不落盘；不经 FileEditor._last_read，
-        不污染现有乐观锁语义）：
-          edit:   当前磁盘内容.replace(SEARCH, REPLACE, 1)
-          extend: 当前磁盘内容 + 追加文本
-          write:  text__ 全文
-        """
-        if name != COURSE_META_FILENAME:
-            return
-        try:
-            current = (
-                self._course_storage.course_dir(self._course_name())
-                / COURSE_META_FILENAME
-            ).read_text(encoding="utf-8")
-        except OSError:
-            return  # 读盘失败放行，由 edit/append/write 本体报错
-        if mode == "edit":
-            try:
-                old_text, new_text = parse_search_replace_block(text__)
-            except FileEditError:
-                return  # 块解析失败由 edit 本体报错，预检放行
-            prospective = current.replace(old_text, new_text, 1)
-        elif mode == "extend":
-            prospective = current + text__
-        else:  # "write"
-            prospective = text__
-        precheck_content(name, prospective)
 
     async def _lecture_ctx(self, state_name: str, with_detail: bool) -> list[Message]:
         msgs = [self._state_discipline(state_name)]
@@ -358,7 +325,9 @@ class Moshi:
             return Observe.new(f"未知课程 '{name}'。可用：{opts}")
         self.current_course = match
         self.current_chapter = self.current_course.chapters[0] if self.current_course.chapters else None
-        self._refresh_glyph()
+        await self._refresh_course()  # 切课：从磁盘重读，反映外部章节变更
+        if self.current_course is None:
+            return Observe.new(f"课程「{name}」已不存在（可能已被删除）。")
         chaps = " → ".join(ch.id for ch in self.current_course.chapters)
         return Observe.new(
             f"已加载「{self.current_course.course.name}」（{len(self.current_course.chapters)}章：{chaps}）。"
@@ -367,7 +336,7 @@ class Moshi:
     async def create_course(self, name: str, description: str = "") -> Observe:
         """
         新建课程（脚手架建课：目录 + COURSE.md），落盘即自动加载。
-        建课不自动创建章节——进备课态后用 create_chapter 新建章节，再用 edit_file 编辑。
+        建课不自动创建章节——进备课态后用 create_chapter 新建章节，再经 file_editor 命令编辑正文。
 
         :param name: 课程名（磁盘目录名）。
         :param description: 可选的课程简介。
@@ -408,142 +377,13 @@ class Moshi:
             self.current_chapter = None
             self._refresh_glyph()
 
-    async def edit_file(self, name: str, *, text__) -> Observe:
-        """将屏上已确认的内容写入课程文件。
-
-        - 课程已加载（【当前课程】不是"无"），否则返回"未加载课程，无法定位文件"。
-        - name 在【可编辑文件】清单中（含 COURSE.md 课程元数据），否则返回"文件不存在"。
-        - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
-        - **默认直接调用，不需要先 read_file。** SEARCH 段从上下文正文逐字复制，
-          写后自动刷新——它是磁盘最新内容的投影：
-          - 章节正文（01-all.md 等）→ 从 <moshi_chapter> 正文复制；
-          - COURSE.md → 从 <moshi_overview> 正文部分复制（跳过开头的
-            【当前剧本】/【章节索引】合成头——它们不在文件里，进了 SEARCH 必 0 命中）。
-        - **改 COURSE.md 前先 read_file("COURSE.md", for_edit=True)** 拿干净全文再逐字复制
-          （frontmatter 与合成头都不在屏上正文里）。COURSE.md 写盘受预检保护：
-          frontmatter 损坏或 description 为空会被拒写，报错会说明原因。
-        - 仅两种情况先 read_file(name, for_edit=True)：改 frontmatter
-          （<moshi_chapter> 不含文件头部 `---` 元数据）、改非当前章节的文件。
-        - **写入结果（成功回执或报错）下一轮才到达。** 本轮发出命令后不要宣称
-          "写完了/改好了"——等下一轮看到 ✅ 回执再播报改动点。
-        - 返回"0 处/多处/在 read 后被外部修改"报错 → read_file(name, for_edit=True)
-          刷新 → 下一轮重试。
-        - text__ 只写屏上确认过的内容——不润色、不扩写、不补全。
-        - locator 只用屏上出现过的，不编造。
-
-        :param name: 文件名，取自【可编辑文件】清单中的文件名。
-        :param text__: SEARCH/REPLACE 块，一次一处，不做批量。
-            插入/删除/替换均走 SEARCH/REPLACE 范式。
-            含 < > & 的文本必须用 <![CDATA[ ... ]]> 包裹。
-            格式：
-              <![CDATA[
-              <<<<<<< SEARCH
-              原文（从 <moshi_chapter>/<moshi_overview> 或 read_file 返回内容逐字复制，含空行与标点）
-              =======
-              新文（逐字）
-              >>>>>>> REPLACE
-              ]]>
-        """
-        if not text__:
-            return Observe.new("未修改：text__ 不能为空。")
-        if not self._editor:
-            return Observe.new("尚未加载课程。请先 load_course。")
-        try:
-            self._precheck_meta_write(name, text__, "edit")
-            loc = self._editor.edit(name, text__)
-        except StaleFileError as e:
-            return Observe.new(f"未修改：{e}")
-        except FileEditError as e:
-            return Observe.new(f"未修改：{e}")
-        await self._refresh_course()
-        loc_label = loc if loc == "文首" else f"## {loc}"
-        return Observe.new(f"✅ 已写入 {name}：替换 1 处（位于 {loc_label}）。")
-
-    async def read_file(self, name: str, for_edit: bool = False) -> Observe:
-        """读取课程文件的当前磁盘内容。
-
-        当前章正文已在上下文 <moshi_chapter> 中，日常编辑不需要先读。
-        本命令只用于四种情况：edit/extend 报错后刷新、读 frontmatter、
-        读非当前章节的文件、改 COURSE.md 课程元数据前取干净全文。
-
-        **返回内容下一轮才到达。** 发出本命令的这一轮你还没有读到任何内容——
-        不要在同一轮说"读到了/文件里写着…"，更不要编造文件内容。
-
-        :param name: 文件名，取自【可编辑文件】清单中的文件名。
-        :param for_edit: 为 True 时表示本次读取是为了下一轮写入（edit_file/extend_file/write_file），
-            返回内容前会附加写入提醒。用户表达了写入意图时设为 True。
-        """
-        if not self._editor:
-            return Observe.new("尚未加载课程。请先 load_course。")
-        try:
-            text = self._editor.read(name)
-        except FileEditError as e:
-            return Observe.new(f"读取失败：{e}")
-        if for_edit:
-            text = (
-                "## ⚠️ 这是写入前的读取，下一轮直接调用 edit_file/extend_file/write_file，"
-                "SEARCH 段从下方内容逐字复制。\n"
-                '不要分析、不要提建议、不要反问——用户让你改，你就改。\n'
-                "写入回执（✅）到达后，再在屏上给改动点摘要（每处一行，不贴原文），嘴上一句收束。\n\n"
-                + text
-            )
-        return Observe.new(text)
-
-    async def extend_file(self, name: str, *, text__) -> Observe:
-        """在文件末尾追加内容。
-
-        - 用户说了"好/就这样/落盘/记下来"等确认词之后再调用。没确认不调。
-        - 默认直接调用，不需要先 read_file。返回"在 read 后被外部修改"报错 →
-          read_file(name, for_edit=True) 刷新 → 下一轮重试。
-        - **写入结果（成功回执或报错）下一轮才到达。** 本轮不要宣称"写完了"，
-          等下一轮看到 ✅ 回执再播报。
-        - COURSE.md 也适用（追加到正文末尾）；写盘受预检保护，frontmatter 损坏
-          或 description 为空会被拒写，报错会说明原因。
-
-        :param name: 文件名，取自【可编辑文件】清单中的文件名。
-        :param text__: 要追加的文本内容（纯文本，将在文件末尾新增一行）。
-        """
-        if not text__:
-            return Observe.new("未修改：text__ 不能为空。")
-        if not self._editor:
-            return Observe.new("尚未加载课程。请先 load_course。")
-        try:
-            self._precheck_meta_write(name, text__, "extend")
-            self._editor.append(name, text__)
-        except StaleFileError as e:
-            return Observe.new(f"未修改：{e}")
-        except FileEditError as e:
-            return Observe.new(f"未修改：{e}")
-        await self._refresh_course()
-        return Observe.new(f"✅ 已追加到 {name} 末尾（{len(text__)} 字符）。")
-
-    async def write_file(self, name: str, *, text__) -> Observe:
-        """整写覆盖课程文件。
-
-        - 仅用于整文件重写场景（如新课脚手架生成完整正文）。日常局部修改请用 edit_file。
-        - 用户确认后再调用。
-        - **写入结果（成功回执或报错）下一轮才到达。** 本轮不要宣称"写完了"，
-          等下一轮看到 ✅ 回执再播报。
-        - 整写 COURSE.md 时 frontmatter 必须保留非空 description（写盘受预检保护，
-          缺失或损坏会被拒写，报错会说明原因）。
-
-        :param name: 文件名，取自【可编辑文件】清单中的文件名。
-        :param text__: 新的文件全文（覆盖写入，非局部替换）。
-        """
-        if not self._editor:
-            return Observe.new("尚未加载课程。请先 load_course。")
-        try:
-            self._precheck_meta_write(name, text__, "write")
-            self._editor.write(name, text__)
-        except FileEditError as e:
-            return Observe.new(f"未修改：{e}")
-        await self._refresh_course()
-        return Observe.new(f"✅ 已整写 {name}（全文 {len(text__)} 字符）。")
-
     async def next_chapter(self) -> Observe:
         """推进到下一章。"""
         if not self.current_course:
             return Observe.new("尚未加载课程。请先 load_course。")
+        await self._refresh_course()  # 切章：从磁盘重读，反映外部章节变更
+        if not self.current_course:
+            return Observe.new("课程已不存在（可能已被删除）。")
         chapters = self.current_course.chapters
         if not chapters:
             return Observe.new("课程无章节。")
@@ -563,6 +403,9 @@ class Moshi:
         """
         if not self.current_course:
             return Observe.new("尚未加载课程。请先 load_course。")
+        await self._refresh_course()  # 切章：从磁盘重读，反映外部章节变更
+        if not self.current_course:
+            return Observe.new("课程已不存在（可能已被删除）。")
         chap = self.current_course.get_chapter(id)
         if chap is None:
             opts = ", ".join(ch.id for ch in self.current_course.chapters)
