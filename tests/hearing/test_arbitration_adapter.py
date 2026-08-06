@@ -347,6 +347,46 @@ class TestPeekOrdering:
 
 
 # =====================================================================
+# Hint 结构——F4 续接契约 + F5 无重复「注意：」
+# =====================================================================
+
+
+class TestHintStructure:
+    """_build_hint 产出的 hint: 续接契约明确 + 首部不重复「注意：」。"""
+
+    @staticmethod
+    def _build(opening_logos: str = "", has_ambient: bool = False) -> str:
+        return ArbitrationAdapter(cache=_ONLINE_CACHE)._build_hint(
+            opening_logos, has_ambient,
+        )
+
+    def test_ambient_note_uses_alt_prefix(self):
+        """ambient 存在时只出现一个「注意：」,第二条用「另外：」避免复读。"""
+        hint = self._build(opening_logos="", has_ambient=True)
+        assert hint.count("注意：") == 1
+        assert "另外：" in hint
+        assert "环境背景音" in hint
+
+    def test_no_duplicate_notice_without_ambient(self):
+        """无 ambient 时 hint 仅一条「注意：」。"""
+        hint = self._build(opening_logos="", has_ambient=False)
+        assert hint.count("注意：") == 1
+        assert "另外：" not in hint
+
+    def test_continuation_contract_when_filler(self):
+        """有垫话时: 声明 <executing> 已说出口 + 顺着续写不重新开场。"""
+        hint = self._build(opening_logos="行，", has_ambient=False)
+        assert "你已经说了 <executing> 里的内容" in hint
+        assert "别重新开场" in hint
+
+    def test_no_continuation_line_without_filler(self):
+        """无垫话时不追加续接契约。"""
+        hint = self._build(opening_logos="", has_ambient=False)
+        assert "executing" not in hint
+        assert "重新开场" not in hint
+
+
+# =====================================================================
 # 停用词池安全性——防 TTS 回声自触发
 # =====================================================================
 

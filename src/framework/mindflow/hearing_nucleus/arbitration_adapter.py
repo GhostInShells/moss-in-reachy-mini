@@ -122,7 +122,7 @@ class ArbitrationAdapter(ArbitrationPort):
         return text.strip()
 
     def _build_hint(self, opening_logos: str, has_ambient: bool) -> str:
-        """组装本帧 hint: 垫话接续注记 + ASR 转写误差注记 + ambient 背景音注记。"""
+        """组装本帧 hint: ASR 转写误差注记 + ambient 背景音注记 + 垫话接续契约。"""
         parts: list[str] = []
 
         # 用户这句话来自 ASR 语音转写, 可能有错别字/听岔, 按意图理解而非逐字较真。
@@ -133,14 +133,18 @@ class ArbitrationAdapter(ArbitrationPort):
 
         if has_ambient:
             parts.append(
-                "注意：<ambient_speech> 是你之前听到的环境背景音，"
+                "另外：<ambient_speech> 是你之前听到的环境背景音，"
                 "不是用户当前对你说的话。不需要特别关注或回应，但可以引用或现挂。"
             )
 
         plain = self._strip_ctml(opening_logos)
         if plain:
-            # 以 <executing> 里的垫话为锚: 它已播出, 模型从它之后接续, 不再单独引用纯文本。
-            parts.append("你从 <executing> 里的内容往下继续输出")
+            # <executing> 是已预播的垫话(用户已听到);模型再自起「好,」→ 双应答。
+            # 把垫话当自己已说出口的话,正面引导续写,只留半句约束。
+            parts.append(
+                "你已经说了 <executing> 里的内容,"
+                "顺着它继续往下说,别重新开场。"
+            )
 
         return "\n".join(parts)
 
