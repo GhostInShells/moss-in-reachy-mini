@@ -265,6 +265,7 @@ function renderTurnList() {
 }
 
 function fmtTs(ts) { if (!ts) return ''; try { return new Date(ts).toLocaleString('zh-CN'); } catch(e) { return ts; } }
+function fmtHit(r) { if (r === undefined || r === null) return '-'; return (r * 100).toFixed(1) + '%'; }
 
 // ═══════════════════════════════════════════ MAIN RENDER ═══
 
@@ -284,6 +285,9 @@ function renderTurn(idx) {
   html += `<div class="meta-item"><span class="meta-k">In</span><span class="meta-v">${s.usage?.input_tokens??'-'}</span></div>`;
   html += `<div class="meta-item"><span class="meta-k">Out</span><span class="meta-v">${s.usage?.output_tokens??'-'}</span></div>`;
   html += `<div class="meta-item"><span class="meta-k">Total</span><span class="meta-v">${s.usage?.total_tokens??'-'}</span></div>`;
+  html += `<div class="meta-item"><span class="meta-k">CacheR</span><span class="meta-v">${s.usage?.cache_read_tokens??'-'}</span></div>`;
+  html += `<div class="meta-item"><span class="meta-k">CacheW</span><span class="meta-v">${s.usage?.cache_write_tokens??'-'}</span></div>`;
+  html += `<div class="meta-item"><span class="meta-k">Hit</span><span class="meta-v">${fmtHit(s.usage?.cache_hit_ratio)}</span></div>`;
   if (s.error) html += `<div class="meta-item"><span class="meta-err">ERROR: ${esc(s.error)}</span></div>`;
   if (s.interrupted) html += `<div class="meta-item"><span class="meta-err">INTERRUPTED</span></div>`;
   html += '</div>';

@@ -226,6 +226,9 @@ class TurnSnapshot:
                 "requests": usage.requests,
                 "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens,
+                "cache_read_tokens": usage.cache_read_tokens,
+                "cache_write_tokens": usage.cache_write_tokens,
+                "cache_hit_ratio": usage.cache_hit_ratio,
                 "total_tokens": usage.input_tokens + usage.output_tokens,
             }
 
