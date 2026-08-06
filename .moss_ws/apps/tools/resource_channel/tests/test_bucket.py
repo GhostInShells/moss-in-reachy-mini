@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.bucket import ResourceBucket, BucketEntry
+from src.bucket import ResourceBucket, BucketEntry, bucket_context
 
 
 class TestResourceBucket:
@@ -103,3 +103,36 @@ class TestResourceBucket:
         for i in range(10):
             bucket.add(f"a://{i}", f"item {i}", "a")
         assert len(bucket) <= 2
+
+
+class TestBucketContext:
+    """bucket_context 的完整 locator 列表渲染。"""
+
+    def test_lists_full_locators(self):
+        bucket = ResourceBucket(capacity=5)
+        bucket.add("pil-image://ws/moon.jpg", "月夜图", "pil-image", source="search")
+        bucket.add("pil-image://ws/spring.jpg", "", "pil-image", source="discovery")
+        text = bucket_context(bucket)
+        assert "【最近使用资源】（2/5）" in text
+        assert "· pil-image://ws/moon.jpg — 月夜图" in text
+        assert "· pil-image://ws/spring.jpg" in text  # 空描述省略
+
+    def test_truncates_long_desc(self):
+        long_desc = "一个简洁的未来感科技桌面展示，柔和光线照在白色台面上，左边放着几本书。"
+        bucket = ResourceBucket(capacity=5)
+        bucket.add("pil-image://ws/f72521ee615b", long_desc, "pil-image", source="search")
+        text = bucket_context(bucket, max_desc=10)
+        assert "· pil-image://ws/f72521ee615b — " in text
+        assert "…" in text
+
+    def test_caps_to_recent_entries(self):
+        bucket = ResourceBucket(capacity=20)
+        for i in range(15):
+            bucket.add(f"pil-image://ws/f{i}.jpg", "", "pil-image", source="discovery")
+        text = bucket_context(bucket, max_shown=12)
+        assert "共 15 条，仅列最近 12 条" in text
+        assert "pil-image://ws/f14.jpg" in text  # 最近的在尾部，最旧的 f0 被截断
+        assert "pil-image://ws/f0.jpg" not in text
+
+    def test_empty_bucket(self):
+        assert bucket_context(ResourceBucket(capacity=5)) == "【最近使用资源】空"

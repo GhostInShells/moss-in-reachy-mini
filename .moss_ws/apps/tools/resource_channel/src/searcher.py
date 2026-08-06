@@ -48,7 +48,7 @@ class SearchResult:
         for i, hit in enumerate(self.hits, 1):
             note = " [探索]" if hit.stochastic else ""
             lines.append(
-                f"  {i}. [{hit.scheme}] {hit.locator} "
+                f"  {i}. {hit.locator} "
                 f"\"{hit.description[:80]}\" (score={hit.score:.2f}){note}"
             )
         return "\n".join(lines)

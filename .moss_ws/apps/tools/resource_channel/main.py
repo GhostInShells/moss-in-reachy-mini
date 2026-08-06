@@ -27,7 +27,7 @@ from ghoshell_moss.core.concepts.topic import (
     TopicClosedError,
 )
 
-from src.bucket import ResourceBucket
+from src.bucket import ResourceBucket, bucket_context
 from src.searcher import Searcher
 from src.ranker import BM25Ranker, HybridRanker, EmbeddingRanker, ResourceCandidate
 
@@ -76,7 +76,7 @@ channel = new_channel(
 def resource_discipline() -> str:
     return """【最近使用资源与搜索】
 
-此处展示的是近期访问过的资源缓存，不是全部可用资源。
+此处展示的是近期访问过的资源缓存，不是全部可用资源，条目为完整 locator。
 需要更多素材时尝试换描述词搜索。可用资源类型见下方列表。"""
 
 
@@ -86,24 +86,9 @@ async def resource_context() -> list[Message]:
     messages: list[Message] = []
 
     # ── 桶内容，按 scheme 分组 ──
-    if bucket:
-        grouped = bucket.entries_by_scheme()
-        lines: list[str] = []
-        for scheme, entries in sorted(grouped.items()):
-            lines.append(f"  {scheme}")
-            for e in entries:
-                lines.append(f"    {e.summary()}")
-        messages.append(
-            Message.new(tag="resource_bucket").with_content(
-                f"【最近使用资源】（{len(bucket)}/{bucket.capacity}）\n" + "\n".join(lines)
-            )
-        )
-    else:
-        messages.append(
-            Message.new(tag="resource_bucket").with_content(
-                "【最近使用资源】空"
-            )
-        )
+    messages.append(
+        Message.new(tag="resource_bucket").with_content(bucket_context(bucket))
+    )
 
     # ── 可用资源类型 ──
     try:

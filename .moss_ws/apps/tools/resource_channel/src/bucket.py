@@ -10,6 +10,10 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Sequence
 
+# context 渲染：展示上限、描述截断长度
+_MAX_SHOWN = 12  # 最多展示的条目数（取最近）
+_MAX_DESC_CHARS = 48  # 描述最长保留字符数，超出截断
+
 
 @dataclass(slots=True)
 class BucketEntry:
@@ -32,6 +36,15 @@ class BucketEntry:
         elif self.source == "discovery":
             suffix = "（启动发现）"
         return f"[{self.scheme}] {self.locator} \"{self.description}\"{suffix}"
+
+    def _suffix(self, max_desc: int = _MAX_DESC_CHARS) -> str:
+        """context 行尾：可选的截断描述（含前置 "— "），无描述时为空串。"""
+        if not self.description:
+            return ""
+        desc = self.description
+        if len(desc) > max_desc:
+            desc = desc[:max_desc] + "…"
+        return f"— {desc}"
 
 
 class ResourceBucket:
@@ -123,3 +136,31 @@ class ResourceBucket:
         """容量超限时从队头（最旧）淘汰。"""
         while len(self._store) > self._capacity:
             self._store.popitem(last=False)  # FIFO: 移除最早添加的
+
+
+# ── context 渲染 ───────────────────────────────────────────
+
+
+def bucket_context(
+    bucket: ResourceBucket,
+    *,
+    max_desc: int = _MAX_DESC_CHARS,
+    max_shown: int = _MAX_SHOWN,
+) -> str:
+    """渲染 <resource_bucket> context 块：最近使用资源的完整 locator 列表。
+
+    每个条目一行完整 locator，空描述省略，长描述截断。最多展示最近 max_shown 条。
+    """
+    if not bucket:
+        return "【最近使用资源】空"
+
+    lines = [f"【最近使用资源】（{len(bucket)}/{bucket.capacity}）"]
+    entries = bucket.entries()
+    total = len(entries)
+    shown = entries[-max_shown:] if total > max_shown else entries
+    for e in shown:
+        suffix = e._suffix(max_desc)
+        lines.append(f"  · {e.locator} {suffix}" if suffix else f"  · {e.locator}")
+    if total > max_shown:
+        lines.append(f"  … 共 {total} 条，仅列最近 {len(shown)} 条")
+    return "\n".join(lines)
