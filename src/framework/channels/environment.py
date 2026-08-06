@@ -20,7 +20,7 @@ _BIRTH_TIME = datetime.now()
 @dataclass
 class EnvFact:
     key: str
-    dimension: str  # "time" | "space"
+    tag: str  # 输出 tag：time | location | uptime
     description: str
     fetch: Callable[[datetime], str | None]
 
@@ -85,31 +85,34 @@ def _fetch_solar_term(now: datetime) -> str | None:
 _TIME_FACTS: list[EnvFact] = [
     EnvFact(
         key="time_of_day",
-        dimension="time",
+        tag="time",
         description="当前时段（凌晨/清晨/上午/中午/下午/晚上/深夜）",
         fetch=_fetch_time_of_day,
     ),
     EnvFact(
         key="date_semantic",
-        dimension="time",
+        tag="time",
         description="当前日期、周几、工作日/周末",
         fetch=_fetch_date_semantic,
     ),
     EnvFact(
         key="holiday",
-        dimension="time",
+        tag="time",
         description="公历/农历节日（非节日静默跳过）",
         fetch=_fetch_holiday,
     ),
     EnvFact(
         key="solar_term",
-        dimension="time",
+        tag="time",
         description="二十四节气（非节气日静默跳过）",
         fetch=_fetch_solar_term,
     ),
+]
+
+_UPTIME_FACTS: list[EnvFact] = [
     EnvFact(
         key="uptime",
-        dimension="time",
+        tag="uptime",
         description="系统运行时长，超过24小时静默",
         fetch=_fetch_uptime,
     ),
@@ -156,7 +159,7 @@ _location = _LocationFact()
 _SPACE_FACTS: list[EnvFact] = [
     EnvFact(
         key="location",
-        dimension="space",
+        tag="location",
         description="IP 定位城市/区县（启动时一次 HTTP 获取）",
         fetch=_location.fetch,
     ),
@@ -164,7 +167,7 @@ _SPACE_FACTS: list[EnvFact] = [
 
 
 def _all_facts() -> list[EnvFact]:
-    return _TIME_FACTS + _SPACE_FACTS
+    return _TIME_FACTS + _UPTIME_FACTS + _SPACE_FACTS
 
 
 # -- channel ------------------------------------------------------
@@ -183,14 +186,15 @@ async def startup() -> None:
 @environment_chan.build.context_messages
 def context_messages() -> list[Message]:
     now = datetime.now()
-    messages: list[Message] = []
+    by_tag: dict[str, list[str]] = {}
     for fact in _all_facts():
         try:
             result = fact.fetch(now)
             if result:
-                messages.append(
-                    Message.new(tag=f"env-{fact.key}").with_content(result)
-                )
+                by_tag.setdefault(fact.tag, []).append(result)
         except Exception:
             pass
-    return messages
+    return [
+        Message.new(tag=tag).with_content("\n".join(lines))
+        for tag, lines in by_tag.items()
+    ]

@@ -105,16 +105,15 @@ time_of_day / date_semantic / uptime 移出。
 `src/framework/channels/environment.py`（当前已落地，架构重写完成）：
 
 ```
-time_of_day     → tag="env/time_of_day"      "现在是凌晨/清晨/上午/中午/下午/晚上/深夜N点多"
-date_semantic   → tag="env/date_semantic"    "今天是周X，工作日/周末"
-uptime          → tag="env/uptime"           "已运行约N分钟/小时"（>24h 静默跳过）
-location        → tag="env/location"         骨架已就位，HTTP init 待 Step 2 实现
+time      → tag="time"      "现在是晚上7点多\n今天是8月6日周四，工作日"（时段/日期/节日/节气合一）
+uptime    → tag="uptime"    "已运行约N分钟/小时"（>24h 静默跳过）
+location  → tag="location"  "你在陕西西安"（HTTP init 失败则静默跳过）
 ```
 
 内部结构：
-- 每条 fact 建模为 `EnvFact` dataclass（key / dimension / description / fetch），按维度分 `_TIME_FACTS` / `_SPACE_FACTS` 扁平列表
+- 每条 fact 建模为 `EnvFact` dataclass（key / tag / description / fetch），按 tag 分 `_TIME_FACTS` / `_UPTIME_FACTS` / `_SPACE_FACTS` 扁平列表
 - `startup()`：空间维 async HTTP init（框架保证第一帧前 blocking 完成）
-- `context_messages()`（sync）：遍历 `_all_facts()`，每条 fact 产出独立 `Message(tag="env/{key}")`，fetch 返回 None 时静默跳过
+- `context_messages()`（sync）：遍历 `_all_facts()`，按 `fact.tag` 聚合，同 tag 的 fact 内容以换行合并为一条 `Message`，fetch 返回 None 时静默跳过
 - 外部契约不变：仍走 `context_messages`，零框架改动
 
 channel 在 `MOSS/manifests/channels.py` 挂载到 main，全 mode 继承生效。mode 级开关：不 import 即关。
@@ -218,6 +217,7 @@ channel 在 `MOSS/manifests/channels.py` 挂载到 main，全 mode 继承生效�
 
 - 每条 fact 独立 `Message(tag="env/{key}")`，不再拼成单条 `tag="environment"`
 - 已随架构重写落地（见 [channel-architecture.md](design/channel-architecture.md)）
+- **2026-08-06 修订**：tag 收口为 `time` / `location` / `uptime` 三个，时间维 4 条 fact 合并进 `time` 一个块
 
 ### Step 4: 节日/节气按需降噪 ✅ 不适用 (2026-07-23)
 
@@ -232,6 +232,7 @@ channel 在 `MOSS/manifests/channels.py` 挂载到 main，全 mode 继承生效�
 - **天气确认不进**：虽然对具身机器人自然，但需要外部 API（网络延迟/鉴权/故障域），与"零外部依赖"原则冲突。将来若有硬件传感器或缓存层再评估。
 - **场景不进 channel**："你在公司"vs"你在家"是 mode 级选择，不是自动化环境感知。mode = 用户显式切换的场景，environment channel = 自动感知的稳态事实。
 - **季节不做独立 fact**（2026-07-23）：季节是日期的派生知识，模型从月日可自行推导。渠道只负责提供日期信息源，不做预消化。`_fact_date_semantic` 输出已包含月日（`"7月23日周二"`），满足季节及其他日期派生信息的推导需求。这和"纪元/年份不进"是同一原则——模型从已有信息能推的，不冗余注入。
+- **tag 收口为 3 个**（2026-08-06）：per-fact 拆 `env/{key}` 让模型每帧最多消化 6 个 tag（时段/日期/节日/节气/uptime/location），噪音大于"可被 Attention 更精细关注"的收益。改为固定 `time` / `location` / `uptime` 三 tag——时间维 4 条 fact 合并进 `time` 一个块，每帧 3 tag 覆盖全部稳态事实。优先级/内容不变，只改 tag 粒度。
 
 ## Unresolved
 

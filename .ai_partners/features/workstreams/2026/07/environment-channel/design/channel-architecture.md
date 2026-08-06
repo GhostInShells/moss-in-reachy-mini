@@ -104,19 +104,20 @@ def _all_facts() -> list[EnvFact]:
 
 节日/节气暂不留占位注释——实现时直接加一行 `EnvFact(...)` 到 `_TIME_FACTS`。
 
-### 4. Message 输出：per-fact 拆分
+### 4. Message 输出：按 tag 聚合为 3 条
 
-每条 fact 产生独立 Message，tag 命名约定 `env/{key}`：
+每条 fact 声明一个输出 `tag`，`context_messages()` 按 tag 聚合——同 tag 的 fact 内容以
+换行合进同一个块。tag 固定 3 个：`time` / `location` / `uptime`：
 
 ```
-Message(tag="env/time_of_day",    content="现在是下午3点多")
-Message(tag="env/date_semantic",  content="今天是7月23日周三，工作日")
-Message(tag="env/uptime",         content="已运行约2小时")
-Message(tag="env/location",       content="你在陕西省西安市")
+Message(tag="time",      content="现在是下午3点多\n今天是7月23日周三，工作日")
+Message(tag="uptime",    content="已运行约2小时")
+Message(tag="location",  content="你在陕西省西安市")
 ```
 
-不再拼成一个 `tag="environment"` 的 Message。理由：拆散可被 Attention 更精细关注
-（已在 FEATURE.md Step 3 论证）。fact fetch 返回 None 时跳过该条。
+时间维 4 条 fact（时段/日期/节日/节气）都汇进 `time` 一个块。理由（2026-08-06 修订）：
+per-fact 拆 `env/{key}` 让模型每帧要多消化一串同名小 tag，噪音大于精细度收益；固定 3 tag
+既保证每类稳态事实可见，又压低上下文开销。fact fetch 返回 None 时跳过该条。
 
 ### 5. uptime 上限
 
@@ -128,7 +129,7 @@ Message(tag="env/location",       content="你在陕西省西安市")
 | # | 决定 | 判据 |
 |---|------|------|
 | 1 | 不引入多态，4 字段 dataclass 统一 | 所有 fact 收敛到 `(now) -> str \| None`，空间维的差异在 startup 不在 fetch |
-| 2 | tag 命名 `env/{key}`，per-fact 独立 Message | 不用 `env/time` 包维度——那又回到拼合多 fact 到一个 Message 的老问题 |
+| 2 | tag 收口为 `time` / `location` / `uptime` 三个 | 2026-08-06 改：per-fact 拆 `env/{key}` 使一帧最多 6 个 tag，上下文噪音大于精细度收益；时间维 4 条 fact 合并进 `time` |
 | 3 | 空间维 async init 走 `startup()` | 框架保证第一帧前 blocking 完成，不需要 lazy init |
 | 4 | 注册表扁平列表 | 两维度加维概率极低，不给不发生的扩展加结构 |
 | 5 | 节日/节气不占位 | 注册表加一行就够，注释占位 = 不必要噪音 |
