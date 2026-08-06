@@ -1,13 +1,11 @@
 ---
 apps:
-- browsers/*
-- bodies/*
+- bodies/reachymini
 - games/*
-- tools/*
+- tools/resource_channel
 - ui/*
 - sensors/*
 - web/*
-- im/*
 - utility/*
 - genkits/*
 bringup_apps:
@@ -22,6 +20,7 @@ bringup_apps:
 - genkits/image
 - genkits/video
 - tools/resource_channel
+- games/ai_eye
 ctml_version: ''
 description: show模式
 name: show_moshi
