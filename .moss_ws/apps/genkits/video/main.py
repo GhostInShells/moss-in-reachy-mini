@@ -185,19 +185,6 @@ async def channel_context() -> list[Message]:
     """向 Ghost 描述 channel 当前状态（动态）。"""
     messages: list[Message] = []
 
-    messages.append(
-        Message.new().with_content(
-            "text_to_video channel(文生视频/图生视频):"
-            "使用 generate(prompt, tag, ...) 生成视频。\n"
-            "返回值:task_id 字符串，完成后 Signal 通知携带 locator。\n"
-            "locator 格式:local-webm://workspace-assets/{id}\n"
-            "支持参数:reference_images(逗号分隔URL)、reference_videos(逗号分隔URL)、"
-            "reference_audios(逗号分隔URL)、resolution(480p/720p/1080p/4k)、"
-            "ratio(16:9/9:16/1:1/4:3/3:4/21:9/adaptive)、duration(4-15s 或 -1 智能)、"
-            "generate_audio(bool)\n"
-        )
-    )
-
     try:
         generator = CommandUtil.force_get_contract(VideoGenerator)
         state = generator.get_state()
