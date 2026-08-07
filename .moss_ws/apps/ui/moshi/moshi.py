@@ -89,11 +89,12 @@ class Moshi:
         # ── 命令 ───────────────────────────────────────────────────────────
         channel.build.command()(self.load_course)
 
-        authoring_state.command()(self.create_course)
-        authoring_state.command()(self.create_chapter)
+        # 设置lambda可以让命令进dynamic区块
+        authoring_state.command(available=lambda :True)(self.create_course)
+        authoring_state.command(available=lambda :True)(self.create_chapter)
 
         default_state.startup(self._default_startup)
-        default_state.command()(self.create_course)
+        default_state.command(available=lambda :True)(self.create_course)
 
         # ── 注册状态 ───────────────────────────────────────────────────────
         channel.with_state(default_state, is_default=True)
