@@ -205,6 +205,68 @@ async def test_show_unknown_target_rejected(cache):
         await chan.show("nope")
 
 
+# --- set_frame 屏幕语义:缺省就地移动,不甩回主屏 --------------------
+#
+# 用假 UI(替身)只验证坐标换算,不碰真桌面。几何沿用真实双屏排列:
+# 外接 2560x1440 悬在内置屏上方、略偏左。
+
+
+class _RecordingUI:
+    def __init__(self, screens, windows):
+        self._screens = screens
+        self._windows = windows
+        self.calls = []
+
+    def screens(self):
+        return self._screens
+
+    def windows(self):
+        return self._windows
+
+    def running_pid(self, window_name):
+        return self._windows[0].pid if self._windows else None
+
+    def set_frame(self, pid, x, y, w, h, animate=True):
+        self.calls.append((pid, x, y, w, h))
+
+
+def _fake_win_on_ext():
+    from framework.desktop.models import WindowInfo
+
+    main = _screen(0, 0, 38, 1512, 864, main=True)
+    ext = _screen(1, -394, -1440, 2560, 1440)
+    win = WindowInfo(
+        wid=1, pid=os.getpid(), owner="ai_eye",
+        x=-394 + 200, y=-1440 + 200, width=800, height=600,
+    )
+    return main, ext, win
+
+
+@pytest.mark.asyncio
+async def test_set_frame_default_uses_windows_current_screen(cache):
+    # 窗口在副屏上;screen 缺省时应把 x/y 当该屏局部坐标换算,不甩回主屏
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    main, ext, win = _fake_win_on_ext()
+    ui = _RecordingUI([main, ext], [win])
+
+    chan = DesktopChannel(ui, cache, DesktopAppsConfig())
+    await chan.set_frame("ai_eye", 100, 80, 500, 400)
+    # 期望:换算成副屏(ext, frame 原点 -394,-1440)的全局坐标
+    assert ui.calls == [(os.getpid(), -394 + 100, -1440 + 80, 500, 400)]
+
+
+@pytest.mark.asyncio
+async def test_set_frame_explicit_screen_offsets_by_that_screen(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    main, ext, win = _fake_win_on_ext()
+    ui = _RecordingUI([main, ext], [win])
+
+    chan = DesktopChannel(ui, cache, DesktopAppsConfig())
+    await chan.set_frame("ai_eye", 100, 80, 500, 400, screen=0)
+    # 显式指定主屏:按主屏 frame 原点(0,0)偏移
+    assert ui.calls == [(os.getpid(), 0 + 100, 38 + 80, 500, 400)]
+
+
 # --- 真桌面完整生命周期:计算器 ---------------------------------------
 #
 # 断言走稳定观察通道(CG 全量窗口列表 / AX 属性 / NSRunningApplication),
@@ -310,7 +372,7 @@ async def test_calculator_full_lifecycle(cache):
         assert _wait(lambda: _ui.running_pid(CALC.window_name) is None), "旧计算器退不掉"
 
     result = await chan.show("calculator")
-    assert "已启动并置顶" in result
+    assert result is None  # 成功无回显
     pid = _ui.running_pid(CALC.window_name)
     assert pid is not None
 
@@ -328,9 +390,9 @@ async def test_calculator_full_lifecycle(cache):
         assert _ui.running_pid(CALC.window_name) == pid, "defocus 不该动进程"
 
         # layout:平滑拖到主屏左上角(显式 screen=0,双屏机器上断言才确定;
-        # 计算器 size 固定,只断言位置)。返回值带 旧→新 变更记录,供"移回去"用
+        # 计算器 size 固定,只断言位置)。成功无回显,位置靠桌面状态读回
         result = await chan.layout("calculator", "top-left", screen=0)
-        assert "→" in result and "top-left" in result
+        assert result is None
         screen = _ui.screens()[0]
         bounds = _wait_bounds(pid)
         if bounds is None:
@@ -338,9 +400,10 @@ async def test_calculator_full_lifecycle(cache):
         assert abs(bounds[0] - screen.avail_x) <= 2
         assert abs(bounds[1] - screen.avail_y) <= 2
 
-        # set_frame:像素级移动,同样返回变更记录
-        result = await chan.set_frame("calculator", 300, 200, bounds[2], bounds[3])
-        assert "→ (300,200" in result
+        # set_frame:像素级移动。显式 screen=0 断言才确定(缺省会就地移动,
+        # 落在当前屏局部坐标,双屏机器上位置不可预测)
+        result = await chan.set_frame("calculator", 300, 200, bounds[2], bounds[3], screen=0)
+        assert result is None  # 成功无回显
         bounds = _wait_bounds(pid)
         if bounds is None:
             pytest.skip("set_frame 后 AX 窗口不可用，无法验证位置")
@@ -370,7 +433,7 @@ async def test_calculator_full_lifecycle(cache):
         assert _wait(lambda: _is_hidden(pid)), "hide 没生效"
         assert _ui.running_pid(CALC.window_name) == pid, "hide 不该杀进程"
         result = await chan.show("calculator")
-        assert "已置顶" in result and str(pid) in result
+        assert result is None  # 成功无回显
         assert _wait(lambda: not _is_hidden(pid)), "show 后仍处于 hidden"
     finally:
         _terminate(pid)

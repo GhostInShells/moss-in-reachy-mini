@@ -45,14 +45,6 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def _fmt_frame(x: float, y: float, w: float, h: float) -> str:
-    return f"({x:.0f},{y:.0f} {w:.0f}x{h:.0f})"
-
-
-def _fmt_win(win) -> str:
-    return _fmt_frame(win.x, win.y, win.width, win.height) if win else "(原位置未知)"
-
-
 class DesktopChannel:
     def __init__(
         self,
@@ -123,9 +115,10 @@ class DesktopChannel:
 
     # --- commands ----------------------------------------------------
 
-    async def show(self, app: str) -> str:
+    async def show(self, app: str) -> str | None:
         """把目标带到前台;已注册第三方 app 未运行时隐式拉起(open 应用并等窗口出现)。
 
+        成功无回显(fire-and-forget);只有"发起启动但没等到窗口"才回显提示。
         幂等,无进程托管责任——MOSS app 的启动仍走 apps channel。
 
         :param app: MOSS app fullname(如 'ui/reflex')、唯一短名(如 'ai_eye')
@@ -136,7 +129,7 @@ class DesktopChannel:
         if fullname is not None:
             pid = moss[fullname]
             await self._reveal(pid)
-            return f"'{fullname}' 已置顶 (pid={pid})"
+            return
         entry = self.registry.get(app)
         if entry is None:
             raise RuntimeError(
@@ -146,7 +139,7 @@ class DesktopChannel:
         pid = await asyncio.to_thread(self.ui.running_pid, entry.window_name)
         if pid is not None:
             await self._reveal(pid)
-            return f"'{app}' 已置顶 (pid={pid})"
+            return
         await asyncio.to_thread(self.ui.launch, entry.bundle)
         pid = await self._wait_for_window(entry.window_name)
         if pid is None:
@@ -155,7 +148,6 @@ class DesktopChannel:
                 f"未等到窗口出现。可稍后重试 show,或检查应用是否安装。"
             )
         await asyncio.to_thread(self.ui.activate, pid)
-        return f"'{app}' 已启动并置顶 (pid={pid})"
 
     async def hide(self, app: str):
         """app 级隐身:UI 从桌面消失,进程活着。用 show 恢复。"""
@@ -182,10 +174,10 @@ class DesktopChannel:
         pid = await asyncio.to_thread(self._resolve, app)
         await asyncio.to_thread(self.ui.restore, pid)
 
-    async def layout(self, app: str, position: str, secondary: str = "", screen: int = -1):
+    async def layout(self, app: str, position: str, secondary: str = "", screen: int = -1) -> None:
         """语义布局:把窗口平滑拖到某块屏幕的指定区域(自动避开菜单栏/Dock)。
 
-        返回"旧 frame → 新 frame"的变更记录。撤销移动用 move_back。
+        成功无回显(fire-and-forget),位置以每轮桌面状态为准。撤销移动用 move_back。
 
         :param app: 目标(MOSS fullname 或注册表 id)。
         :param position: left-half / right-half / top-left / top-right /
@@ -226,28 +218,26 @@ class DesktopChannel:
             self._remember(secondary, win2)
             x, y, w, h = compute_layout_frame(Layout.LEFT_HALF, target)
             await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
-            left = _fmt_frame(x, y, w, h)
             x, y, w, h = compute_layout_frame(Layout.RIGHT_HALF, target)
             await asyncio.to_thread(self.ui.set_frame, pid2, x, y, w, h)
-            return (
-                f"'{app}' {_fmt_win(win)} → {left};"
-                f"'{secondary}' {_fmt_win(win2)} → {_fmt_frame(x, y, w, h)}"
-            )
+            return
         self._remember(app, win)
         x, y, w, h = compute_layout_frame(lay, target)
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
-        return f"'{app}' {position}: {_fmt_win(win)} → {_fmt_frame(x, y, w, h)}"
 
     async def set_frame(
         self, app: str, x: float, y: float, width: float, height: float, screen: int = -1
-    ):
-        """像素级移动+缩放目标主窗口(平滑动画)。坐标系:主屏左上角为原点。
+    ) -> None:
+        """像素级移动+缩放目标主窗口(平滑动画)。
 
-        返回"旧 frame → 新 frame"的变更记录。撤销移动用 move_back。
+        成功无回显(fire-and-forget),位置以每轮桌面状态为准。撤销移动用 move_back。
 
-        :param screen: 目标屏幕序号,-1 = 全局坐标(主屏左上角原点,默认);
-            >=0 = x/y 相对该屏左上角(本屏局部坐标),内部自动换算为全局坐标。
+        :param screen: 目标屏幕序号。
+            -1 = x/y 相对窗口当前所在屏左上角(本屏局部坐标,默认;就地移动,
+            不会把窗口甩到主屏);>=0 = 相对该屏左上角,内部自动换算为全局坐标。
         """
+        pid = await asyncio.to_thread(self._resolve, app)
+        win = await self._window_of(pid)
         if screen >= 0:
             screens = await asyncio.to_thread(self.ui.screens)
             if screen >= len(screens):
@@ -255,15 +245,19 @@ class DesktopChannel:
             s = screens[screen]
             x = s.frame_x + x
             y = s.frame_y + y
-        pid = await asyncio.to_thread(self._resolve, app)
-        win = await self._window_of(pid)
+        elif win is not None:
+            screens = await asyncio.to_thread(self.ui.screens)
+            s = screen_at(win.x + win.width / 2, win.y + win.height / 2, screens)
+            if s is not None:
+                x = s.frame_x + x
+                y = s.frame_y + y
         self._remember(app, win)
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, width, height)
-        return f"'{app}': {_fmt_win(win)} → {_fmt_frame(x, y, width, height)}"
 
-    async def move_back(self, app: str):
+    async def move_back(self, app: str) -> None:
         """把窗口移回上一次移动/缩放之前的位置(平滑动画)。
 
+        成功无回显(fire-and-forget),位置以每轮桌面状态为准。
         "移回去/还原位置"用这个,不要自己猜坐标。一格记忆:layout /
         set_frame / move_back 都会先记下当前位置,连续 move_back 在两个
         位置间来回切换。仅本会话有效,没有记录时报错。
@@ -278,7 +272,6 @@ class DesktopChannel:
         self._remember(app, win)
         x, y, w, h = prev
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
-        return f"'{app}': {_fmt_win(win)} → {_fmt_frame(x, y, w, h)}"
 
     # --- helpers -----------------------------------------------------
 
