@@ -21,6 +21,7 @@ bringup_apps:
 - genkits/video
 - tools/resource_channel
 - games/ai_eye
+- games/gomoku
 ctml_version: ''
 description: show模式
 name: show_moshi
