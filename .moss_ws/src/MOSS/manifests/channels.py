@@ -17,7 +17,7 @@ from ghoshell_moss.core.blueprint.channel_builder import new_command
 from ghoshell_moss.core.ctml.shell.ctml_main import inject_system_primitives
 from ghoshell_moss.core.ctml.shell.primitives import branch
 from framework.channels.static_app_store import StaticAppStoreChannel
-from framework.channels.speech_static import StaticSaySpeechChannelModule
+from framework.channels.speech_static import StaticSaySpeechChannelModule, install_silent_content
 from framework.apps.memory.lynn_memento_channel import memory_chan
 from framework.apps.volc_websearch import websearch_chan
 from framework.macro.commands import run_macro, save_macro
@@ -36,6 +36,8 @@ main.import_channels(StaticAppStoreChannel(name='apps'))
 
 # -- Speech --------------------------------------------------
 main.with_module(StaticSaySpeechChannelModule())
+# 裸文本静默: __content__ 只记录不发声, <say> 唯一发声路径。
+install_silent_content(main)
 
 # -- fractal hub ---------------------------------------------
 main.import_channels(matrix_fractal_hub_channel_factory())

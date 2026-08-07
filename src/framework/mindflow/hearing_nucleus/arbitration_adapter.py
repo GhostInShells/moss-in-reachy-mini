@@ -377,7 +377,9 @@ class ArbitrationAdapter(ArbitrationPort):
 
         logos = entry.get("logos")
         if logos:
-            impulse.logos = random.choice(logos) if isinstance(logos, list) else logos
+            chosen = random.choice(logos) if isinstance(logos, list) else logos
+            # 恒 <say> 包裹: 硬停确认语是要念给人听的, 静默的 __content__ 不会吞掉它。
+            impulse.logos = f"<say>{chosen}</say>"
         if entry.get("hint"):
             impulse.hint = entry["hint"]
 

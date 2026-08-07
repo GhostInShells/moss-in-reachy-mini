@@ -18,13 +18,14 @@ def build_static_say_doc(tts) -> str:
 
     以框架 say_doc()（speech_module.py:91-110）为模板，删掉「当前声音状态/当前音色」
     两行动态行；voice_schema / tones 是静态配置，构建时取一次。
+    首行声明说/想契约：要发声必须用 <say>，标签外文字（裸文本）不会被念出来。
     """
     info = tts.get_info()
     voice_schema_str = json.dumps(info.voice_schema, ensure_ascii=False, indent=0)
     tone_descriptions = [f"`{tone}`: {description}" for tone, description in info.tones.items()]
     tone_descriptions_str = ";".join(tone_descriptions)
     return (
-        f"使用指定的声音状态说话. 当它在 __main__ channel 时, 默认可以省略. \n"
+        "使用指定的声音状态说话. 要发声必须用 <say>, 标签外文字不会被念出来. \n" +
         f":param voice: 声音的速度, 音调等. json 结构, json schema 是 {voice_schema_str}\n "
         f"  使用 CTML 调用时, voice 必须是 JSON 字符串, 例如: voice:dict=\"{{'speed': 1.0, 'pitch': 'high'}}\"\n"
         f":param as_default: 将本轮设置的声音状态变成默认.\n"
@@ -69,3 +70,22 @@ class StaticSaySpeechChannelModule(SpeechChannelModule):
             f"当前声音状态: {json.dumps(tts.get_voice(), ensure_ascii=False)}；"
             f"当前音色: `{tts.current_tone()}`"
         )]
+
+
+async def _silent_content(chunks__=None):
+    """裸文本是内心推导/思考，只会被记录，不会被念出来。要说给人听的话，必须写进 <say>。"""
+    if chunks__ is None:
+        return None
+    async for _ in chunks__:
+        pass
+    return None
+
+
+def install_silent_content(main) -> None:
+    """把 __content__ 换成静默版（build 期 override=True 抢注）。
+
+    shell 启动时用 override=False 注册说话版 __content__（ctml_shell.py:257），
+    module 命令合并不覆盖已存在名字（py_channel.py:777）——只能在这里以
+    main build 期 override=True 抢注，静默版才生效，说话唯一路径收敛到 <say>。
+    """
+    main.build.command(name="__content__", override=True)(_silent_content)

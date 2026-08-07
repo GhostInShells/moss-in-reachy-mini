@@ -70,19 +70,25 @@ class BucketReactionPolicy(ReactionPolicy):
         return f'<{self._pin_chan}:pin name="{speaker.strip()}"/>'
 
     def _render_bucket(self, code: str, bucket: dict) -> str:
-        """emotion 自闭合标签在前(触发动作),垫话纯文本在后(被发声)。"""
+        """emotion 自闭合标签在前(触发动作),垫话在后(<say> 包裹发声)。"""
         phrase = self._pick_no_repeat(f"{code}:phrase", bucket.get("phrases", []))
+        spoken = self._spoken(phrase)
         if not self._cache.get(_REACHY_MINI_ONLINE_KEY):
-            return phrase
+            return spoken
         emoji = self._pick_no_repeat(f"{code}:emoji", bucket.get("emojis", []))
         if not emoji:
-            return phrase
-        return f'<{_EMOTION_CHAN}:emotion emoji={quoteattr(emoji)}/>{escape(phrase)}'
+            return spoken
+        return f'<{_EMOTION_CHAN}:emotion emoji={quoteattr(emoji)}/>{spoken}'
 
+    def _spoken(self, phrase: str) -> str:
+        """垫话发声文本: 恒 <say> 包裹 —— 说话路径统一走 <say>, 静默的 __content__ 不会吞掉它。"""
+        if not phrase:
+            return ""
+        return f"<say>{escape(phrase)}</say>"
 
     def _fallback(self) -> str:
         fillers = self._conf().fallback_fillers
-        return self._pick_no_repeat("fallback", fillers)
+        return self._spoken(self._pick_no_repeat("fallback", fillers))
 
     def _pick_no_repeat(self, key: str, pool: list) -> str:
         """从 pool 随机取一个,排除该 key 上次取到的值(池仅剩它自己时不排除)。"""
