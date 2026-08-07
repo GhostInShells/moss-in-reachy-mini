@@ -73,7 +73,7 @@ def test_register_window_roundtrip(cache):
     register_window("ui/reflex", window_title="Reflex", matrix=fake_matrix(cache))
     chan = make_channel(cache)
     assert chan._moss_windows() == {"ui/reflex": os.getpid()}
-    assert chan._resolve("ui/reflex") == os.getpid()
+    assert chan._resolve("ui/reflex") == (os.getpid(), None)
 
 
 def test_moss_entries_keeps_window_title(cache):
@@ -104,19 +104,19 @@ def test_moss_short_alias_resolves_unique(cache):
     chan = make_channel(cache)
     assert chan._moss_fullname({"games/ai_eye": os.getpid()}, "ai_eye") == "games/ai_eye"
     # show 定位走同一套 _moss_fullname:短名 / 全名命中同一 pid
-    assert chan._resolve("ai_eye") == os.getpid()
-    assert chan._resolve("games/ai_eye") == os.getpid()
+    assert chan._resolve("ai_eye") == (os.getpid(), None)
+    assert chan._resolve("games/ai_eye") == (os.getpid(), None)
 
 
 def test_moss_short_alias_ambiguous_rejected(cache):
     register_window("games/ai_eye", matrix=fake_matrix(cache))
     register_window("ui/ai_eye", matrix=fake_matrix(cache))
     chan = make_channel(cache)
-    # 同段重名:短名含糊,拒不接受;全名仍可精确命中
-    with pytest.raises(RuntimeError, match="不可操作"):
-        chan._resolve("ai_eye")
-    assert chan._resolve("games/ai_eye") == os.getpid()
-    assert chan._resolve("ui/ai_eye") == os.getpid()
+    # 同段重名:短名含糊,拒不接受(返回错误消息);全名仍可精确命中
+    pid, err = chan._resolve("ai_eye")
+    assert pid is None and "不可操作" in err
+    assert chan._resolve("games/ai_eye") == (os.getpid(), None)
+    assert chan._resolve("ui/ai_eye") == (os.getpid(), None)
 
 
 # --- 三分法解析:错误分支(不动桌面)----------------------------------
@@ -124,14 +124,14 @@ def test_moss_short_alias_ambiguous_rejected(cache):
 
 def test_resolve_registry_app_not_running_hints_show(cache):
     chan = make_channel(cache, apps=[ABSENT])
-    with pytest.raises(RuntimeError, match="show"):
-        chan._resolve("ghost_app")
+    pid, err = chan._resolve("ghost_app")
+    assert pid is None and "show" in err
 
 
 def test_resolve_unmanaged_rejected(cache):
     chan = make_channel(cache)
-    with pytest.raises(RuntimeError, match="不可操作"):
-        chan._resolve("PyCharm")
+    pid, err = chan._resolve("PyCharm")
+    assert pid is None and "不可操作" in err
 
 
 def test_registry_filters_other_platform(cache):
@@ -146,22 +146,22 @@ def test_registry_filters_other_platform(cache):
 @pytest.mark.asyncio
 async def test_layout_unknown_position(cache):
     chan = make_channel(cache, apps=[CALC])
-    with pytest.raises(RuntimeError, match="未知布局"):
-        await chan.layout("calculator", "diagonal")
+    result = await chan.layout("calculator", "diagonal")
+    assert "未知布局" in result
 
 
 @pytest.mark.asyncio
 async def test_layout_side_by_side_requires_secondary(cache):
     chan = make_channel(cache, apps=[CALC])
-    with pytest.raises(RuntimeError, match="secondary"):
-        await chan.layout("calculator", "side-by-side")
+    result = await chan.layout("calculator", "side-by-side")
+    assert "secondary" in result
 
 
 @pytest.mark.asyncio
 async def test_layout_unknown_screen(cache):
     chan = make_channel(cache, apps=[CALC])
-    with pytest.raises(RuntimeError, match="不存在"):
-        await chan.layout("calculator", "left-half", screen=99)
+    result = await chan.layout("calculator", "left-half", screen=99)
+    assert "不存在" in result
 
 
 def _screen(index, x, y, w, h, main=False):
@@ -194,15 +194,15 @@ def test_screen_geometry_helpers():
 async def test_move_back_without_record(cache):
     register_window("ui/reflex", matrix=fake_matrix(cache))
     chan = make_channel(cache)
-    with pytest.raises(RuntimeError, match="没有移动记录"):
-        await chan.move_back("ui/reflex")
+    result = await chan.move_back("ui/reflex")
+    assert "没有移动记录" in result
 
 
 @pytest.mark.asyncio
 async def test_show_unknown_target_rejected(cache):
     chan = make_channel(cache)
-    with pytest.raises(RuntimeError):
-        await chan.show("nope")
+    result = await chan.show("nope")
+    assert "不在可操作范围" in result
 
 
 # --- set_frame 屏幕语义:缺省就地移动,不甩回主屏 --------------------
