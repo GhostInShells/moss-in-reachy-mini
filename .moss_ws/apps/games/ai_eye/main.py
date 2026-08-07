@@ -175,40 +175,40 @@ channel = new_channel(
 
 
 @channel.build.command()
-async def look_at(x: float, y: float) -> str:
+async def look_at(x: float, y: float) -> str | None:
     """Direct the eyes to look at normalized screen position (0..1, 0..1).
     (0,0)=top-left, (0.5,0.5)=center, (1,1)=bottom-right.
-    Disables idle gaze drift so the eyes stay where you put them."""
+    Disables idle gaze drift so the eyes stay where you put them.
+    Fire-and-forget: no result on success; a note only if gaze is currently
+    overridden (e.g. voice attention)."""
     global _look_x, _look_y, _auto_gaze
     if _voice_attention:
         return "Voice attention active — gaze locked to center."
     _look_x = max(0.0, min(1.0, x))
     _look_y = max(0.0, min(1.0, y))
     _auto_gaze = False
-    return f"Looking at ({_look_x:.2f}, {_look_y:.2f})"
 
 
 @channel.build.command()
-async def dilate(amount: float) -> str:
-    """Set pupil dilation: 0.0=pinhole, 1.0=fully dilated."""
+async def dilate(amount: float) -> None:
+    """Set pupil dilation: 0.0=pinhole, 1.0=fully dilated. Fire-and-forget."""
     global _target_dilation
     _target_dilation = max(0.0, min(1.0, amount))
-    return f"Dilation → {_target_dilation:.2f}"
 
 
 @channel.build.command()
-async def blink() -> str:
-    """Trigger a single blink animation."""
+async def blink() -> None:
+    """Trigger a single blink animation. Fire-and-forget."""
     global _blinking, _blink_t
     if not _blinking:
         _blinking = True
         _blink_t = 0.0
-    return "Blink!"
 
 
 @channel.build.command()
-async def set_expression(name: str) -> str:
-    """Set eye expression: neutral, curious, surprised, focused, sleepy, thinking, speaking."""
+async def set_expression(name: str) -> str | None:
+    """Set eye expression: neutral, curious, surprised, focused, sleepy, thinking, speaking.
+    No result on success; an error string if the name is unknown."""
     global _expression, _target_dilation, _blink_cd, _lid_resting, _lid_droop
     if name not in PRESETS:
         return f"Unknown expression '{name}'. Available: {', '.join(PRESETS)}"
@@ -218,12 +218,11 @@ async def set_expression(name: str) -> str:
     _blink_cd = interval
     _lid_resting = lid_r
     _lid_droop = lid_d
-    return f"Expression: {name}"
 
 
 @channel.build.command()
-async def thinking() -> str:
-    """Shortcut: thinking expression with auto-gaze drift (contemplative look)."""
+async def thinking() -> str | None:
+    """Shortcut: thinking expression with auto-gaze drift (contemplative look). Fire-and-forget."""
     global _expression, _target_dilation, _blink_cd, _lid_resting, _lid_droop, _auto_gaze
     if "thinking" not in PRESETS:
         return "Expression 'thinking' not found"
@@ -234,12 +233,11 @@ async def thinking() -> str:
     _lid_resting = lid_r
     _lid_droop = lid_d
     _auto_gaze = True
-    return "Thinking..."
 
 
 @channel.build.command()
-async def speaking() -> str:
-    """Shortcut: speaking expression — dilated pupils, fast blinks, widened eyes."""
+async def speaking() -> None:
+    """Shortcut: speaking expression — dilated pupils, fast blinks, widened eyes. Fire-and-forget."""
     global _expression, _target_dilation, _blink_cd, _lid_resting, _lid_droop
     _expression = "speaking"
     dil, interval, lid_r, lid_d = PRESETS["speaking"]
@@ -247,12 +245,11 @@ async def speaking() -> str:
     _blink_cd = interval
     _lid_resting = lid_r
     _lid_droop = lid_d
-    return "Speaking!"
 
 
 @channel.build.command()
-async def idle() -> str:
-    """Return to neutral expression with auto-gaze drift (default alive state)."""
+async def idle() -> None:
+    """Return to neutral expression with auto-gaze drift (default alive state). Fire-and-forget."""
     global _expression, _target_dilation, _blink_cd, _lid_resting, _lid_droop, _auto_gaze
     _expression = "neutral"
     dil, interval, lid_r, lid_d = PRESETS["neutral"]
@@ -261,24 +258,21 @@ async def idle() -> str:
     _lid_resting = lid_r
     _lid_droop = lid_d
     _auto_gaze = True
-    return "Idle."
 
 
 @channel.build.command()
-async def pause_tracking() -> str:
-    """Pause automatic face→eye tracking. Ghost calls this when it wants to control gaze."""
+async def pause_tracking() -> None:
+    """Pause automatic face→eye tracking. Ghost calls this when it wants to control gaze. Fire-and-forget."""
     global _tracking_enabled
     _tracking_enabled = False
-    return "Face tracking paused. Ghost has gaze control."
 
 
 @channel.build.command()
-async def resume_tracking() -> str:
-    """Resume automatic face→eye tracking."""
+async def resume_tracking() -> None:
+    """Resume automatic face→eye tracking. Fire-and-forget."""
     global _tracking_enabled, _auto_gaze
     _tracking_enabled = True
     _auto_gaze = True
-    return "Face tracking resumed."
 
 
 @channel.build.context_messages
@@ -290,8 +284,9 @@ async def context() -> list:
         "Commands: look_at(x,y), dilate(amount), blink(), set_expression(name), "
         "thinking(), speaking(), idle()",
         "Expressions: neutral, curious, surprised, focused, sleepy, thinking, speaking",
-        "TIP: Use your eyes! Set expression to 'thinking' while reasoning, "
-        "'speaking' while talking, blink after big realizations.",
+        "Eyes are an accent, not a tic: set expression only on meaningful state changes "
+        "('thinking' while reasoning, 'speaking' while talking). Don't spam blink/look_at/"
+        "dilate/set_expression every turn — repeated identical commands are pure waste.",
         "Face tracking: call <apps.games_ai_eye:pause_tracking /> to take over gaze, "
         "<apps.games_ai_eye:resume_tracking /> to restore. "
         f"Camera: {'tracking' if _tracking_enabled else 'paused'} | "
