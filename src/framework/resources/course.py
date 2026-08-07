@@ -398,9 +398,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
 
         Args:
             course_name: 课程目录名。
-            name: 章节语义名（不含序号与扩展名，如 "detail"）。
+            name: 章节语义名（不含序号，如 "detail"）。带 ".md" 后缀时自动剥除。
             description: 章节简介（写入 frontmatter description）。
         """
+        name = name[:-3] if name.endswith(".md") else name
         course_dir = self._root / course_name
         if not course_dir.is_dir():
             raise FileEditError(f"课程 '{course_name}' 不存在。请先 create_course。")
