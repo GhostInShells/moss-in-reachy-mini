@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -33,6 +34,11 @@ __all__ = ["StellaClassifier", "ENTRIES_CONF_NAME", "load_entries_csv"]
 # workspace logging.yml 只给 moss logger 配 handler,模块级 logger 的日志在
 # 生产进程里落不了盘——分类器的可观测性必须走 moss logger。
 _log = get_moss_logger()
+
+# 进度提示直接写 stderr——TUI 启动阶段 logging 只落 debug.log,
+# 用户在终端里看不到进度,20s+ 静默容易误判为卡死。
+def _console(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
 
 # CSV 相对 configs 目录的名字(与 ConfigStore conf_name 同一坐标系,无后缀)。
 ENTRIES_CONF_NAME = "hearing/reaction_entries"
@@ -112,15 +118,27 @@ class StellaClassifier(ReactionClassifier):
             return
         try:
             t0 = time.monotonic()
+            _console("\n→ MOSS is booting — loading models and warming up nuclei.")
+            _console(
+                "  First launch may download models (~400MB); "
+                "subsequent launches use local cache."
+            )
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(self._executor, self._load, t0)
+            elapsed = time.monotonic() - t0
+            _console(
+                f"→ Stella classifier ready "
+                f"(model={self._model_name}, entries={len(self._entry_codes)}, "
+                f"device={self._device}, threshold={self._threshold:.2f}, "
+                f"total={elapsed:.1f}s)"
+            )
             _log.info(
                 "Stella 分类器就绪: model=%s entries=%d device=%s threshold=%.2f 加载耗时=%.1fs",
                 self._model_name,
                 len(self._entry_codes),
                 self._device,
                 self._threshold,
-                time.monotonic() - t0,
+                elapsed,
             )
         except Exception:
             self._enabled = False
@@ -136,6 +154,7 @@ class StellaClassifier(ReactionClassifier):
 
     def _load(self, t_submit: float) -> None:
         t_start = time.monotonic()
+        import logging
         import torch
         from sentence_transformers import SentenceTransformer
 
@@ -150,6 +169,16 @@ class StellaClassifier(ReactionClassifier):
         if not entries:
             raise ValueError(f"reaction_entries 为空: {self._csv_path}")
 
+        n_entries = len(entries)
+
+        # SentenceTransformer 加载时 transformers 会打两类无害 WARNING:
+        # (1) BERT pooler.dense 未被预训练——stella 用 mean pooling 不走 pooler;
+        # (2) layers not sharded——单机 CPU 部署,不适用分布式分片逻辑。
+        # 抑制掉避免干扰终端的进度输出。
+        for _name in ("transformers", "sentence_transformers"):
+            _l = logging.getLogger(_name)
+            _l.setLevel(logging.ERROR)
+
         # 缓存优先:被墙网络下 HF hub 联网检查每个文件重试可达分钟级,模型已
         # 缓存时绝不能碰网。仅本地缺缓存(首次部署)才放开联网下载。
         try:
@@ -160,10 +189,14 @@ class StellaClassifier(ReactionClassifier):
             _log.info(
                 "Stella 本地缓存未命中,转联网下载: model=%s", self._model_name
             )
-            _log.info("正在从 Hugging Face 下载 Stella 模型(~400MB),请稍候…")
+            _console(
+                "→ Downloading Stella model from HuggingFace (~400MB), "
+                "please wait…"
+            )
             self._model = SentenceTransformer(self._model_name, device=self._device)
-            _log.info("Stella 模型下载完成")
+            _console("→ Download complete.")
         t_model = time.monotonic()
+        _console(f"→ Encoding {n_entries} reaction entries with Stella…")
         self._entry_texts = [t for t, _ in entries]
         self._entry_codes = [c for _, c in entries]
         self._entry_vecs = self._model.encode(
