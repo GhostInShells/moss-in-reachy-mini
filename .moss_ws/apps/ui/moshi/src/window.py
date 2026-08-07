@@ -366,7 +366,7 @@ class MoshiWindow(QMainWindow):
     # ---- 状态铭文 ----
 
     def set_state_glyph(self, label: str, course_title: str = "") -> None:
-        """刷新课堂状态铭文（channel 状态钩子/剧情槽变动处调用）。"""
+        """刷新课堂状态铭文（channel 状态钩子/课程槽变动处调用）。"""
         self.stage.state_glyph.set_state(label, course_title)
 
     # ---- 健康检查 ----
@@ -431,7 +431,7 @@ class MoshiWindow(QMainWindow):
 
 
 _DEMO_FEED = (
-    ("logos", "正在解析当前章节剧本… "),
+    ("logos", "正在解析当前章节… "),
     ("logos", "观众落座，灯光就绪。"),
     ("talk", "你好，你是谁？"),
     ("logos", "选定布局 circle，"),

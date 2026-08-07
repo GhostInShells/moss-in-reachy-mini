@@ -1,4 +1,4 @@
-"""moshi 导演 channel：五状态机 + 课程剧情两轴。"""
+"""moshi 导演 channel：五状态机 + 课程两轴。"""
 
 import logging
 
@@ -62,7 +62,7 @@ class Moshi:
             name="moshi",
             description=(
                 "moshi 导演 app——「魔师」（会魔法的老师）是它的中文别名，人类称「魔师」即指它。"
-                "课堂状态机 + 课程剧情两轴。"
+                "课堂状态机 + 课程两轴。"
                 "行为纪律由当前状态注入（moshi_state），口令与出口见其中的出口表。"
             ),
         )
@@ -71,14 +71,14 @@ class Moshi:
 
         default_state = new_channel_state("default", "硬地面态：绝不挂课，正常对话、共在，等口令")
         authoring_state = new_channel_state("authoring", "备课状态，全量原文视图，ai和人类共创（大纲+详文），边改边讲/切态试讲")
-        narrating_state = new_channel_state("narrating", "AI按照剧本讲课，按大纲逐行讲＋渲染；含气闸条款")
+        narrating_state = new_channel_state("narrating", "AI 按课程大纲逐行讲＋渲染；含气闸条款")
         following_state = new_channel_state("following", "跟随状态，AI跟随人类，零发声只渲染；含委托应答条款")
 
         for _state in (default_state, authoring_state, narrating_state, following_state):
             _state.startup(self._glyph_hook(_state.name()))
 
         # ── context ────────────────────────────────────────────────────────
-        # channel 级共享：可加载剧本清单 + 当前课程文件清单（_file_map）同一 provider。
+        # channel 级共享：可加载课程清单 + 当前课程索引（_course_overview）同一 provider。
         channel.build.context_messages(self._context_messages)
 
         default_state.context_messages(self._default_ctx)
@@ -165,35 +165,6 @@ class Moshi:
             return None
         return self._course_storage.read_course(self.current_course.course.name) or self.current_course
 
-    async def _overview(self) -> Message:
-        course = self._fresh_course()
-        if not course:
-            return Message.new("moshi_overview").with_content("（未加载课程）")
-        overview = f"【当前剧本】{course.course.name}\n"
-        if len(course.chapters) > 1:
-            chapters_summary = "\n".join(
-                f"  {pos}. {ch.title}" for pos, ch in enumerate(course.chapters, start=1)
-            )
-            overview += f"【章节索引】\n{chapters_summary}\n"
-        overview += f"\n{course.course.body}"
-        return Message.new("moshi_overview").with_content(overview)
-
-    async def _chapters_index(self) -> Message | None:
-        course = self._fresh_course()
-        if not course or len(course.chapters) <= 1:
-            return None
-        lines = []
-        for pos, ch in enumerate(course.chapters, start=1):
-            glyph = self._status_glyph(ch.status)
-            desc = ch.description or ""
-            if desc:
-                lines.append(f"  {glyph} 第{pos}章「{ch.title}」 — {desc}")
-            else:
-                lines.append(f"  {glyph} 第{pos}章「{ch.title}」")
-        return Message.new("moshi_chapters_index").with_content(
-            "【全部章节】\n" + "\n".join(lines)
-        )
-
     @staticmethod
     def _status_glyph(status: str) -> str:
         if status == "completed":
@@ -202,19 +173,28 @@ class Moshi:
             return "◇"
         return "✎"
 
-    async def _file_map(self) -> str:
-        # channel 级共享：所有状态都能看到当前课程的路径清单（正文按需 view，不 pin）。
-        # 绝对路径喂 file_editor 的 path 参数（相对路径直接报错）；K8 每轮磁盘重读。
-        # 返回纯文本并入 _context_messages 单条消息；未加载课程返回空串。
-        course = self._fresh_course()
-        if not course:
-            return ""
+    async def _course_overview(self, course: CourseResourceInfo) -> str:
+        """当前课程的轻量索引：课程名 + 各章大纲（title+description）+ 各章绝对路径。
+
+        channel 级共享（所有状态可见）。正文不进上下文——元数据/章节全文按需 view。
+        K8：course 由 _fresh_course() 每轮磁盘重读，外部编辑后此处即时反映。
+        绝对路径直接喂 file_editor 的 path 参数（相对路径会报错）。
+        """
         course_dir = self._course_storage.course_dir(course.course.name)
-        lines = [f"  {course_dir / COURSE_META_FILENAME}  ← 课程元数据（大纲/素材索引/角色音色/表演提示）"]
-        for pos, ch in enumerate(course.chapters, start=1):
-            path = course_dir / f"{ch.id}.md"
-            lines.append(f"  {path}  ← 第{pos}章「{ch.title}」")
-        return "【当前课程文件】\n" + "\n".join(lines)
+        lines = [f"【当前课程】{course.course.name}"]
+        lines.append(
+            f"  元数据 → {course_dir / COURSE_META_FILENAME}（大纲/素材索引/角色音色/表演提示）"
+        )
+        if course.chapters:
+            lines.append("【章节大纲】")
+            for pos, ch in enumerate(course.chapters, start=1):
+                path = course_dir / f"{ch.id}.md"
+                glyph = self._status_glyph(ch.status)
+                desc = f" — {ch.description}" if ch.description else ""
+                lines.append(f"  {glyph} 第{pos}章「{ch.title}」{desc} → {path}")
+        else:
+            lines.append("  （课程暂无章节）")
+        return "\n".join(lines)
 
     async def _lecture_ctx(self, state_name: str) -> list[Message]:
         return [self._state_discipline(state_name)]
@@ -233,10 +213,10 @@ class Moshi:
                 lines.append(f"  {name}（{len(info.chapters)}章, {info.course.total_duration}）{marker}{desc}")
             courses_str = "\n".join(lines)
         else:
-            courses_str = "（无可用剧本）"
-        content = f"【可加载剧本】\n{courses_str}"
-        if files := await self._file_map():
-            content += "\n\n" + files
+            courses_str = "（无可用课程）"
+        content = f"【可加载课程】\n{courses_str}"
+        if course := self._fresh_course():
+            content += "\n\n" + await self._course_overview(course)
         return [Message.new("moshi_courses").with_content(content)]
 
     async def _default_ctx(self) -> list[Message]:
@@ -244,11 +224,7 @@ class Moshi:
 
     async def _authoring_ctx(self) -> list[Message]:
         msgs = [self._state_discipline("authoring")]
-        if self.current_course:
-            msgs.append(await self._overview())
-            if (idx := await self._chapters_index()) is not None:
-                msgs.append(idx)
-        else:
+        if not self.current_course:
             msgs.append(Message.new("moshi_warning").with_content(
                 "⚠️ 当前未加载课程。你对这门课一无所知——不要根据课程名凭训练数据"
                 "编造大纲、详文、素材。人指明了课程就 load_course(name)，"
@@ -266,7 +242,7 @@ class Moshi:
 
     async def load_course(self, name: str) -> Observe:
         """
-        加载课程。
+        把 name 设为当前工作课程，返回课程元数据文件（COURSE.md）的正文全文。
 
         :param name: 课程名。
         """
@@ -279,18 +255,12 @@ class Moshi:
         if self.current_course is None:
             return Observe.new(f"课程「{name}」已不存在（可能已被删除）。")
         course = self.current_course
-        course_dir = self._course_storage.course_dir(course.course.name)
-        lines = [
-            f"  课程元数据（大纲/素材索引/角色音色/表演提示）→ {course_dir / COURSE_META_FILENAME}"
-        ]
-        if course.chapters:
-            first = course.chapters[0]
-            lines.append(f"  起始章「{first.title}」正文 → {course_dir / f'{first.id}.md'}")
-        else:
-            lines.append("  课程无章节。")
+        meta_path = self._course_storage.course_dir(course.course.name) / COURSE_META_FILENAME
+        body = meta_path.read_text(encoding="utf-8")
         return Observe.new(
-            f"已加载「{course.course.name}」（{len(course.chapters)}章）。课程文件：\n"
-            + "\n".join(lines)
+            f"已打开课程「{course.course.name}」\n"
+            f"共{len(course.chapters)}章，通过读取章节地址对应的文件获取章节内容\n"
+            f"【COURSE.md 正文】\n{body}"
         )
 
     async def create_course(self, name: str, description: str = "") -> Observe:
@@ -320,7 +290,7 @@ class Moshi:
         :param description: 章节简介。
         """
         if not self.current_course:
-            return Observe.new("尚未加载课程。请先 load_course。")
+            return Observe.new("尚未打开课程。请先 load_course。")
         self._course_storage.create_chapter(self.current_course.course.name, name, description)
         self.available_courses = list(await self._course_storage.list_infos())
         self.current_course = next(

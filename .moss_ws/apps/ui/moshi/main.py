@@ -2,7 +2,7 @@
 
 四状态课堂模型：状态槽由框架 StatefulChannel 承载（with_state 四态 +
 内建 switch_state），激活状态的 context 注入行为纪律（状态 md）并按状态
-分形投影课程内容，专属命令随状态并入/移出；剧情槽（load/unload_course，
+分形投影课程内容，专属命令随状态并入/移出；课程槽（load_course，
 课程内容）挂 main context，两轴正交。
 
 课程数据通过标准 MOSS 资源体系（moshi-course scheme）管理：
@@ -122,7 +122,7 @@ async def main(matrix: Matrix, window: MoshiWindow):
     course_storage = await _get_course_storage(matrix)
     root = matrix.cell_workspace.root()
     state_storage = root.sub_storage("states")
-    config_storage = matrix.cell_workspace.configs()
+    config_storage = root.sub_storage("config")
 
     moshi = Moshi(course_storage, state_storage, window, config_storage, logger=matrix.logger)
     await moshi.start()

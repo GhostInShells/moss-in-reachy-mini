@@ -72,7 +72,7 @@ def test_extract_locators_fullwidth_parens():
 
 
 def test_extract_locators_square_bracket_suffix():
-    """屏幕剧本表格里的 [locator] 正确提取，不含尾部 ]。"""
+    """屏幕课程表格里的 [locator] 正确提取，不含尾部 ]。"""
     text = "上屏:无眼的我[pil-image://workspace-assets/无眼的我.png]"
     assert _extract_locators(text) == {"pil-image://workspace-assets/无眼的我.png"}
 

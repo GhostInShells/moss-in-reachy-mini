@@ -171,7 +171,7 @@ class CourseResourceInfo(ResourceInfo):
 
     @classmethod
     def scheme_description(cls) -> str:
-        return "Moshi 导演模式课程资源 — 章节化演示剧本，含课程级元信息和章节级剧本数据"
+        return "Moshi 导演模式课程资源 — 章节化演示课程，含课程级元信息和章节级课程正文"
 
 
 # ── Item ──────────────────────────────────────────────────────────────────
@@ -254,7 +254,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             "",
             "路径格式:",
             "  {course}/_meta          课程级元信息（描述、表演纪律、知识背景）",
-            "  {course}/0X-chapter.md  章节剧本（含 frontmatter 元信息 + markdown 剧本）",
+            "  {course}/0X-chapter.md  章节课程（含 frontmatter 元信息 + markdown 课程正文）",
             "",
             f"已扫描课程 ({len(self._course_names())} 门):",
         ]
@@ -603,4 +603,4 @@ class CourseResourceStorageMeta(ResourceStorageMeta):
         return self._host
 
     def description(self) -> str:
-        return "Moshi 导演模式课程资源存储 — 章节化演示剧本的扫描与管理"
+        return "Moshi 导演模式课程资源存储 — 章节化演示课程的扫描与管理"
