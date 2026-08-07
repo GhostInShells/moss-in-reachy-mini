@@ -15,6 +15,7 @@ from ApplicationServices import (
     AXUIElementCreateApplication,
     AXUIElementSetAttributeValue,
     AXValueCreate,
+    AXValueGetValue,
     kAXMinimizedAttribute,
     kAXPositionAttribute,
     kAXSizeAttribute,
@@ -170,6 +171,18 @@ class MacOSDesktopUI(DesktopUI):
 
     def launch(self, bundle: str) -> None:
         subprocess.run(["open", "-a", bundle], check=True)
+
+    def window_frame(self, pid: int) -> tuple[float, float, float, float] | None:
+        """AX 读回主窗口 frame,跨 Space 返回真坐标。窗口不可用返回 None。"""
+        try:
+            window = self._ax_window(pid)
+            _, posv = AXUIElementCopyAttributeValue(window, kAXPositionAttribute, None)
+            _, sizev = AXUIElementCopyAttributeValue(window, kAXSizeAttribute, None)
+            _, pt = AXValueGetValue(posv, kAXValueCGPointType, None)
+            _, sz = AXValueGetValue(sizev, kAXValueCGSizeType, None)
+            return pt.x, pt.y, sz.width, sz.height
+        except RuntimeError:
+            return None
 
     # --- helpers -------------------------------------------------
 

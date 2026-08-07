@@ -212,9 +212,12 @@ async def test_show_unknown_target_rejected(cache):
 
 
 class _RecordingUI:
-    def __init__(self, screens, windows):
+    """桌面 UI 测试替身:on-screen windows() 之外的窗口走 window_frame 兜底。"""
+
+    def __init__(self, screens, windows, window_frame=None):
         self._screens = screens
         self._windows = windows
+        self._window_frame = window_frame
         self.calls = []
 
     def screens(self):
@@ -222,6 +225,12 @@ class _RecordingUI:
 
     def windows(self):
         return self._windows
+
+    def window_frame(self, pid):
+        if self._window_frame is not None:
+            return self._window_frame(pid)
+        w = next((w for w in self._windows if w.pid == pid), None)
+        return (w.x, w.y, w.width, w.height) if w else None
 
     def running_pid(self, window_name):
         return self._windows[0].pid if self._windows else None
@@ -265,6 +274,22 @@ async def test_set_frame_explicit_screen_offsets_by_that_screen(cache):
     await chan.set_frame("ai_eye", 100, 80, 500, 400, screen=0)
     # 显式指定主屏:按主屏 frame 原点(0,0)偏移
     assert ui.calls == [(os.getpid(), 0 + 100, 38 + 80, 500, 400)]
+
+
+@pytest.mark.asyncio
+async def test_set_frame_window_on_other_space_uses_ax_frame(cache):
+    # 窗口在副屏、但不在当前 Space 的 on-screen 清单里(windows() 为空):
+    # 位置只能靠 AX window_frame 兜底,缺省应仍按副屏局部坐标换算,不甩回主屏
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    main, ext, _ = _fake_win_on_ext()
+    ui = _RecordingUI(
+        [main, ext], [],
+        window_frame=lambda pid: (-394 + 200, -1440 + 200, 800, 600),
+    )
+
+    chan = DesktopChannel(ui, cache, DesktopAppsConfig())
+    await chan.set_frame("ai_eye", 100, 80, 500, 400)
+    assert ui.calls == [(os.getpid(), -394 + 100, -1440 + 80, 500, 400)]
 
 
 # --- 真桌面完整生命周期:计算器 ---------------------------------------

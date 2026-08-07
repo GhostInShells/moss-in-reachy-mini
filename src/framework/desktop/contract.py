@@ -42,6 +42,15 @@ class DesktopUI(abc.ABC):
         """所有 Space 的普通窗口(含当前 Space 看不到的),用于补全屏幕标注。"""
 
     @abc.abstractmethod
+    def window_frame(self, pid: int) -> tuple[float, float, float, float] | None:
+        """AX 读回主窗口 frame (x, y, w, h),跨 Space 可靠(真坐标)。
+
+        用于定位"窗口当前在哪块屏上":on-screen CG 清单只反映当前 Space,
+        CG all 对非当前 Space 的窗口报偏移坐标,AX 才是真位置。
+        窗口不可用(无窗/隐藏)返回 None。
+        """
+
+    @abc.abstractmethod
     def running_pid(self, app_name: str) -> int | None:
         """按应用本地化名找运行中进程的 pid(含已 hide 的 app),找不到返回 None。"""
 

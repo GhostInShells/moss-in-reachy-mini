@@ -276,11 +276,17 @@ class DesktopChannel:
     # --- helpers -----------------------------------------------------
 
     async def _window_of(self, pid: int):
-        # on-screen 清单只反映当前 Space;查不到返回 None,调用方自行兜底
-        return next(
-            (w for w in await asyncio.to_thread(self.ui.windows) if w.pid == pid),
-            None,
-        )
+        # on-screen 清单只反映当前 Space:当前 Space 直接返回(CG 坐标即真坐标)。
+        # 其他 Space 的窗口不在清单里,且 CG all 对它们报偏移坐标,改用 AX 真坐标
+        # 兜底——否则 set_frame 定位不到当前屏,缺省坐标会被当全局甩回主屏。
+        for w in await asyncio.to_thread(self.ui.windows):
+            if w.pid == pid:
+                return w
+        frame = await asyncio.to_thread(self.ui.window_frame, pid)
+        if frame is None:
+            return None
+        x, y, w, h = frame
+        return WindowInfo(wid=0, pid=pid, owner="", x=x, y=y, width=w, height=h)
 
     def _remember(self, app: str, win) -> None:
         if win is not None:
