@@ -26,6 +26,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_ROOT / "src"))
 sys.path.insert(0, str(_ROOT / ".moss_ws" / "src"))
 
+from ghoshell_moss.core.blueprint.matrix import Matrix
 from ghoshell_moss.core.blueprint.memento import Moment
 from ghoshell_moss.message import Message
 from pydantic_ai.messages import ModelRequest
@@ -873,6 +874,52 @@ class TestExitCompaction:
         notes = m._memento.show(commits[0].id).notes
         assert notes[-1].by == "memento-reflection"
         assert "LLM 退出摘要" in notes[-1].title
+
+    @pytest.mark.asyncio
+    async def test_exit_emits_tui_lifecycle_status(self, tmp_path):
+        m = _memory(tmp_path)
+        for i in range(2):
+            m.remember(_moment(f"帧{i}", "x"))
+
+        class _FakeSession:
+            def __init__(self):
+                self.outputs: list[tuple] = []
+
+            def output(self, *args, **kwargs):
+                self.outputs.append((args, kwargs))
+
+        class _FakeMatrix:
+            def __init__(self, session):
+                self.session = session
+
+        fake_session = _FakeSession()
+        fake_matrix = _FakeMatrix(fake_session)
+
+        class _ContainerWithMatrix(_FakeContainer):
+            def get(self, contract):
+                if contract is Matrix:
+                    return fake_matrix
+                return super().get(contract)
+
+        meta = LynnMeta(
+            name="lynn-test",
+            soul_content="test soul",
+            model=FunctionModel(stream_function=_never_stream),
+        )
+        ghost = meta.factory(_ContainerWithMatrix(m))
+        async with ghost:
+            pass
+
+        # 退出收尾向 TUI 外显 lifecycle 状态：开始提示 + 完成提示，不让用户空等。
+        lifecycle = [
+            (args, kwargs) for args, kwargs in fake_session.outputs
+            if args and args[0] == "lifecycle"
+        ]
+        assert len(lifecycle) == 2
+        start = lifecycle[0][0][1].to_content_string()
+        end = lifecycle[1][0][1].to_content_string()
+        assert "正在整理记忆" in start
+        assert "正在退出" in end
 
 
 # ── 启动追赶压缩（T7）────────────────────────────────

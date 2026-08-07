@@ -600,6 +600,21 @@ class LynnGhost(Atom):
                 log=f"moment={moment_id}",
             )
 
+    def _output_to_tui(self, content: str, *, log: str = "") -> None:
+        """向 TUI 外显 lifecycle 状态行 (与 thinking/usage 同一条 session.output 链路).
+
+        仅当容器里有 Matrix 时生效——单测容器无 Matrix 即 no-op。exit 收尾时
+        Matrix 仍可用 (MossRuntime 在 ghost 之后才 close, ghost_runtime LIFO)。
+        """
+        matrix = self._container.get(Matrix)
+        if matrix is None:
+            return
+        matrix.session.output(
+            "lifecycle",
+            Message.new().with_content(content),
+            log=log,
+        )
+
     # ── 反思旁路调度 ─────────────────────────────────
     #
     # commit 后异步追加释义 note, 不阻塞 articulate 热路径; 失败只记观测,
@@ -728,6 +743,8 @@ class LynnGhost(Atom):
         # T6: 退出前收尾——剩余 staging 全量机械冻结（best-effort，失败不阻塞
         # 退出）。冻结 commit 交反思循环异步 LLM 释义，退出前 await 落地，让
         # 末 commit 带完整摘要 note；kill -9/断电兜底由启动追赶压缩承接（K5）。
+        # 收尾含一次 await LLM 释义，先向 TUI 外显状态，避免用户空等退出。
+        self._output_to_tui("正在整理记忆，准备退出…", log="exit compaction")
         try:
             commit = self._get_memory().compact()
         except Exception as error:  # noqa: BLE001 - 收尾压缩是非致命旁路
@@ -741,6 +758,10 @@ class LynnGhost(Atom):
             final = list(self._reflection_tasks)
             if final:
                 await asyncio.gather(*final, return_exceptions=True)
+        self._output_to_tui(
+            "记忆已保存，正在退出",
+            log=f"commit={commit.id if commit else None}",
+        )
         await super().__aexit__(exc_type, exc_val, exc_tb)
 
 
