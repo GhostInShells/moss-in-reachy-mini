@@ -563,7 +563,7 @@ class ImporterPane(QWidget):
 
 
 class BundlePane(QWidget):
-    """课程打包面板：导出课程为 .moss-course.zip / 导入 zip 到本地。
+    """course 打包面板：导出 course 为 .moss-course.zip / 导入 zip 到本地。
 
     依赖通过 set_deps() 注入（CourseResourceStorage + ResourceRegistry + assets_dir），
     与 ImporterPane.set_assets_root() 同模式。
@@ -583,7 +583,7 @@ class BundlePane(QWidget):
         layout.setSpacing(10)
 
         # ── 导出区 ──
-        self._export_header = QLabel("导出课程")
+        self._export_header = QLabel("导出 course")
         self._export_header.setStyleSheet(theme.mono_qss(size=10, color=theme.TEXT_LO))
         layout.addWidget(self._export_header)
 
@@ -644,7 +644,7 @@ class BundlePane(QWidget):
         layout.addWidget(sep)
 
         # ── 导入区 ──
-        self._import_header = QLabel("导入课程")
+        self._import_header = QLabel("导入 course")
         self._import_header.setStyleSheet(theme.mono_qss(size=10, color=theme.TEXT_LO))
         layout.addWidget(self._import_header)
 
@@ -662,7 +662,7 @@ class BundlePane(QWidget):
         zip_row.addWidget(import_browse)
         layout.addLayout(zip_row)
 
-        self._force_cb = QCheckBox("覆盖已有课程（force）")
+        self._force_cb = QCheckBox("覆盖已有 course（force）")
         self._force_cb.setStyleSheet(
             f"color: {theme.TEXT_MID}; font-size: 11px;"
             "background: transparent; spacing: 6px;"
@@ -722,7 +722,7 @@ class BundlePane(QWidget):
         worker.failed.connect(self._on_courses_failed)
         worker.start()
 
-    # ── 课程列表 ──
+    # ── course 列表 ──
 
     def _clear_course_rows(self) -> None:
         while self._course_col.count() > 1:
@@ -739,7 +739,7 @@ class BundlePane(QWidget):
         course_metas.sort(key=lambda m: m.course.name)
 
         if not course_metas:
-            placeholder = QLabel("还没有课程")
+            placeholder = QLabel("还没有 course")
             placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
             placeholder.setStyleSheet(theme.body_qss(size=11, color=theme.TEXT_LO))
             self._course_col.insertWidget(0, placeholder)
@@ -795,7 +795,7 @@ class BundlePane(QWidget):
             self._export_status.setText("依赖未就绪，稍后再试")
             return
         if not self._selected_course:
-            self._export_status.setText("先选择一个课程")
+            self._export_status.setText("先选择一个 course")
             return
         target_dir = self._export_dir_edit.text().strip()
         if not target_dir:
@@ -830,7 +830,7 @@ class BundlePane(QWidget):
 
     def _browse_zip(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择课程包", "",
+            self, "选择 course 包", "",
             "Course Bundle (*.moss-course.zip);;All Files (*)",
         )
         if path:
@@ -924,10 +924,10 @@ class ToolboxDrawer(QFrame):
         self._seg_group = QButtonGroup(self)
         self._stack = QStackedWidget()
 
-        # 课程打包 (index 0)
+        # course 打包 (index 0)
         self._bundle_pane = BundlePane()
         self._stack.addWidget(self._bundle_pane)
-        bundle_btn = QPushButton("课程")
+        bundle_btn = QPushButton("course")
         bundle_btn.setCheckable(True)
         bundle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         bundle_btn.setStyleSheet(
@@ -969,7 +969,7 @@ class ToolboxDrawer(QFrame):
             self._refresh_current_pane()
 
     def set_bundle_deps(self, course_storage, registry, assets_dir: Path) -> None:
-        """注入课程打包依赖。"""
+        """注入 course 打包依赖。"""
         self._bundle_pane.set_deps(course_storage, registry, assets_dir)
 
     def _on_tab_clicked(self, index: int) -> None:

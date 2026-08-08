@@ -2,26 +2,27 @@
 
 基于 ghoshell_moss.contracts.resource 抽象实现。
 scheme = "moshi-course", host = "workspace-courses".
-path 编码: "{course_name}/_meta" (课程级) 或 "{course_name}/{chapter_file}" (章节级).
+path 编码: "{course_name}/_meta" (course 级) 或 "{course_name}/{chapter_file}" (章节级).
 
-底层数据落在 workspace assets 的 moshi_courses/ 下：每个课程一个目录，
-COURSE.md 定义课程，0*.md 章节文件各自携带 YAML frontmatter。
+底层数据落在 workspace assets 的 moshi_courses/ 下：每个 course 一个目录，
+COURSE.md 定义 course，0*.md 章节文件各自携带 YAML frontmatter。
 
 寻址走 MOSS Storage 契约（构造时注入 course_storage: Storage）；Storage 无目录
 遍历 API，故 scan() 在构造处一次性 .abspath() 转 pathlib 作遍历根。
 
 本模块住在共享的 framework.resources，host 侧 mode 与 app 进程都能 import：
 host 侧经 CourseResourceStorageMeta 注册进 ResourceRegistry（locator 可消费），
-app 侧（moshi 备课）直接构造 storage 走 bespoke 写通道。
+app 侧（moshi 创作）直接构造 storage 走 bespoke 写通道。
 """
 
 import logging
 import shutil
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 
 import frontmatter
 from ghoshell_moss.contracts import Storage
+from ghoshell_moss.contracts.configs import ConfigType
 from pydantic import BaseModel, Field
 
 from ghoshell_moss.contracts.resource import (
@@ -32,7 +33,7 @@ from ghoshell_moss.contracts.resource import (
 )
 from ghoshell_container import IoCContainer, INSTANCE
 
-# 课程级元信息的物理文件名（path token `_meta` 映射到它）。
+# course 级元信息的物理文件名（path token `_meta` 映射到它）。
 COURSE_META_FILENAME = "COURSE.md"
 
 __all__ = [
@@ -42,9 +43,24 @@ __all__ = [
     "CourseResourceItem",
     "CourseResourceStorage",
     "CourseResourceStorageMeta",
+    "CourseMetaTemplateConfig",
     "FileEditError",
     "precheck_content",
 ]
+
+
+class CourseMetaTemplateConfig(ConfigType):
+    """COURSE.md 建课模板版本：v2(默认,四小节)或 legacy(旧四节)。
+
+    仅控制 create_course 用哪个建课模板；资源机制对两种模板天然兼容
+    (legacy 模板无 `resources:` frontmatter → 解析 [] → 不注入)。
+    """
+
+    version: Literal["v2", "legacy"] = "v2"
+
+    @classmethod
+    def conf_name(cls) -> str:
+        return "course_meta_template"
 
 
 class FileEditError(Exception):
@@ -75,9 +91,9 @@ def precheck_content(filename: str, content: str) -> None:
     规则（作者面硬约定）：
     - 内容以 ``---`` 行开头 ⇒ 必须是合法 frontmatter（成对 ``---``、YAML 可解析）；
       否则内容完全自由。
-    - ``COURSE.md`` 附加：description 非空（课程列表/标题的展示字段；建课时可留空回退课程名）。
+    - ``COURSE.md`` 附加：description 非空（course 列表/标题的展示字段；建课时可留空回退 course 名）。
 
-    坏 YAML 若落盘会让 refresh() 扫描降级跳过该文件（课程"消失"），
+    坏 YAML 若落盘会让 refresh() 扫描降级跳过该文件（course "消失"），
     故必须在门口拦，磁盘永远不出现扫不动的文件。
     """
     stripped = content.strip()
@@ -91,7 +107,7 @@ def precheck_content(filename: str, content: str) -> None:
     if filename == COURSE_META_FILENAME and not str(fm.get("description") or "").strip():
         raise FileEditError(
             "COURSE.md 的 frontmatter 必须含非空 description"
-            "（课程列表与标题展示全靠它承重）。"
+            "（course 列表与标题展示全靠它承重）。"
         )
 
 
@@ -102,9 +118,11 @@ class CourseMeta(BaseModel):
     """COURSE.md 完整承载：YAML frontmatter 元信息 + markdown 正文。
 
     frontmatter 字段（来自 COURSE.md 的 YAML 头）：
-    - name:         课程名（回退为磁盘目录名）
-    - description:  课程简介（课程列表/标题展示字段；建课时可留空）
-    - total_duration: 课程时长标注（如 "45min"），只作展示
+    - name:         course 名（回退为磁盘目录名）
+    - description:  course 简介（course 列表/标题展示字段；建课时可留空）
+    - total_duration: course 时长标注（如 "45min"），只作展示
+    - resources:    course 资源依赖声明（纯 locator 列表，moshi 校验后注入上下文；
+                    见 course-resources-injection feature）
 
     正文字段：
     - body:         剥离 frontmatter 后的 markdown 正文（AIOS 知识背景/大纲/表演提示）
@@ -116,6 +134,7 @@ class CourseMeta(BaseModel):
     name: str = Field(default="")
     description: str = Field(default="")
     total_duration: str = Field(default="")
+    resources: list[str] = Field(default_factory=list)
     body: str = Field(default="")
     model_config = {"extra": "allow"}
 
@@ -129,7 +148,7 @@ class ChapterMeta(BaseModel):
         来自 frontmatter，均有文件名回退，零 frontmatter 章节也能入册。
     status:
         章节状态：draft（空章节）/ in-progress（有内容未确认）/ completed（确认落盘）。
-        来自 frontmatter；缺失时默认为 in-progress（向前兼容老课程）。
+        来自 frontmatter；缺失时默认为 in-progress（向前兼容老 course）。
     body:
         剥离 frontmatter 后的 markdown 正文。
 
@@ -150,7 +169,7 @@ class ChapterMeta(BaseModel):
 class CourseResourceInfo(ResourceInfo):
     """moshi-course 资源元信息。
 
-    一条 CourseResourceInfo 代表一门完整课程：course 承载 COURSE.md 全量，
+    一条 CourseResourceInfo 代表一门完整 course ： course 承载 COURSE.md 全量，
     chapters 承载所有章节全量。
     """
 
@@ -171,14 +190,14 @@ class CourseResourceInfo(ResourceInfo):
 
     @classmethod
     def scheme_description(cls) -> str:
-        return "Moshi 导演模式课程资源 — 章节化演示课程，含课程级元信息和章节级课程正文"
+        return "Moshi 导演模式 course 资源 — 章节化演示 course，含 course 级元信息和章节级 course 正文"
 
 
 # ── Item ──────────────────────────────────────────────────────────────────
 
 
 class CourseResourceItem(ResourceItem[CourseResourceInfo, str]):
-    """课程资源项。meta 立即可用，get() 返回文件内容（章节 markdown 或课程 body）。
+    """course 资源项。meta 立即可用，get() 返回文件内容（章节 markdown 或 course body）。
 
     put 场景下由调用方构造：meta.path 定位目标，content 为待写磁盘原文。
     """
@@ -207,7 +226,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
 
     构造时注入 course_storage: Storage（寻址走 MOSS workspace 契约）。
     Storage 无目录遍历 API，故构造处一次性 .abspath() 转 pathlib 作 scan 根。
-    scan() 扫描根下所有课程目录，结果全量缓存在内存（课程数据量小，百 KB 级）。
+    scan() 扫描根下所有 course 目录，结果全量缓存在内存（course 数据量小，百 KB 级）。
     """
 
     def __init__(
@@ -215,10 +234,12 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         course_storage: Storage,
         host: str = "workspace-courses",
         template_storage: Storage | None = None,
+        template_version: str = "v2",
     ) -> None:
         self._host = host
         self._course_storage = course_storage
         self._template_storage = template_storage
+        self._template_version = template_version
         self._root: Path = course_storage.abspath()
         self._metas: list[CourseResourceInfo] = []
         self._by_path: dict[str, CourseResourceInfo] = {}
@@ -250,13 +271,13 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
 
     def usage(self) -> str:
         lines = [
-            f"moshi-course://{self._host} — Moshi 课程资源",
+            f"moshi-course://{self._host} — Moshi course 资源",
             "",
             "路径格式:",
-            "  {course}/_meta          课程级元信息（描述、表演纪律、知识背景）",
-            "  {course}/0X-chapter.md  章节课程（含 frontmatter 元信息 + markdown 课程正文）",
+            "  {course}/_meta          course 级元信息（描述、表演纪律、知识背景）",
+            "  {course}/0X-chapter.md  章节 course（含 frontmatter 元信息 + markdown course 正文）",
             "",
-            f"已扫描课程 ({len(self._course_names())} 门):",
+            f"已扫描 course ({len(self._course_names())} 个):",
         ]
         for name in self._course_names():
             info = next((m for m in self._metas if m.course.name == name), None)
@@ -311,10 +332,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         return CourseResourceItem(meta, content)
 
     async def put(self, item: ResourceItem[CourseResourceInfo, str]) -> str:
-        """资源级写入口 = 课程主体增删（upsert 单文件）。
+        """资源级写入口 = course 主体增删（upsert 单文件）。
 
         从 item.info.path 解码 (course, filename)，item.get() 取磁盘原文，
-        走 precheck_content → 落盘 → refresh，返回 locator。课程目录不存在则新建
+        走 precheck_content → 落盘 → refresh，返回 locator。course 目录不存在则新建
         （put 是通用搬运入口，允许建课；与 bespoke create_course 的脚手架职责分开）。
         """
         meta = item.info
@@ -334,9 +355,9 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         ).locator
 
     async def delete(self, path: str) -> bool:
-        """资源级删除 = 课程主体删除。
+        """资源级删除 = course 主体删除。
 
-        删 {course}/_meta → 连同整个课程目录移除（课程主体消亡）；
+        删 {course}/_meta → 连同整个 course 目录移除（course 主体消亡）；
         删 {course}/{file} → 仅移除该章节文件。命中返回 True，refresh 同步索引。
         """
         course_name, filename = _decode_path(path)
@@ -364,47 +385,50 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
     def create_course(self, name: str, description: str = "") -> None:
         """脚手架建课：目录 + COURSE.md → refresh。
 
-        - description 可选，留空回退为课程名（课程身份 = 目录名，不依赖 description 反查）；
+        - description 可选，留空回退为 course 名（course 身份 = 目录名，不依赖 description 反查）；
         - 模板不写草稿标记——机制不强制，AI 想标自己写；
         - 章节通过 create_chapter 另行创建。
         """
         if not name.strip():
-            raise FileEditError("课程名不能为空。")
+            raise FileEditError("course 名不能为空。")
         if "/" in name or "\\" in name or ".." in name:
-            raise FileEditError(f"课程名非法：'{name}'（不得含路径分隔符/..）")
+            raise FileEditError(f"course 名非法：'{name}'（不得含路径分隔符/..）")
         desc = description.strip() or name
 
         self._ensure_scanned()
         names = self._course_names()
         if name in names or (self._root / name).exists():
             raise FileEditError(
-                f"课程「{name}」已存在（现有：{'、'.join(names)}）。改稿请 load_course。"
+                f"course 「{name}」已存在（现有：{'、'.join(names)}）。改稿请 load_course。"
             )
 
         course_dir = self._root / name
         course_dir.mkdir(parents=True)
+        template_name = (
+            "course_meta.v2.md" if self._template_version == "v2" else "course_meta.md"
+        )
         (course_dir / COURSE_META_FILENAME).write_text(
-            self._load_template("course_meta.md").format(
+            self._load_template(template_name).format(
                 name=name, description=desc, total_duration=""
             ), encoding="utf-8"
         )
         self.refresh()
 
     def create_chapter(self, course_name: str, name: str, description: str = "") -> None:
-        """在指定课程下新建章节文件（脚手架模板占位）→ refresh。
+        """在指定 course 下新建章节文件（脚手架模板占位）→ refresh。
 
         order 自增，文件名自动编为 0{order}-{name}.md。
         AI 只需给语义名（如 "detail"、"overview"），不用数序号。
 
         Args:
-            course_name: 课程目录名。
+            course_name: course 目录名。
             name: 章节语义名（不含序号，如 "detail"）。带 ".md" 后缀时自动剥除。
             description: 章节简介（写入 frontmatter description）。
         """
         name = name[:-3] if name.endswith(".md") else name
         course_dir = self._root / course_name
         if not course_dir.is_dir():
-            raise FileEditError(f"课程 '{course_name}' 不存在。请先 create_course。")
+            raise FileEditError(f"course '{course_name}' 不存在。请先 create_course。")
         existing = list(course_dir.glob(f"[0-9]*-{name}.md"))
         if existing:
             raise FileEditError(f"章节 '{name}' 已存在（{existing[0].name}），请直接编辑该章节文件而非重复创建。")
@@ -423,10 +447,10 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         return self._root / name
 
     def read_course(self, name: str) -> CourseResourceInfo | None:
-        """从磁盘重读单门课程（不写缓存索引）。
+        """从磁盘重读单个 course（不写缓存索引）。
 
-        K8：moshi 每轮 context 重读当前课程，保证外部 file_editor 编辑后
-        overview/detail 是磁盘最新投影。课程目录不存在或解析失败返回 None。
+        K8：moshi 每轮 context 重读当前 course，保证外部 file_editor 编辑后
+        overview/detail 是磁盘最新投影。course 目录不存在或解析失败返回 None。
         """
         course_dir = self._root / name
         meta_file = course_dir / COURSE_META_FILENAME
@@ -436,14 +460,14 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             return self._parse_course(course_dir, meta_file)
         except Exception:
             logging.getLogger("moshi.course_storage").exception(
-                "重读课程失败: %s", name
+                "重读 course 失败: %s", name
             )
             return None
 
     # ── scan ─────────────────────────────────────────────────────────
 
     def scan(self) -> None:
-        """扫描根目录下所有课程目录，构建 meta 索引。"""
+        """扫描根目录下所有 course 目录，构建 meta 索引。"""
         self._metas.clear()
         self._by_path.clear()
         self._file_paths.clear()
@@ -458,12 +482,12 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             meta_file = course_dir / COURSE_META_FILENAME
             if not meta_file.exists():
                 continue
-            # per-course 容错：单个课程写坏（如 COURSE.md 坏 YAML）只跳过该课，不崩全局扫描
+            # per-course 容错：单个 course 写坏（如 COURSE.md 坏 YAML）只跳过该 course，不崩全局扫描
             try:
                 self._scan_course(course_dir, meta_file)
             except Exception:
                 logging.getLogger("moshi.course_storage").exception(
-                    "跳过无法扫描的课程目录: %s", course_dir.name
+                    "跳过无法扫描的 course 目录: %s", course_dir.name
                 )
 
         self._scanned = True
@@ -477,7 +501,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             self.scan()
 
     def _parse_course(self, course_dir: Path, meta_file: Path) -> CourseResourceInfo:
-        """纯解析单门课程（frontmatter + 章节），不写缓存索引。
+        """纯解析单个 course（frontmatter + 章节），不写缓存索引。
 
         供 _scan_course（scan 缓存路径）与 read_course（每轮最新投影）共用，
         保证两条读取路径的解析结果一致。
@@ -492,10 +516,18 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         description = fm.get("description") or ""
         total_duration = str(fm.get("total_duration") or "")
 
+        # 资源声明：防御式提取——非 list → []；列表项只收非空字符串
+        # （空项 `- `/`- # 注释` 解析为 None，须滤掉，不能产出 "None" locator）
+        raw_resources = fm.get("resources")
+        if isinstance(raw_resources, list):
+            resources = [r for r in raw_resources if isinstance(r, str) and r.strip()]
+        else:
+            resources = []
+
         # 扫描章节文件（按文件名排序，0*.md）
         chapter_metas: list[ChapterMeta] = []
         for pos, ch_file in enumerate(sorted(course_dir.glob("0*.md")), start=1):
-            # per-file 容错：单个章节坏数据只跳过该文件，不拖垮整门课
+            # per-file 容错：单个章节坏数据只跳过该文件，不拖垮整个 course
             try:
                 ch_raw = ch_file.read_text()
                 ch_post = frontmatter.loads(ch_raw)
@@ -520,7 +552,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
                 body=ch_body,
             ))
 
-        # 课程级 meta（章节已按文件名排序，消费方可直接遍历）
+        # course 级 meta（章节已按文件名排序，消费方可直接遍历）
         meta_path = f"{course_name}/_meta"
         return CourseResourceInfo(
             host=self._host,
@@ -530,13 +562,14 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
                 name=name,
                 description=description,
                 total_duration=total_duration,
+                resources=resources,
                 body=body,
             ),
             chapters=chapter_metas,
         )
 
     def _scan_course(self, course_dir: Path, meta_file: Path) -> None:
-        """扫描单个课程目录（解析 + 写缓存索引）。"""
+        """扫描单个 course 目录（解析 + 写缓存索引）。"""
         course_info = self._parse_course(course_dir, meta_file)
         course_name = course_info.course.name
         dir_name = course_dir.name
@@ -556,7 +589,7 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         self._file_paths[meta_path] = meta_file
 
     def _course_names(self) -> list[str]:
-        """返回已扫描的课程名列表（去重，保持顺序）。"""
+        """返回已扫描的 course 名列表（去重，保持顺序）。"""
         seen = set()
         names = []
         for m in self._metas:
@@ -603,4 +636,4 @@ class CourseResourceStorageMeta(ResourceStorageMeta):
         return self._host
 
     def description(self) -> str:
-        return "Moshi 导演模式课程资源存储 — 章节化演示课程的扫描与管理"
+        return "Moshi 导演模式 course 资源存储 — 章节化演示 course 的扫描与管理"

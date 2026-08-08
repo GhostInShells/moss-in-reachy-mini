@@ -1,11 +1,11 @@
 """Moshi — show_moshi 导演 App。
 
-四状态课堂模型：状态槽由框架 StatefulChannel 承载（with_state 四态 +
+四状态 course 模型：状态槽由框架 StatefulChannel 承载（with_state 四态 +
 内建 switch_state），激活状态的 context 注入行为纪律（状态 md）并按状态
-分形投影课程内容，专属命令随状态并入/移出；课程槽（load_course，
-课程内容）挂 main context，两轴正交。
+分形投影 course 内容，专属命令随状态并入/移出；course 槽（load_course，
+course 内容）挂 main context，两轴正交。
 
-课程数据通过标准 MOSS 资源体系（moshi-course scheme）管理：
+course 数据通过标准 MOSS 资源体系（moshi-course scheme）管理：
 优先从 ResourceRegistry/IoC 获取已注册的 CourseResourceStorage，
 回退到直接构建（仅开发/测试环境）。
 
@@ -31,24 +31,27 @@ from ghoshell_moss.contracts import Storage
 from framework.identity import PersonRegistry, ProfileStore
 from framework.topics.hearing import HearingTopic
 
-from framework.resources.course import CourseResourceStorage
+from framework.resources.course import CourseMetaTemplateConfig, CourseResourceStorage
 from src.dock_model import derive_dock_items
 from moshi import Moshi
 from src.window import MoshiWindow
 
 
 async def _get_course_storage(matrix: Matrix) -> CourseResourceStorage:
-    """构造 CourseResourceStorage 实例（备课写通道的直接后端）。
+    """构造 CourseResourceStorage 实例（创作写通道的直接后端）。
 
     走 audio_importer 范式：直接构造。ResourceRegistry 只路由 locator→ResourceItem
     （读路径），不交回具体 storage 实例；且 storage 只进 registry、不进 IoC 容器
     （见 ResourceStorageFactoryBootstrapper），force_fetch 拿不到。加上 app 是独立
     进程独立容器，host 侧注册也不在本进程。故 app 直接构造——与 host 注册的 storage
-    指向同一批磁盘课程文件（workspace.assets() host/app 共享），只是各持一个句柄。
+    指向同一批磁盘 course 文件（workspace.assets() host/app 共享），只是各持一个句柄。
     """
     disk_root = matrix.workspace.assets().sub_storage("moshi_courses")
     template_storage = matrix.cell_workspace.root().sub_storage("templates")
-    return CourseResourceStorage(disk_root, template_storage=template_storage)
+    template_version = matrix.query_config(CourseMetaTemplateConfig).version
+    return CourseResourceStorage(
+        disk_root, template_storage=template_storage, template_version=template_version
+    )
 
 
 async def _stream_logos(matrix: Matrix, window: MoshiWindow) -> None:
@@ -124,7 +127,10 @@ async def main(matrix: Matrix, window: MoshiWindow):
     state_storage = root.sub_storage("states")
     config_storage = root.sub_storage("config")
 
-    moshi = Moshi(course_storage, state_storage, window, config_storage, logger=matrix.logger)
+    moshi = Moshi(
+        course_storage, state_storage, window, config_storage,
+        logger=matrix.logger, resource_registry=matrix.resources(),
+    )
     await moshi.start()
     channel = await moshi.as_channel()
     await matrix.provide_channel(channel)
@@ -220,7 +226,7 @@ async def _run():
     app.aboutToQuit.connect(matrix.close)
     window.stage.toolbox.set_assets_root(matrix.workspace.assets().abspath())
 
-    # 课程打包依赖：CourseResourceStorage + ResourceRegistry + assets_dir
+    # course 打包依赖：CourseResourceStorage + ResourceRegistry + assets_dir
     course_storage = await _get_course_storage(matrix)
     registry = matrix.resources()
     window.stage.toolbox.set_bundle_deps(
@@ -231,17 +237,17 @@ async def _run():
         signal = LifecycleSignal(kind=KIND_APP_READY).to_signal(
             "MOSHI app 已就绪。",
             hint=(
-                "MOSHI 课堂导演系统已就绪。\n\n"
+                "MOSHI course 导演系统已就绪。\n\n"
                 "注意：app 刚完成启动，屏幕是空的。history 里出现过的渲染画面都已随重启"
                 "清空——不存在\"已经在屏上\"的内容，本轮必须重新发渲染命令；"
                 "屏幕已是空白，不需要 clear_* 清屏。\n\n"
                 "本轮铺开欢迎页（你是欢迎页管家，不讲课）：\n"
                 "  1. 素材快照 2~3 张图最先推（从 <resource_bucket> 的 pil-image locator 选，"
                 "不搜索、不生成，主题多样，只作边缘小窗）\n"
-                "  2. 自我介绍文本窗：MOSHI 是什么、能做什么（讲课/备课/讨论/展示素材），2~3 句\n"
-                "  3. 能力地图 diagram：根节点 MOSHI，展开备课/AI讲/跟随/讨论四分支，"
+                "  2. 自我介绍文本窗：MOSHI 是什么、能做什么（讲课/创作/讨论/展示素材），2~3 句\n"
+                "  3. 能力地图 diagram：根节点 MOSHI，展开创作/AI讲/跟随/讨论四分支，"
                 "标注用途与切换口令，注明对 Ghost 说话即可切换\n"
-                "  4. 课程列表文本窗：列出 moshi_courses 全部课程名与简介，一门不漏\n"
+                "  4. course 列表文本窗：列出 moshi_courses 全部 course 名与简介，一个不漏\n"
                 "全部上齐后把能力地图设为主位、图片留在边缘小窗。\n"
                 "铺完用一句话收尾，引导用户按口令招呼你。"
             ),

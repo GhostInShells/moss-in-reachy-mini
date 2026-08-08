@@ -1,4 +1,4 @@
-"""moshi 五状态机真链路测试。
+"""moshi 四状态机真链路测试。
 
 走真组件、真路径：build_moshi_channel 造出真 channel（storage/states 指
 tmp 目录、window 用 fake），导入真 CTMLShell，经 CTML 驱动框架内建
@@ -139,6 +139,7 @@ async def moshi_harness(
     *,
     multi_chapter: bool = False,
     meta_body: str | None = None,
+    resource_registry=None,
 ):
     courses = tmp_path / "moshi_courses"
     if multi_chapter:
@@ -170,6 +171,7 @@ async def moshi_harness(
     window = FakeWindow()
     moshi = Moshi(
         course_storage, LocalStorage(states_dir), window, LocalStorage(configs_dir),
+        resource_registry=resource_registry,
     )
     await moshi.start()
     channel = await moshi.as_channel()
@@ -202,7 +204,7 @@ async def test_default_commands_only_plot_axis(tmp_path):
 async def test_default_context_has_course_list_no_discipline_line(tmp_path):
     async with moshi_harness(tmp_path) as h:
         ctx = await h.context_text()
-        assert "【可加载课程】" in ctx
+        assert "【可加载 course】" in ctx
         assert "DISCIPLINE_DEFAULT" in ctx  # default 态纪律注入
         # 【当前状态】行已删除——由框架 <states> 块承担
         assert "【当前状态】" not in ctx
@@ -212,15 +214,15 @@ async def test_default_context_has_course_list_no_discipline_line(tmp_path):
 
 @pytest.mark.asyncio
 async def test_authoring_context_has_course_overview_no_body(tmp_path):
-    # authoring context 注入行为纪律 + channel 级课程索引（概况→各章大纲+路径）。
+    # authoring context 注入行为纪律 + channel 级 course 索引（概况→各章大纲+路径）。
     # D7：正文一律不进上下文——编辑前先 view。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
         ctx = await h.context_text()
         assert "DISCIPLINE_AUTHORING" in ctx
-        # 课程索引：当前课程 + 章节大纲（title+description）+ 绝对路径
-        assert "【当前课程】" in ctx
+        # course 索引：当前 course + 章节大纲（title+description）+ 绝对路径
+        assert "【当前 course】" in ctx
         assert "【章节大纲】" in ctx
         assert "01-all.md" in ctx
         # COURSE.md body 不再 dump——按需 view
@@ -232,14 +234,14 @@ async def test_authoring_context_has_course_overview_no_body(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state_name", ["narrating", "following"])
 async def test_lecture_context_has_course_overview_no_chapter_body(tmp_path, state_name):
-    # D4/T1/D7：narrating/following 不 pin 章节正文；channel 级课程索引
-    # （当前课程 + 章节大纲 + 全量绝对路径）所有状态共享，正文按需 file_editor:view。
+    # D4/T1/D7：narrating/following 不 pin 章节正文；channel 级 course 索引
+    # （当前 course + 章节大纲 + 全量绝对路径）所有状态共享，正文按需 file_editor:view。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
         await h.run(f'<moshi:switch_state name="{state_name}"/>')
         ctx = await h.context_text()
         assert f"DISCIPLINE_{state_name.upper()}" in ctx
-        assert "【当前课程】" in ctx  # 课程索引 channel 级共享（所有状态可见）
+        assert "【当前 course】" in ctx  # course 索引 channel 级共享（所有状态可见）
         assert "【章节大纲】" in ctx  # 每章 title+description+路径
         assert "01-all.md" in ctx  # 章节路径在（全量清单）
         assert "单章正文MARK_DETAIL" not in ctx  # 正文不在 context
@@ -251,7 +253,7 @@ async def test_load_course_observe_returns_meta_body(tmp_path):
     # 章节正文仍不进 observe（由【章节大纲】+ 讲前 view 纪律管）。
     async with moshi_harness(tmp_path) as h:
         res = await h.result('<moshi:load_course name="show"/>')
-        assert "已打开课程「show」" in res
+        assert "已打开 course「show」" in res
         assert "file_editor" not in res  # D8：不点名工具
         assert "【COURSE.md 正文】" in res  # 正文全文随 observe 返回
         assert "一行大纲" in res  # 大纲（正文内容）随 observe 进 history
@@ -290,18 +292,18 @@ async def test_switch_unknown_state_reports_not_found(tmp_path):
         assert "not found" in msg
 
 
-# ── 两轴正交：切态不丢课程槽 ────────────────────────────────────────────────
+# ── 两轴正交：切态不丢 course 槽 ─────────────────────────────────────────────
 
 @pytest.mark.asyncio
 async def test_course_stays_loaded_across_state_switch(tmp_path):
     async with moshi_harness(tmp_path) as h:
-        # authoring 态加载 → 切 narrating，课程（current_course）仍在——channel 级文件清单随之可见；
+        # authoring 态加载 → 切 narrating，course（current_course）仍在——channel 级文件清单随之可见；
         # 无「当前章」影状态，章节正文一律按需 view，不随切态注入。
         await h.run('<moshi:switch_state name="authoring"/>')
         await h.run('<moshi:load_course name="show"/>')
         await h.run('<moshi:switch_state name="narrating"/>')
         ctx = await h.context_text()
-        assert "01-all.md" in ctx  # 课程存活：文件清单随课程加载出现
+        assert "01-all.md" in ctx  # course 存活：文件清单随 course 加载出现
         assert "单章正文MARK_DETAIL" not in ctx  # 正文不注入
 
 
@@ -323,7 +325,7 @@ async def test_glyph_follows_state_switch(tmp_path):
 
 @pytest.mark.asyncio
 async def test_glyph_course_half_on_load_and_unload(tmp_path):
-    # 课程轴变动不切态，load 处刷新铭文内容半边；
+    # course 轴变动不切态，load 处刷新铭文内容半边；
     # 回 default 自动卸载（硬地面态不变量），卸载后双空隐藏
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
@@ -337,7 +339,7 @@ async def test_glyph_course_half_on_load_and_unload(tmp_path):
 
 @pytest.mark.asyncio
 async def test_glyph_two_axes_compose(tmp_path):
-    # 挂着课切态：新态 startup 钩子刷新时课程半边保持（两轴正交在铭文上的投影）
+    # 挂着课切态：新态 startup 钩子刷新时 course 半边保持（两轴正交在铭文上的投影）
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:load_course name="show"/>')
         _, title = h.window.glyphs[-1]
@@ -350,7 +352,7 @@ async def test_glyph_two_axes_compose(tmp_path):
 
 @pytest.mark.asyncio
 async def test_course_overview_absolute_paths(tmp_path):
-    # K3/K6：COURSE.md 与章节都以绝对路径列入课程索引，喂 file_editor 命令的 path 参数
+    # K3/K6：COURSE.md 与章节都以绝对路径列入 course 索引，喂 file_editor 命令的 path 参数
     # （file_editor 拒相对路径）。channel 级共享，所有状态可见。
     # D8：无 file_editor 读取指引——只暴露路径，模型自会 view。
     async with moshi_harness(tmp_path) as h:
@@ -387,7 +389,7 @@ async def test_context_refreshes_after_external_course_edit(tmp_path):
 
 @pytest.mark.asyncio
 async def test_course_overview_sees_externally_added_chapter(tmp_path):
-    # K8/D7：channel 级课程索引每轮从磁盘重读——外部新增章节文件后，下一轮 context
+    # K8/D7：channel 级 course 索引每轮从磁盘重读——外部新增章节文件后，下一轮 context
     # 的【章节大纲】里出现新章路径（无 next_chapter，模型直接 view 新章即可）。
     async with moshi_harness(tmp_path) as h:
         await h.run('<moshi:switch_state name="authoring"/>')
@@ -399,3 +401,134 @@ async def test_course_overview_sees_externally_added_chapter(tmp_path):
         ctx = await h.context_text()
         assert "02-b.md" in ctx
         assert "外部新增的第二章正文" not in ctx  # 正文仍不在 context，按需 view
+
+
+# ── course 资源注入（course-resources-injection）────────────────────────────
+#
+# resources 声明挂在 COURSE.md frontmatter，随 _fresh_course()/read_course() 每轮
+# 磁盘重读自动流转（CourseMeta.resources）。moshi 校验（registry.get）后注入
+# 【当前 course 资源】块到 load_course observe 与 channel 级 context。
+
+_META_WITH_RESOURCES = """---
+description: {desc}
+resources:
+  - pil-image://workspace-assets/无眼的我.png
+  - pil-image://workspace-assets/ghost.png
+---
+
+## 大纲
+
+一行大纲
+"""
+
+# 建课模板形态：`- ` 空项（解析为 None）——须滤掉，不得产出 "None" locator
+_META_WITH_EMPTY_RESOURCE_ITEM = """---
+description: {desc}
+resources:
+  -  # course 资源依赖声明：暂无则留空
+---
+
+## 大纲
+
+一行大纲
+"""
+
+
+class _FakeItem:
+    def __init__(self, description: str = ""):
+        self.info = _SimpleInfo(description)
+
+
+class _SimpleInfo:
+    def __init__(self, description: str = ""):
+        self.description = description
+
+
+class _FakeRegistry:
+    """moshi 只调 registry.get(locator) → ResourceItem | None，够用的最小桩。"""
+
+    def __init__(self, known: dict[str, str]):
+        self._known = known  # locator → description
+
+    async def get(self, locator: str):
+        if locator in self._known:
+            return _FakeItem(self._known[locator])
+        return None
+
+
+@pytest.mark.asyncio
+async def test_load_course_observe_includes_resource_block(tmp_path):
+    # 带 resources 声明的 course → load_course observe 在 COURSE.md 正文后追加【当前 course 资源】
+    async with moshi_harness(
+        tmp_path, meta_body=_META_WITH_RESOURCES.format(desc="资源课")
+    ) as h:
+        res = await h.result('<moshi:load_course name="show"/>')
+        assert "已打开 course「show」" in res
+        assert "【当前 course 资源】" in res
+        assert "pil-image://workspace-assets/无眼的我.png" in res
+        assert "pil-image://workspace-assets/ghost.png" in res
+
+
+@pytest.mark.asyncio
+async def test_context_includes_resource_block_all_states(tmp_path):
+    # channel 级 context：load_course 后任何状态都可见资源块；卸载（回 default）自然消失
+    async with moshi_harness(
+        tmp_path, meta_body=_META_WITH_RESOURCES.format(desc="资源课")
+    ) as h:
+        await h.run('<moshi:switch_state name="authoring"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        ctx = await h.context_text()
+        assert "【当前 course 资源】" in ctx
+        assert "pil-image://workspace-assets/无眼的我.png" in ctx
+        # 卸载：回 default 自动卸课 → 资源块随之消失
+        await h.run('<moshi:switch_state name="default"/>')
+        assert "【当前 course 资源】" not in await h.context_text()
+
+
+@pytest.mark.asyncio
+async def test_no_resources_course_injects_nothing(tmp_path):
+    # 未迁移 course（无 resources 声明）→ observe 与 context 均静默不注入
+    async with moshi_harness(tmp_path) as h:
+        res = await h.result('<moshi:load_course name="show"/>')
+        assert "【当前 course 资源】" not in res
+        assert "【COURSE.md 正文】" in res  # load_course 照常
+        assert "【当前 course 资源】" not in await h.context_text()
+
+
+@pytest.mark.asyncio
+async def test_resource_block_marks_unregistered(tmp_path):
+    # 伪注册表缺 locator → ⚠️ 未注册 标注且 load_course 成功（警告不阻断）
+    registry = _FakeRegistry({"pil-image://workspace-assets/无眼的我.png": "无眼的我"})
+    async with moshi_harness(
+        tmp_path,
+        meta_body=_META_WITH_RESOURCES.format(desc="资源课"),
+        resource_registry=registry,
+    ) as h:
+        res = await h.result('<moshi:load_course name="show"/>')
+        assert "已打开 course「show」" in res  # load_course 不阻断
+        assert "⚠️ 未注册 pil-image://workspace-assets/ghost.png" in res
+        assert "pil-image://workspace-assets/无眼的我.png — 无眼的我" in res
+
+
+@pytest.mark.asyncio
+async def test_no_registry_does_not_crash(tmp_path):
+    # 不传 registry（默认 harness）→ 带 resources course 照常注入 locator 列表，不崩、不校验
+    async with moshi_harness(
+        tmp_path, meta_body=_META_WITH_RESOURCES.format(desc="资源课")
+    ) as h:
+        res = await h.result('<moshi:load_course name="show"/>')
+        assert "已打开 course「show」" in res
+        assert "【当前 course 资源】" in res
+        assert "未注册" not in res
+
+
+@pytest.mark.asyncio
+async def test_empty_resource_item_does_not_inject_none(tmp_path):
+    # 建课模板的 `- ` 空项解析为 None → 被滤掉：不注入【当前 course 资源】，更不产出 "None" locator
+    async with moshi_harness(
+        tmp_path, meta_body=_META_WITH_EMPTY_RESOURCE_ITEM.format(desc="空资源课")
+    ) as h:
+        res = await h.result('<moshi:load_course name="show"/>')
+        assert "已打开 course「show」" in res  # load_course 照常
+        assert "【当前 course 资源】" not in res  # 空项被滤掉 → 无资源块（也就无 "None" locator）
+        assert "【当前 course 资源】" not in await h.context_text()

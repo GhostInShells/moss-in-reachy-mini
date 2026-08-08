@@ -1,6 +1,6 @@
 """course_bundle 真链路测试：真组件 + 真磁盘 + 真 JSONL。
 
-export → zip → import 往返，验证课程文件和素材 JSONL 索引一致性。
+export → zip → import 往返，验证 course 文件和素材 JSONL 索引一致性。
 """
 
 import json
@@ -72,7 +72,7 @@ def test_extract_locators_fullwidth_parens():
 
 
 def test_extract_locators_square_bracket_suffix():
-    """屏幕课程表格里的 [locator] 正确提取，不含尾部 ]。"""
+    """屏幕 course 表格里的 [locator] 正确提取，不含尾部 ]。"""
     text = "上屏:无眼的我[pil-image://workspace-assets/无眼的我.png]"
     assert _extract_locators(text) == {"pil-image://workspace-assets/无眼的我.png"}
 
@@ -119,7 +119,7 @@ async def test_export_import_roundtrip(tmp_path):
     pil_entry = {
         "host": "workspace-assets",
         "path": "test",
-        "description": "",
+        "description": "一张测试用的红色方块图",
         "file_name": "test.png",
         "width": 100,
         "height": 100,
@@ -132,7 +132,7 @@ async def test_export_import_roundtrip(tmp_path):
         json.dumps(pil_entry, ensure_ascii=False) + "\n"
     )
 
-    # === 课程 ===
+    # === course ===
     course_root = tmp_path / "moshi_courses"
     course_dir = course_root / "test_course"
     course_dir.mkdir(parents=True)
@@ -184,6 +184,7 @@ order: 1
         assert manifest["chapters"][0]["id"] == "01-ch1"
         assert len(manifest["assets"]) == 1
         assert manifest["assets"][0]["scheme"] == "pil-image"
+        assert manifest["assets"][0]["description"] == "一张测试用的红色方块图"
 
     # === Import to new location ===
     new_assets = tmp_path / "new_assets"
@@ -194,7 +195,7 @@ order: 1
     imported_name = await import_course(new_storage, new_assets, zip_path)
     assert imported_name == "test_course"
 
-    # === Verify: 课程文件 ===
+    # === Verify: course 文件 ===
     new_storage.scan()
     assert (new_course_root / "test_course" / "COURSE.md").exists()
     assert (new_course_root / "test_course" / "01-ch1.md").exists()
@@ -217,6 +218,8 @@ order: 1
     assert e["host"] == "workspace-assets"
     assert e["width"] == 100
     assert e["height"] == 100
+    # description 随 export→import 全程保留
+    assert e["description"] == "一张测试用的红色方块图"
 
 
 # ── 导入冲突 ─────────────────────────────────────────────────────────────────
@@ -224,7 +227,7 @@ order: 1
 
 @pytest.mark.asyncio
 async def test_import_course_exists_error(tmp_path):
-    """已存在同名课程 + force=False → ValueError。"""
+    """已存在同名 course + force=False → ValueError。"""
     course_root = tmp_path / "moshi_courses"
     (course_root / "existing").mkdir(parents=True)
     (course_root / "existing" / "COURSE.md").write_text(
@@ -255,7 +258,7 @@ async def test_import_course_exists_error(tmp_path):
 
 @pytest.mark.asyncio
 async def test_import_course_force_overwrite(tmp_path):
-    """force=True 覆盖已有课程。"""
+    """force=True 覆盖已有 course。"""
     course_root = tmp_path / "moshi_courses"
     (course_root / "overwrite_me").mkdir(parents=True)
     (course_root / "overwrite_me" / "COURSE.md").write_text(
@@ -288,12 +291,12 @@ async def test_import_course_force_overwrite(tmp_path):
     assert "new body" in content
 
 
-# ── 无素材课程 ───────────────────────────────────────────────────────────────
+# ── 无素材 course ─────────────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
 async def test_export_import_no_assets(tmp_path):
-    """课程不含任何 asset locator — 正常导出，manifest.assets 为空。"""
+    """course 不含任何 asset locator — 正常导出，manifest.assets 为空。"""
     course_root = tmp_path / "moshi_courses"
     (course_root / "plain_course").mkdir(parents=True)
     (course_root / "plain_course" / "COURSE.md").write_text(
@@ -324,12 +327,12 @@ async def test_export_import_no_assets(tmp_path):
     assert (new_root / "plain_course" / "COURSE.md").exists()
 
 
-# ── 课程不存在 ─────────────────────────────────────────────────────────────
+# ── course 不存在 ────────────────────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
 async def test_export_course_not_found(tmp_path):
-    """导出不存在的课程 → ValueError。"""
+    """导出不存在的 course → ValueError。"""
     storage = CourseResourceStorage(LocalStorage(tmp_path / "moshi_courses"))
     storage.scan()
     registry = InMemoryResourcesRegistry()
@@ -343,7 +346,7 @@ async def test_export_course_not_found(tmp_path):
 
 @pytest.mark.asyncio
 async def test_export_import_with_audio_and_webm(tmp_path):
-    """课程引用 audio 和 webm 素材 — 导出后再导入，验证文件与 JSONL。"""
+    """course 引用 audio 和 webm 素材 — 导出后再导入，验证文件与 JSONL。"""
 
     assets_root = tmp_path / "assets"
 
@@ -537,7 +540,7 @@ async def test_import_jsonl_upsert_replaces(tmp_path):
 
 @pytest.mark.asyncio
 async def test_export_missing_asset_skipped(tmp_path, caplog):
-    """课程引用 registry 中不存在的 locator → 跳过并警告，不崩。"""
+    """course 引用 registry 中不存在的 locator → 跳过并警告，不崩。"""
     course_root = tmp_path / "moshi_courses"
     course_dir = course_root / "broken_refs"
     course_dir.mkdir(parents=True)

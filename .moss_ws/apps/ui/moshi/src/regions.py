@@ -4,7 +4,7 @@ TrafficLights：左上角悬浮窗控三灯（关闭/最小化/全屏）。
 FlowTimeline：左下角剧本风格时间线——Ghost/人/环境的对话流按时间序排列，
 每条为标签条 + 居中正文，无框无盒，如舞台上的台词投影。
 AppRail：右缘 app 状态铭文。
-StateGlyph：右下角课堂状态铭文（五态 + 当前课程），RailDivider 淡线隔开 app 名录。
+StateGlyph：右下角 course 状态铭文（四态 + 当前 course），RailDivider 淡线隔开 app 名录。
 ShellButtons：右下角壳层功能钮。
 """
 
@@ -290,10 +290,10 @@ class FlowTimeline(QWidget):
 
 
 class StateGlyph(QLabel):
-    """右下角课堂状态铭文：中文态名（挂载内容时缀标题）+ 状态点，AppRail 同款行式。
+    """右下角 course 状态铭文：中文态名（挂载内容时缀标题）+ 状态点，AppRail 同款行式。
 
-    人面观测点，与 AI 侧 <states> 块 /【当前课程】行同源——人机两侧看同一事实。
-    出现即有信息量：默认态（态名与内容双空）整枚隐藏，进课堂状态才现身；
+    人面观测点，与 AI 侧 <states> 块 /【当前 course】行同源——人机两侧看同一事实。
+    出现即有信息量：默认态（态名与内容双空）整枚隐藏，进 course 状态才现身；
     默认态挂着内容时只显标题不显态名。纯展示不可点（状态切换只走口令），
     无框无盒，鼠标穿透。定位由 StageContainer 完成（AppRail 上方右对齐），
     显隐与内容变宽经 changed 触发重定位。

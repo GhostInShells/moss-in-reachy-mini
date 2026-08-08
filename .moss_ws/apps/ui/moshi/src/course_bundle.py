@@ -1,12 +1,12 @@
 """Course bundle export/import — offline .moss-course.zip packaging.
 
-导出：扫描课程 body 中的 locator 引用收集关联素材，打 zip 包。
-导入：解包 zip，课程写回 CourseResourceStorage，素材写回各 scheme 存储目录并更新 JSONL 索引。
+导出：扫描 course body 中的 locator 引用收集关联素材，打 zip 包。
+导入：解包 zip，course 写回 CourseResourceStorage，素材写回各 scheme 存储目录并更新 JSONL 索引。
 
 纯 Python，不依赖 Qt — moshi UI 和 CLI 都能复用。
 
-本模块（课程离线打包）是 moshi 独占功能，住在 app 内（src.course_bundle）；
-课程存储/音视频存储仍是共享 framework（host 与其它 app 依赖）。
+本模块（course 离线打包）是 moshi 独占功能，住在 app 内（src.course_bundle）；
+course 存储/音视频存储仍是共享 framework（host 与其它 app 依赖）。
 """
 
 import io
@@ -103,7 +103,7 @@ async def export_course(
     name: str,
     target_path: Path,
 ) -> Path:
-    """导出课程为 .moss-course.zip。
+    """导出 course 为 .moss-course.zip。
 
     1. 从 storage 获取 COURSE.md + 所有章节 md
     2. 对每份 md body 做正则提取 locator
@@ -111,22 +111,22 @@ async def export_course(
     4. 写 manifest.json + zip
 
     Args:
-        storage: 课程存储
+        storage: course 存储
         registry: 跨 scheme 素材寻址
-        name: 课程名
+        name: course 名
         target_path: 输出 zip 路径（父目录不存在则自动创建）
 
     Returns:
         生成的 zip 文件 Path
 
     Raises:
-        ValueError: 课程不存在
+        ValueError: course 不存在
     """
-    # 获取所有资源并筛选课程
+    # 获取所有资源并筛选 course
     all_infos = await storage.list_infos()
     matches = [m for m in all_infos if m.course.name == name]
     if not matches:
-        raise ValueError(f"课程 '{name}' 不存在")
+        raise ValueError(f"course '{name}' 不存在")
     course_meta = matches[0]
 
     chapters = course_meta.chapters  # 扫描时已有序
@@ -134,7 +134,7 @@ async def export_course(
     # 读 COURSE.md 原文（含 frontmatter）
     course_item = await storage.get(f"{name}/_meta")
     if course_item is None:
-        raise ValueError(f"课程 '{name}' 元文件无法读取")
+        raise ValueError(f"course '{name}' 元文件无法读取")
     course_raw = await course_item.get()
     course_fm = dict(frontmatter.loads(course_raw).metadata or {})
 
@@ -197,6 +197,7 @@ async def export_course(
             "scheme": scheme,
             "host": item.info.host,
             "path": item.info.path,
+            "description": item.info.description,
             "file_name": file_name,
             "file": f"assets/{zip_name}",
         }
@@ -263,25 +264,25 @@ async def import_course(
     zip_path: Path,
     force: bool = False,
 ) -> str:
-    """从 .moss-course.zip 导入课程。
+    """从 .moss-course.zip 导入 course。
 
     1. 解包读 manifest.json，校验 format
-    2. 检查目标课程是否已存在（非 force 则报错）
+    2. 检查目标 course 是否已存在（非 force 则报错）
     3. 写 COURSE.md + 章节 md 到 storage 根目录
     4. 写素材文件到各 scheme 对应目录并更新 JSONL 索引
     5. storage.refresh() 刷新内存索引
 
     Args:
-        storage: 课程存储（目标）
+        storage: course 存储（目标）
         assets_dir: workspace.assets() 绝对路径，素材写入根
         zip_path: 输入 zip 路径
-        force: 覆盖已有课程
+        force: 覆盖已有 course
 
     Returns:
-        课程名
+        course 名
 
     Raises:
-        ValueError: format 不匹配、课程已存在（非 force）
+        ValueError: format 不匹配、course 已存在（非 force）
     """
     with zipfile.ZipFile(zip_path, "r") as zf:
         # 1. 读 manifest
@@ -300,7 +301,7 @@ async def import_course(
         existing = [m for m in all_infos if m.course.name == course_name]
         if existing and not force:
             raise ValueError(
-                f"课程 '{course_name}' 已存在，使用 force=True 覆盖"
+                f"course '{course_name}' 已存在，使用 force=True 覆盖"
             )
 
         if force:
@@ -308,7 +309,7 @@ async def import_course(
             if existing_dir.exists():
                 shutil.rmtree(existing_dir)
 
-        # 3. 写课程文件
+        # 3. 写 course 文件
         course_dir = storage._root / course_name
         course_dir.mkdir(parents=True, exist_ok=True)
         (course_dir / COURSE_META_FILENAME).write_bytes(
@@ -354,7 +355,7 @@ def _upsert_jsonl(
     entry: dict = {
         "host": asset["host"],
         "path": asset["path"],
-        "description": "",
+        "description": asset.get("description", ""),
         "file_name": file_name,
         "file_size": dest.stat().st_size,
     }

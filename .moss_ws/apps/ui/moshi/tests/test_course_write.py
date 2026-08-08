@@ -12,6 +12,7 @@ import pytest
 from ghoshell_moss.contracts.workspace import LocalStorage
 
 from framework.resources.course import (
+    CourseMetaTemplateConfig,
     CourseResourceInfo,
     CourseResourceItem,
     CourseResourceStorage,
@@ -25,7 +26,7 @@ _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 
 @pytest.fixture
 def storage(tmp_path):
-    """真 storage：模板读生产目录，课程数据走 tmp_path。"""
+    """真 storage：模板读生产目录，course 数据走 tmp_path。"""
     course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
     template_storage = LocalStorage(_TEMPLATES_DIR)
     st = CourseResourceStorage(course_storage, template_storage=template_storage)
@@ -72,6 +73,49 @@ async def test_create_course_scaffolds(storage):
     assert demo_meta.description == "一个演示课程"
     # create_course 不自动创建章节
     assert len(demo_meta.chapters) == 0
+    # v2 四小节脚手架：标题占位符已注入、四小节齐、无残留 {{ }} / $COURSE_NAME
+    body = demo_meta.course.body
+    assert "# demo" in body
+    for section in ("## 定位", "## 价值", "## 情景设定", "## 准备"):
+        assert section in body
+    assert "$COURSE_NAME" not in body
+    assert "{{" not in body and "}}" not in body
+    # total_duration 空注入 + resources 空声明（`- ` 空项滤掉）
+    assert demo_meta.course.total_duration == ""
+    assert demo_meta.course.resources == []
+
+
+@pytest.mark.asyncio
+async def test_create_course_scaffolds_legacy(tmp_path):
+    """template_version="legacy" → 建课产出旧四节模板，frontmatter 无 resources。"""
+    course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
+    template_storage = LocalStorage(_TEMPLATES_DIR)
+    st = CourseResourceStorage(
+        course_storage, template_storage=template_storage, template_version="legacy"
+    )
+    st.scan()
+    st.create_course("demo_legacy", "一个演示课程")
+    infos = await st.list_infos()
+    meta = next(m for m in infos if m.course.name == "demo_legacy")
+    body = meta.course.body
+    for section in ("## 大纲", "## 素材索引", "## 角色音色", "## 表演提示"):
+        assert section in body
+    for section in ("## 定位", "## 价值", "## 情景设定", "## 准备"):
+        assert section not in body
+    # legacy frontmatter 无 resources 声明 → 解析为 []，不注入
+    assert meta.course.resources == []
+    assert "$COURSE_NAME" not in body
+    assert "{{" not in body and "}}" not in body
+
+
+def test_course_meta_template_config_default():
+    cfg = CourseMetaTemplateConfig()
+    assert cfg.version == "v2"
+    assert cfg.conf_name() == "course_meta_template"
+
+
+def test_course_meta_template_config_legacy_override():
+    assert CourseMetaTemplateConfig(version="legacy").version == "legacy"
 
 
 @pytest.mark.asyncio
@@ -85,7 +129,7 @@ async def test_create_course_duplicate_name(storage):
 async def test_create_course_same_description_no_longer_conflicts(storage):
     """description 不再承载反查职责——同名课才冲突，同描述不同名合法。"""
     storage.create_course("c1", "同一句描述")
-    # 同描述不同课程名不抛错（身份 = 目录名，description 只作展示）
+    # 同描述不同 course 名不抛错（身份 = 目录名，description 只作展示）
     storage.create_course("c2", "同一句描述")
 
 
@@ -159,7 +203,7 @@ async def test_delete_chapter(storage):
     await storage.put(ch)
     assert await storage.delete("del/02-more.md") is True
     assert await storage.get("del/02-more.md") is None
-    # 课程主体还在
+    # course 主体还在
     assert await storage.get("del/_meta") is not None
 
 
