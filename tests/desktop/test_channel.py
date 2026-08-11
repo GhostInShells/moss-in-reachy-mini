@@ -17,6 +17,7 @@ from framework.desktop.channel import DesktopChannel
 from framework.desktop.contract import DESKTOP_WINDOWS_CACHE_KEY, register_window
 from framework.desktop.models import DesktopAppsConfig, RegisteredApp
 from ghoshell_moss.core.cache import SqliteCache
+from ghoshell_moss.core.py_channel import PyChannel
 
 if sys.platform == "darwin":
     from framework.desktop.macos import MacOSDesktopUI
@@ -290,6 +291,54 @@ async def test_set_frame_window_on_other_space_uses_ax_frame(cache):
     chan = DesktopChannel(ui, cache, DesktopAppsConfig())
     await chan.set_frame("ai_eye", 100, 80, 500, 400)
     assert ui.calls == [(os.getpid(), -394 + 100, -1440 + 80, 500, 400)]
+
+
+# --- 命令绝不抛异常:窗口不可用返回错误串,意外异常被 wrapper 兜底 -------
+
+
+def _empty_recording_ui():
+    return _RecordingUI([], [])
+
+
+@pytest.mark.asyncio
+async def test_layout_no_operable_window_returns_error(cache):
+    # 目标解析成功(全名 games/ai_eye)但无窗口可操作:必须返回错误串而非
+    # 让 ui.set_frame 里的 _ax_window RuntimeError 穿透成 UNKNOWN_ERROR
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    chan = DesktopChannel(_empty_recording_ui(), cache, DesktopAppsConfig())
+    result = await chan.layout("games/ai_eye", "left-half")
+    assert "没有可操作的窗口" in result
+
+
+@pytest.mark.asyncio
+async def test_set_frame_no_operable_window_returns_error(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    chan = DesktopChannel(_empty_recording_ui(), cache, DesktopAppsConfig())
+    result = await chan.set_frame("ai_eye", 0, 0, 500, 400)
+    assert "没有可操作的窗口" in result
+
+
+@pytest.mark.asyncio
+async def test_minimize_restore_no_window_returns_error(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    chan = DesktopChannel(_empty_recording_ui(), cache, DesktopAppsConfig())
+    assert "没有可操作的窗口" in await chan.minimize("ai_eye")
+    assert "没有可操作的窗口" in await chan.restore("ai_eye")
+
+
+@pytest.mark.asyncio
+async def test_command_wrapper_swallows_unexpected_exception(cache):
+    # 兜底:即使命令内部意外 raise,as_channel 注册的版本也要回错误串而非抛给 ghost
+    class BoomUI(_RecordingUI):
+        def activate(self, pid):
+            raise RuntimeError("boom")
+
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    chan = DesktopChannel(BoomUI([], []), cache, DesktopAppsConfig())
+    ch = chan.as_channel(PyChannel(name="desktop", description="d", blocking=True))
+    cmd = ch.build.get_own_command("focus")
+    result = await cmd._func("games/ai_eye")
+    assert "执行失败" in result and "boom" in result
 
 
 # --- 真桌面完整生命周期:计算器 ---------------------------------------

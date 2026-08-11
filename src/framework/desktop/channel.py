@@ -8,6 +8,7 @@
 """
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -141,7 +142,10 @@ class DesktopChannel:
         if pid is not None:
             await self._reveal(pid)
             return
-        await asyncio.to_thread(self.ui.launch, entry.bundle)
+        try:
+            await asyncio.to_thread(self.ui.launch, entry.bundle)
+        except Exception as e:
+            return f"'{app}' 启动失败({entry.bundle}): {e}"
         pid = await self._wait_for_window(entry.window_name)
         if pid is None:
             return (
@@ -176,6 +180,9 @@ class DesktopChannel:
         pid, err = await asyncio.to_thread(self._resolve, app)
         if err is not None:
             return err
+        win = await self._window_of(pid)
+        if win is None:
+            return f"'{app}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
         await asyncio.to_thread(self.ui.minimize, pid)
 
     async def restore(self, app: str) -> str | None:
@@ -183,6 +190,9 @@ class DesktopChannel:
         pid, err = await asyncio.to_thread(self._resolve, app)
         if err is not None:
             return err
+        win = await self._window_of(pid)
+        if win is None:
+            return f"'{app}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
         await asyncio.to_thread(self.ui.restore, pid)
 
     async def layout(self, app: str, position: str, secondary: str = "", screen: int = -1) -> str | None:
@@ -214,19 +224,21 @@ class DesktopChannel:
         if err is not None:
             return err
         win = await self._window_of(pid)
+        if win is None:
+            return f"'{app}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
         if screen >= 0:
             target = screens[screen]
         else:
             target = (
                 screen_at(win.x + win.width / 2, win.y + win.height / 2, screens)
-                if win
-                else None
             ) or screens[0]
         if lay is Layout.SIDE_BY_SIDE:
             pid2, err2 = await asyncio.to_thread(self._resolve, secondary)
             if err2 is not None:
                 return err2
             win2 = await self._window_of(pid2)
+            if win2 is None:
+                return f"'{secondary}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
             self._remember(app, win)
             self._remember(secondary, win2)
             x, y, w, h = compute_layout_frame(Layout.LEFT_HALF, target)
@@ -253,6 +265,8 @@ class DesktopChannel:
         if err is not None:
             return err
         win = await self._window_of(pid)
+        if win is None:
+            return f"'{app}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
         if screen >= 0:
             screens = await asyncio.to_thread(self.ui.screens)
             if screen >= len(screens):
@@ -260,7 +274,7 @@ class DesktopChannel:
             s = screens[screen]
             x = s.frame_x + x
             y = s.frame_y + y
-        elif win is not None:
+        else:
             screens = await asyncio.to_thread(self.ui.screens)
             s = screen_at(win.x + win.width / 2, win.y + win.height / 2, screens)
             if s is not None:
@@ -286,6 +300,8 @@ class DesktopChannel:
         if prev is None:
             return f"'{app}' 本会话内没有移动记录,无处可回"
         win = await self._window_of(pid)
+        if win is None:
+            return f"'{app}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
         self._remember(app, win)
         x, y, w, h = prev
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
@@ -420,8 +436,22 @@ class DesktopChannel:
         if channel is None:
             channel = _new_desktop_chan()
         build = channel.build
+
+        # 任何命令都不允许把异常抛给 ghost——UNKNOWN_ERROR 会打断当前轮回复。
+        # wraps 保留原签名:parse_function_interface 经 __wrapped__ 反射真实参数,
+        # 模型看到的 interface 不变。
+        def _safe(func):
+            @functools.wraps(func)
+            async def wrapper(*args, **kwargs):
+                try:
+                    return await func(*args, **kwargs)
+                except Exception as e:
+                    self.logger.warning("desktop:%s 执行异常: %r", func.__name__, e)
+                    return f"desktop:{func.__name__} 执行失败: {e}"
+            return wrapper
+
         # show 的观察收益极低(成功无决策价值,失败有系统日志);免观察避免触发过度执行
-        build.command(always_observe=False)(self.show)
+        build.command(always_observe=False)(_safe(self.show))
         for func in (
             self.hide,
             self.focus,
@@ -432,7 +462,7 @@ class DesktopChannel:
             self.set_frame,
             self.move_back,
         ):
-            build.command(always_observe=False)(func)
+            build.command(always_observe=False)(_safe(func))
         build.context_messages(self.context_messages)
         return channel
 
