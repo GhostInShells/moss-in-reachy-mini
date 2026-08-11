@@ -5,11 +5,11 @@ description: course 资源依赖注入落地：resources 声明挂 COURSE.md fro
   channel 读取 + 校验 + 注入【当前 course 资源】，否决 resource_channel 联动。 本次只搭架子，不迁移具体 course。
 milestone: null
 priority: P2
-status: in-progress
-status_note: 搭架子+首批course迁移+jsonl description补全+export/import描述随bundle流转+建课模板v2四小节版均完成(97→100测试全绿)。配置开关落地:course_meta_template
-  ConfigType(v2默认/legacy可切)控制建课模板,legacy模板course_meta.md从git恢复;资源机制不切(天然向后兼容)。术语 course 替换完成(2026-08-08)
+status: completed
+status_note: 完成。资源落点最终被 chapter-structure-protocol 章节级注入取代(ChapterMeta.resources +
+  next_chapter/jump_chapter 按当前章注入【当前章资源】),course 层不再持有资源;本 feature 的 course 级方案已归档。
 title: Course Resources Injection
-updated: '2026-08-08'
+updated: '2026-08-11'
 ---
 
 # Course Resources Injection

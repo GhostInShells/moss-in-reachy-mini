@@ -3,14 +3,14 @@ title: Course Md Bootstrap Protocol
 status: draft
 priority: P2
 created: 2026-08-07
-updated: 2026-08-08
+updated: 2026-08-10
 depends: []
 milestone:
 description: >-
   重新设计 COURSE.md 模板：从「课程百科全书」收敛为「启动协议」——load_course 一次性披露
-  「定位 / 价值 / 情景设定 / 准备」四小节，资源依赖移入 course.resources.yml 由
-  resource_channel pin 进上下文，系统通用约束交给系统注入，执行细节下放章节文件。
-  讨论中，非最终结论。
+  「定位 / 价值 / 情景设定 / 准备」四小节，系统通用约束交给系统注入，执行细节下放章节文件。
+  资源依赖声明落在章节 frontmatter（ChapterMeta.resources），由 next_chapter / jump_chapter
+  进章时按当前章注入【当前章资源】，course 层不再持有资源。讨论中，非最终结论。
 ---
 
 # Course Md Bootstrap Protocol
@@ -210,6 +210,21 @@ course 的 next_chapter 引用时，暴露出 COURSE.md 模板本身的结构问
     - 边界修正：定义不扯装载卸载、不扯 soul.md。判据 #13 的「有装载有卸载的临时节目」是 course 判定的一部分，
       但属 feature 决策层概念解释，不是 moshi prompt 里该出现的定义——moshi 只见语义，不见判定机制。
     - 落点：instruction.md 第 1 条。
+35. **资源下放章节 + next_chapter/jump_chapter 重新引入（2026-08-10）**：course-resources-injection 把
+    resources 挂在 COURSE.md frontmatter（CourseMeta.resources），随 load_course 一次性注入【当前 course 资源】。
+    本轮**反转**：资源按使用点实际分属各章，聚合在 course 层与「COURSE.md 只做一次性身份披露、执行细节下放
+    章节」哲学不符，也丧失了「资源随讲到的章节变化」的能力。改动：
+    - **resources 移到章节 frontmatter**（ChapterMeta.resources）——`course_chapter.v2.md` 加 `resources:`
+      声明，`course_meta.v2.md` 删掉 resources；模板随 template_version 切 v2/legacy（legacy 无声明 → []）。
+    - **next_chapter / jump_chapter 重新引入**（D7 曾删除，见 moshi-course-context-on-demand）：作为「进入某章」
+      的显式命令，**返回值直接带该章正文全文**（给了模型调用动机），同时把 current_chapter 指向该章，
+      驱动 context 的【当前章资源】随章切换动态变化。两命令只注册在 authoring/narrating/following 三态
+      （default 无），受 available 门控（未 load_course 不露面）。
+    - **course 层不再持有资源**：load_course 只返回 COURSE.md 正文（course 身份披露），不注入资源块；
+      CourseMeta.resources 删除，CourseMetaTemplateConfig 文档同步。
+    - 落地：course.py / moshi.py / 模板 / 测试 / 「新的眼睛切分」8 资源迁移到各章 frontmatter
+      （按使用点，02 章无素材不写）。108 测试全绿。资源落点演进：course.resources.yml → COURSE.md
+      frontmatter（course-resources-injection）→ 章节 frontmatter（本轮）。
 
 ## 决策方式
 
@@ -261,6 +276,10 @@ course 的 next_chapter 引用时，暴露出 COURSE.md 模板本身的结构问
    - **可分发性硬约束**（与存 md/yml 无关）：资源引用必须落在可迁移的 locator 抽象上
      （`xxx://域/路径` 相对寻址），禁 OS 绝对路径（`/Users/...`）。
    - 泛资源 = 媒体资源；音色/角色**非资源**，归认知或系统通道配置，不进资源表（见讨论轨迹 #20）。
+   - **资源落点定案为章节级（2026-08-10 修订）**：course-resources-injection 落地时落点是 COURSE.md
+     frontmatter（CourseMeta.resources）；本轮下放到章节 frontmatter（ChapterMeta.resources，见讨论轨迹 #35）。
+     双视图中的「course 依赖声明」视图从 course 层下移到章节层——资源按使用点声明，随 next_chapter /
+     jump_chapter 进章时按当前章注入【当前章资源】，course 层不再持有资源。
 7. **course 边界 = 临时节目判据（重要决策）**：course 管「有装载有卸载的临时节目」；
    持久身份（陪伴型/虚拟女友）归 soul.md，不归 course。场景剧是 course，虚拟女友是 soul。
 8. **不设「红线/边界」节**：系统层已有内容边界注入；course 特有执行边界下放各章；
@@ -323,14 +342,20 @@ course 的 next_chapter 引用时，暴露出 COURSE.md 模板本身的结构问
   （见讨论轨迹 #34）。
 - **未来项（非模板职责）**：长会话越过 history 边界的演进状态（系统层状态摘要/重注入机制）；
   跨会话多轮 course的状态持久化。
-- **load_course 泄漏 frontmatter（待做）**：`moshi.py` `load_course` 用 `read_text()` 读原始文件，
-  【COURSE.md 正文】含完整 YAML frontmatter——resources/description 双显，违背 course-resources-injection
-  「frontmatter 剥离后不进正文、由 moshi 显式披露」的设计意图。应剥离 frontmatter 再返回正文。
-- **frontmatter `description` vs 定位节 双份维护（待做）**：`新的眼睛切分` 的 description 与定位节近乎逐字
-  重复（列表视图用 description、演出用定位）——资源移出的「双份必然漂移」教训重演。需定：
-  接受「一行标签 vs 演出frame」分工（措辞别逐字抄），或定位首句由 description 生成。
+- ✅ **load_course 泄漏 frontmatter（2026-08-08 落地）**：`moshi.py` `load_course` 改读解析后
+  `course.course.body`（`_parse_course` 已剥离 frontmatter），【COURSE.md 正文】不再含 YAML
+  frontmatter——resources 由【当前 course 资源】块显式披露，description/total_duration 由列表/
+  定位节承载。测试 `test_load_course_observe_strips_frontmatter` 断言 frontmatter 键值不泄漏
+  （101 测试全绿）。
+- ~~**frontmatter `description` vs 定位节 双份维护（待做）**~~ **不做（2026-08-10 用户拍板不用管）**：
+  `新的眼睛切分` 的 description 与定位节近乎逐字重复（列表视图用 description、演出用定位）——
+  接受既有分工，不统一措辞、不生成，放任现状。
 - **`total_duration` 空值渲染（待做）**：模板声明可选（开放式情景不写），但 `_context_messages`
   无条件渲染 `{len}章, {total_duration}`——空时长显示「（2章, ）」悬挂逗号（摩托车已复现）。
 - **两套正文格式并存（待做）**：authoring.md 教【舞台指示】行内格式（`【先·上屏】…` + `→ "台词"`），
   现有课（新的眼睛切分）用三列分镜表格——creator AI 在 authoring 态被教 A 格式、读现有课见 B 格式。
   格式约定在系统层缺位，authoring 重写时需统一。
+- **✅ 资源落点章节级（2026-08-10 落地，见讨论轨迹 #35）**：course 层资源（原【当前 course 资源】块 /
+  CourseMeta.resources）已下放到章节 frontmatter——【当前章资源】块随 next_chapter / jump_chapter 按当前章
+  注入，course 层不再持有资源。原「资源移出落地」Open Question 中③「load_course 读 yml/注入资源块」被
+  章节级注入取代（load 只披露 course 身份，不注入资源）；资源依赖声明视图从 course 层下移章节层。
