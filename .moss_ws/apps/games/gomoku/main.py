@@ -101,7 +101,7 @@ def _signal_ai() -> None:
 
 
 def reset() -> None:
-    global board, current_player, game_over, winner, move_history, last_move, human_turn, _ai_signaled
+    global board, current_player, game_over, winner, move_history, last_move, human_turn, _ai_signaled, _dirty
     board = [[EMPTY] * SIZE for _ in range(SIZE)]
     current_player = BLACK
     game_over = False
@@ -110,10 +110,11 @@ def reset() -> None:
     last_move = None
     human_turn = True
     _ai_signaled = False
+    _dirty = True
 
 
 def undo() -> str:
-    global board, current_player, game_over, winner, last_move, human_turn, _ai_signaled
+    global board, current_player, game_over, winner, last_move, human_turn, _ai_signaled, _dirty
     if not move_history:
         return "No moves to undo"
     # Undo two moves (AI + human)
@@ -132,11 +133,12 @@ def undo() -> str:
     last_move = move_history[-1][:2] if move_history else None
     human_turn = True
     _ai_signaled = False
+    _dirty = True
     return "Undone"
 
 
 def place(r: int, c: int, player: int) -> bool:
-    global game_over, winner, last_move, human_turn
+    global game_over, winner, last_move, human_turn, _dirty
     if not (0 <= r < SIZE and 0 <= c < SIZE):
         return False
     if board[r][c] != EMPTY:
@@ -150,6 +152,7 @@ def place(r: int, c: int, player: int) -> bool:
         game_over = True
         winner = player
     human_turn = not human_turn
+    _dirty = True  # board changed → next render is at FULL_FPS
     return True
 
 
@@ -326,14 +329,42 @@ def ai_best_move(depth: int = 2) -> tuple[int, int] | None:
 
 _screen: pygame.Surface | None = None
 _font: pygame.font.Font | None = None
+_board_bg: pygame.Surface | None = None  # static frame: window bg + board + grid + star points
+_status_surf: pygame.Surface | None = None  # cached status line; re-rendered only when text changes
+_last_status_key: str = ""
+_dirty = True  # board changed since last render → repaint at full rate
+
+# Adaptive repaint: full rate right after a move lands, idle rate once the
+# board is static. Gomoku has no continuous animation, so "settled" means there
+# is nothing to repaint fast — and events are still polled every idle frame
+# (15/s ≫ click). Same pattern as ai_eye's IDLE_FPS.
+IDLE_FPS = 15
+FULL_FPS = 60
 
 
 def _init_display():
-    global _screen, _font
+    global _screen, _font, _board_bg
     pygame.init()
     _screen = pygame.display.set_mode((WINDOW, WINDOW + 60))
     pygame.display.set_caption("Gomoku — MOSS")
     _font = pygame.font.SysFont("arial", 16)
+
+    # Pre-render the never-changing frame: window background, wood board,
+    # grid lines, star points. render() blits this and draws stones on top —
+    # no per-frame surface allocation or grid-line loop.
+    _board_bg = pygame.Surface((WINDOW, WINDOW + 60))
+    _board_bg.fill(PANEL)
+    board_surf = pygame.Surface((WINDOW, WINDOW))
+    board_surf.fill(WOOD)
+    _board_bg.blit(board_surf, (0, 0))
+    for i in range(SIZE):
+        x0, y0 = _grid_to_pixel(i, 0)
+        x1, y1 = _grid_to_pixel(i, SIZE - 1)
+        pygame.draw.line(_board_bg, LINE, (x0, y0), (x1, y1), 1)
+        pygame.draw.line(_board_bg, LINE, (_grid_to_pixel(0, i)), (_grid_to_pixel(SIZE - 1, i)), 1)
+    for r, c in [(3, 3), (3, 7), (3, 11), (7, 3), (7, 7), (7, 11), (11, 3), (11, 7), (11, 11)]:
+        x, y = _grid_to_pixel(r, c)
+        pygame.draw.circle(_board_bg, LINE, (x, y), 3)
 
 
 def _pixel_to_grid(px: int, py: int) -> tuple[int, int]:
@@ -367,11 +398,7 @@ def _draw_last_move():
     pygame.draw.circle(_screen, color, (x, y), 5)
 
 
-def _draw_status():
-    panel = pygame.Surface((WINDOW, 40))
-    panel.fill(PANEL)
-    _screen.blit(panel, (0, WINDOW))
-
+def _status_text() -> str:
     if game_over:
         if winner == BLACK:
             txt = "Black (Human) wins!"
@@ -382,39 +409,26 @@ def _draw_status():
     else:
         turn = "Black (Human)" if current_player == BLACK else "White (AI)"
         txt = f"Turn: {turn}"
-    line = txt + "  |  Click to place  |  Ghost auto-responds"
-    surf = _font.render(line, True, TEXT_C)
-    _screen.blit(surf, (12, WINDOW + 10))
+    return txt + "  |  Click to place  |  Ghost auto-responds"
 
 
 def render():
-    _screen.fill(PANEL)
-    # Board background
-    board_surf = pygame.Surface((WINDOW, WINDOW))
-    board_surf.fill(WOOD)
-    _screen.blit(board_surf, (0, 0))
-
-    # Grid
-    for i in range(SIZE):
-        x0, y0 = _grid_to_pixel(i, 0)
-        x1, y1 = _grid_to_pixel(i, SIZE - 1)
-        pygame.draw.line(_screen, LINE, (x0, y0), (x1, y1), 1)
-        pygame.draw.line(_screen, LINE, (_grid_to_pixel(0, i)), (_grid_to_pixel(SIZE - 1, i)), 1)
-
-    # Star points (traditional gomoku markers)
-    stars = [(3, 3), (3, 7), (3, 11), (7, 3), (7, 7), (7, 11), (11, 3), (11, 7), (11, 11)]
-    for r, c in stars:
-        x, y = _grid_to_pixel(r, c)
-        pygame.draw.circle(_screen, LINE, (x, y), 3)
-
-    # Stones
+    global _last_status_key, _status_surf
+    # Static frame is pre-rendered (wood, grid, star points, status panel);
+    # only the live pieces — stones, last-move marker, status text — change.
+    _screen.blit(_board_bg, (0, 0))
     for r in range(SIZE):
         for c in range(SIZE):
             if board[r][c] != EMPTY:
                 _draw_stone(r, c, board[r][c])
-
     _draw_last_move()
-    _draw_status()
+    # Status text Surface is re-rendered only when the string actually changes.
+    key = _status_text()
+    if key != _last_status_key:
+        _status_surf = _font.render(key, True, TEXT_C)
+        _last_status_key = key
+    if _status_surf is not None:
+        _screen.blit(_status_surf, (12, WINDOW + 10))
     pygame.display.flip()
 
 
@@ -521,14 +535,15 @@ async def context() -> list:
 # ── Game Loop ──────────────────────────────────────────────────────────────
 
 async def game_loop():
-    global human_turn, current_player, game_over
+    global human_turn, current_player, game_over, _dirty
 
-    clock = pygame.time.Clock()
     running = True
+    loop = asyncio.get_running_loop()
 
     try:
         while running:
-            # Pygame events
+            t0 = loop.time()
+            # Pygame events — polled every iteration regardless of repaint rate.
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     running = False
@@ -544,8 +559,15 @@ async def game_loop():
                                 _pub_gomoku_state("human_moved")
 
             render()
-            clock.tick(60)
-            await asyncio.sleep(0)
+            # Adaptive pacing via async sleep — NOT pygame Clock.tick, whose
+            # time.sleep() would block the whole asyncio loop for the frame.
+            # place/reset/undo flip _dirty → this frame paces at FULL_FPS; once
+            # static, IDLE_FPS (1/4 the idle CPU). During the idle wait the
+            # event loop stays free for channel commands (ai_move etc.).
+            interval = 1.0 / (FULL_FPS if _dirty else IDLE_FPS)
+            _dirty = False
+            elapsed = loop.time() - t0
+            await asyncio.sleep(max(0.0, interval - elapsed))
     finally:
         pygame.quit()
 
