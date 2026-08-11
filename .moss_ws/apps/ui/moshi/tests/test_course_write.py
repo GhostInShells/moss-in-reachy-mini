@@ -80,14 +80,13 @@ async def test_create_course_scaffolds(storage):
         assert section in body
     assert "$COURSE_NAME" not in body
     assert "{{" not in body and "}}" not in body
-    # total_duration 空注入 + resources 空声明（`- ` 空项滤掉）
+    # total_duration 空注入（resources 已下放到章节 frontmatter，course 级不再持有）
     assert demo_meta.course.total_duration == ""
-    assert demo_meta.course.resources == []
 
 
 @pytest.mark.asyncio
 async def test_create_course_scaffolds_legacy(tmp_path):
-    """template_version="legacy" → 建课产出旧四节模板，frontmatter 无 resources。"""
+    """template_version="legacy" → 建课产出旧四节模板。"""
     course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
     template_storage = LocalStorage(_TEMPLATES_DIR)
     st = CourseResourceStorage(
@@ -102,8 +101,6 @@ async def test_create_course_scaffolds_legacy(tmp_path):
         assert section in body
     for section in ("## 定位", "## 价值", "## 情景设定", "## 准备"):
         assert section not in body
-    # legacy frontmatter 无 resources 声明 → 解析为 []，不注入
-    assert meta.course.resources == []
     assert "$COURSE_NAME" not in body
     assert "{{" not in body and "}}" not in body
 
@@ -144,6 +141,42 @@ async def test_create_chapter_success(storage):
     course = next(m for m in infos if m.course.name == "ch_test")
     assert len(course.chapters) == 1
     assert course.chapters[0].id == "01-intro"
+
+
+@pytest.mark.asyncio
+async def test_create_chapter_v2_scaffolds_resources_field(storage):
+    """v2 建章模板带 `resources:` frontmatter（章节级资源声明，空项滤掉）。"""
+    storage.create_course("ch_v2", "v2 建章")
+    storage.create_chapter("ch_v2", "intro")
+    infos = await storage.list_infos()
+    course = next(m for m in infos if m.course.name == "ch_v2")
+    chap = course.chapters[0]
+    # 空项 `- ` 解析为 None → 滤掉 → resources 为 []
+    assert chap.resources == []
+    # 模板占位符已注入、无残留 {{ }}
+    assert chap.title == "intro"
+    assert "{{" not in chap.body and "}}" not in chap.body
+    # 磁盘原文 frontmatter 含 resources 键（模板形态）
+    raw = (storage.course_dir("ch_v2") / "01-intro.md").read_text(encoding="utf-8")
+    assert "resources:" in raw
+
+
+@pytest.mark.asyncio
+async def test_create_chapter_legacy_has_no_resources_field(tmp_path):
+    """legacy 建章模板无 `resources:` frontmatter → 解析 [] 不注入（与 legacy course 一致）。"""
+    course_storage = LocalStorage(tmp_path).sub_storage("moshi_courses")
+    template_storage = LocalStorage(_TEMPLATES_DIR)
+    st = CourseResourceStorage(
+        course_storage, template_storage=template_storage, template_version="legacy"
+    )
+    st.scan()
+    st.create_course("ch_legacy", "legacy 建章")
+    st.create_chapter("ch_legacy", "intro")
+    infos = await st.list_infos()
+    course = next(m for m in infos if m.course.name == "ch_legacy")
+    assert course.chapters[0].resources == []
+    raw = (st.course_dir("ch_legacy") / "01-intro.md").read_text(encoding="utf-8")
+    assert "resources:" not in raw
 
 
 @pytest.mark.asyncio

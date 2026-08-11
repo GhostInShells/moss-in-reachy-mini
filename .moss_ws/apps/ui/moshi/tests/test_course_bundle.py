@@ -222,6 +222,74 @@ order: 1
     assert e["description"] == "一张测试用的红色方块图"
 
 
+@pytest.mark.asyncio
+async def test_export_prefers_chapter_resources_over_regex(tmp_path):
+    """章节有 frontmatter resources 声明 → 以声明为准打包，不再正则扫描该章；
+    COURSE.md 内联引用仍正则收集。
+
+    关键断言：该章正文里出现但未声明的 inline locator（c）不被打包，
+    因为章有 resources 声明即跳过该章正则扫描；COURSE.md 的 inline（d）仍打包。
+    """
+
+    # === 素材：a/b/c/d 四张图全注册 ===
+    assets_root = tmp_path / "assets"
+    pil_files = assets_root / "pil-images" / "pil-image"
+    pil_files.mkdir(parents=True)
+    for name in ("a", "b", "c", "d"):
+        Image.new("RGB", (10, 10), color="blue").save(pil_files / f"{name}.png")
+
+    entries = []
+    for name in ("a", "b", "c", "d"):
+        entries.append(json.dumps(
+            {
+                "host": "workspace-assets",
+                "path": name,
+                "description": f"图 {name}",
+                "file_name": f"{name}.png",
+                "width": 10,
+                "height": 10,
+                "format": "PNG",
+                "file_size": (pil_files / f"{name}.png").stat().st_size,
+                "tags": [],
+                "created_at": "2026-07-27T00:00:00+00:00",
+            },
+            ensure_ascii=False,
+        ))
+    (assets_root / "pil-images" / "pil-image.jsonl").write_text(
+        "\n".join(entries) + "\n"
+    )
+
+    # === course：COURSE.md 有 inline d；01 章声明 a/b，正文另有未声明 c ===
+    course_root = tmp_path / "moshi_courses"
+    course_dir = course_root / "pref_course"
+    course_dir.mkdir(parents=True)
+    (course_dir / "COURSE.md").write_text(
+        "---\ndescription: x\n---\n\nCOURSE 级内联: pil-image://workspace-assets/d\n"
+    )
+    (course_dir / "01-ch.md").write_text(
+        "---\ntitle: t\nresources:\n"
+        "  - pil-image://workspace-assets/a\n"
+        "  - pil-image://workspace-assets/b\n"
+        "---\n正文未声明内联: pil-image://workspace-assets/c\n"
+    )
+
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+
+    registry = InMemoryResourcesRegistry()
+    registry.register(
+        LocalImageStorage(assets_root / "pil-images", host="workspace-assets")
+    )
+
+    zip_path = tmp_path / "pref.moss-course.zip"
+    await export_course(storage, registry, "pref_course", zip_path)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        paths = sorted(a["path"] for a in manifest["assets"])
+        assert paths == ["a", "b", "d"]  # c 未声明且章有 resources → 不打包
+
+
 # ── 导入冲突 ─────────────────────────────────────────────────────────────────
 
 

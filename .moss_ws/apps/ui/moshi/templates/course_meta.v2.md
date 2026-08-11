@@ -2,8 +2,6 @@
 name: {name}
 description: {description}
 total_duration: {total_duration}  # 可选——仅对有时长的内容写；开放式情景不写
-resources:
-  -  # course 资源依赖声明：暂无则留空
 ---
 
 # {name}

@@ -19,9 +19,10 @@
 继续讲 ／ 退出 course（创作收工）／ 今天到这（结束）。
 创作态内"讲讲这段／听听效果"是**边改边讲条款**（不切态、画布同动），不进正式口令表。
 
-单章口径：一个 course = `COURSE.md`（大纲 + 素材索引 + 表演提示）+ `01-all.md`
-（详文全文，按大纲行分节）；位置由上下文推断，无章节指针，状态 md 不提
-next_chapter / jump_chapter（仅遗留分章 course 在 narrating 态可见）。
+分章口径：一个 course = `COURSE.md`（启动协议）+ `0N-*.md`（逐章正文，frontmatter
+声明本章资源）。章节由 next_chapter / jump_chapter 显式定位——两命令只活在三态
+（authoring / narrating / following），返回该章正文全文并把当前章指针指向它，
+驱动【当前章资源】随章切换注入 context。
 
 一致性规则：转移只准出现在源状态文件的出口表里，且必须与设计文档的全局转移表
 一一对应；改名/增删转移先改全局表，再同步这里。

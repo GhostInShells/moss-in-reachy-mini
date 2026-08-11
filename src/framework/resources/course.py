@@ -50,9 +50,10 @@ __all__ = [
 
 
 class CourseMetaTemplateConfig(ConfigType):
-    """COURSE.md 建课模板版本：v2(默认,四小节)或 legacy(旧四节)。
+    """建课/建章模板版本：v2(默认)或 legacy(旧)。
 
-    仅控制 create_course 用哪个建课模板；资源机制对两种模板天然兼容
+    version 同时控制 create_course 的 course_meta 模板与 create_chapter 的章节模板：
+    v2 章节模板带 `resources:` frontmatter（章节级资源声明），legacy 无
     (legacy 模板无 `resources:` frontmatter → 解析 [] → 不注入)。
     """
 
@@ -121,8 +122,6 @@ class CourseMeta(BaseModel):
     - name:         course 名（回退为磁盘目录名）
     - description:  course 简介（course 列表/标题展示字段；建课时可留空）
     - total_duration: course 时长标注（如 "45min"），只作展示
-    - resources:    course 资源依赖声明（纯 locator 列表，moshi 校验后注入上下文；
-                    见 course-resources-injection feature）
 
     正文字段：
     - body:         剥离 frontmatter 后的 markdown 正文（AIOS 知识背景/大纲/表演提示）
@@ -134,7 +133,6 @@ class CourseMeta(BaseModel):
     name: str = Field(default="")
     description: str = Field(default="")
     total_duration: str = Field(default="")
-    resources: list[str] = Field(default_factory=list)
     body: str = Field(default="")
     model_config = {"extra": "allow"}
 
@@ -149,6 +147,8 @@ class ChapterMeta(BaseModel):
     status:
         章节状态：draft（空章节）/ in-progress（有内容未确认）/ completed（确认落盘）。
         来自 frontmatter；缺失时默认为 in-progress（向前兼容老 course）。
+    resources:
+        本章资源依赖声明（frontmatter `resources:` 列表，为空即 `[]`）。
     body:
         剥离 frontmatter 后的 markdown 正文。
 
@@ -159,6 +159,7 @@ class ChapterMeta(BaseModel):
     title: str = Field(default="")
     description: str = Field(default="")
     status: str = Field(default="")
+    resources: list[str] = Field(default_factory=list)
     body: str = Field(default="")
     model_config = {"extra": "allow"}
 
@@ -435,8 +436,11 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         next_order = len(list(course_dir.glob("0*.md"))) + 1
         filename = f"0{next_order}-{name}.md"
         target = course_dir / filename
+        template_name = (
+            "course_chapter.v2.md" if self._template_version == "v2" else "course_chapter.md"
+        )
         target.write_text(
-            self._load_template("course_chapter.md").format(
+            self._load_template(template_name).format(
                 title=name, description=description
             ),
             encoding="utf-8",
@@ -516,14 +520,6 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
         description = fm.get("description") or ""
         total_duration = str(fm.get("total_duration") or "")
 
-        # 资源声明：防御式提取——非 list → []；列表项只收非空字符串
-        # （空项 `- `/`- # 注释` 解析为 None，须滤掉，不能产出 "None" locator）
-        raw_resources = fm.get("resources")
-        if isinstance(raw_resources, list):
-            resources = [r for r in raw_resources if isinstance(r, str) and r.strip()]
-        else:
-            resources = []
-
         # 扫描章节文件（按文件名排序，0*.md）
         chapter_metas: list[ChapterMeta] = []
         for pos, ch_file in enumerate(sorted(course_dir.glob("0*.md")), start=1):
@@ -543,12 +539,22 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
             ch_title = ch_fm.get("title") or ch_file.stem
             ch_description = ch_fm.get("description") or ""
             ch_status = ch_fm.get("status") or "in-progress"
+            # 本章资源声明：防御式提取——非 list → []；列表项只收非空字符串
+            # （空项 `- `/`- # 注释` 解析为 None，须滤掉，不能产出 "None" locator）
+            ch_raw_resources = ch_fm.get("resources")
+            if isinstance(ch_raw_resources, list):
+                ch_resources = [
+                    r for r in ch_raw_resources if isinstance(r, str) and r.strip()
+                ]
+            else:
+                ch_resources = []
 
             chapter_metas.append(ChapterMeta(
                 id=ch_id,
                 title=ch_title,
                 description=ch_description,
                 status=ch_status,
+                resources=ch_resources,
                 body=ch_body,
             ))
 
@@ -562,7 +568,6 @@ class CourseResourceStorage(ResourceStorage[CourseResourceInfo, str]):
                 name=name,
                 description=description,
                 total_duration=total_duration,
-                resources=resources,
                 body=body,
             ),
             chapters=chapter_metas,

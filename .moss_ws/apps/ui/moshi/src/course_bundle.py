@@ -138,9 +138,12 @@ async def export_course(
     course_raw = await course_item.get()
     course_fm = dict(frontmatter.loads(course_raw).metadata or {})
 
-    # 读所有章节原文
+    # 读所有章节原文；locator 收集分两级：
+    # - COURSE.md 原文（含 frontmatter）始终正则扫描——兼容老 course 的 course 级内联引用
+    # - 章节有 frontmatter resources 声明 → 以声明为准，不再正则扫描该章（声明即权威依赖清单）；
+    #   无声明（legacy 章）→ 回退正则扫描该章原文，向前兼容老课程
     chapter_files: dict[str, str] = {}  # filename → raw content
-    all_text = course_raw
+    locators: set[str] = set(_extract_locators(course_raw))
     for ch in chapters:
         ch_path = f"{name}/{ch.id}.md"
         item = await storage.get(ch_path)
@@ -148,10 +151,10 @@ async def export_course(
             continue
         raw = await item.get()
         chapter_files[f"{ch.id}.md"] = raw
-        all_text += "\n" + raw
-
-    # 提取 locator 并收集素材
-    locators = _extract_locators(all_text)
+        if ch.resources:
+            locators.update(_extract_locators("\n".join(ch.resources)))
+        else:
+            locators.update(_extract_locators(raw))
     manifest_assets: list[dict] = []
     asset_binaries: list[bytes] = []
     used_names: set[str] = set()
