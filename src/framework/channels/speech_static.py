@@ -75,7 +75,12 @@ class StaticSaySpeechChannelModule(SpeechChannelModule):
 async def _silent_content(chunks__=None):
     """
     裸文本是内心推导/思考，只会被记录，不会被念出来。要说给人听的话，必须写进 <say>。
-    永远不要在裸文本里出现<和>符号，会被当成ctml解析进而报错。
+
+    **永远不要在思考中出现ctml**
+    错误例子：
+    1. 我先调用`<foo/>`看看返回什么。
+    2. 改用 `<desktop:layout .../>`。
+
     """
     if chunks__ is None:
         return None
