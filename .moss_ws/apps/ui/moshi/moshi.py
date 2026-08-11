@@ -275,7 +275,9 @@ class Moshi:
                 name = info.course.name
                 marker = " ◀ 当前" if (self.current_course and name == self._course_name()) else ""
                 desc = f" — {info.course.description}" if info.course.description else ""
-                lines.append(f"  {name}（{len(info.chapters)}章, {info.course.total_duration}）{marker}{desc}")
+                dur = info.course.total_duration
+                duration_part = f", {dur}" if dur else ""
+                lines.append(f"  {name}（{len(info.chapters)}章{duration_part}）{marker}{desc}")
             courses_str = "\n".join(lines)
         else:
             courses_str = "（无可用 course）"

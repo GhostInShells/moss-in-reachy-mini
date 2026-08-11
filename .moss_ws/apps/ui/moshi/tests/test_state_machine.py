@@ -214,6 +214,32 @@ async def test_default_context_has_course_list_no_discipline_line(tmp_path):
         assert "【当前状态】" not in ctx
 
 
+@pytest.mark.asyncio
+async def test_course_list_omits_dangling_duration_comma(tmp_path):
+    # 开放式 course 不写 total_duration（frontmatter 空）→ 列表渲染不带悬挂逗号「（1章, ）」。
+    async with moshi_harness(tmp_path) as h:
+        ctx = await h.context_text()
+        assert "（1章）" in ctx
+        assert ", ）" not in ctx
+
+
+@pytest.mark.asyncio
+async def test_course_list_renders_duration_when_present(tmp_path):
+    # 有 total_duration 的 course → 列表照常渲染「（1章, 45min）」。
+    meta = """---
+description: 有时长
+total_duration: 45min
+---
+
+## 大纲
+
+一行大纲
+"""
+    async with moshi_harness(tmp_path, meta_body=meta) as h:
+        ctx = await h.context_text()
+        assert "（1章, 45min）" in ctx
+
+
 # ── context 按状态分形投影 ──────────────────────────────────────────────────
 
 @pytest.mark.asyncio

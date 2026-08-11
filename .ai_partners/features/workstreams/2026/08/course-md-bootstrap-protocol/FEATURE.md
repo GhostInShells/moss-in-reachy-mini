@@ -1,16 +1,17 @@
 ---
 title: Course Md Bootstrap Protocol
-status: draft
+status: completed
 priority: P2
 created: 2026-08-07
-updated: 2026-08-10
+updated: 2026-08-11
 depends: []
 milestone:
+status_note: 设计定案并全部落地（经 course-resources-injection + chapter-structure-protocol 两个依赖 feature 实现）。最后一项在范围内任务 total_duration 空值悬挂逗号已修复（113 测试全绿）。遗留的 authoring 态创作流程、长会话状态持久化等归后续专项 feature，不阻塞本 feature 关闭。
 description: >-
   重新设计 COURSE.md 模板：从「课程百科全书」收敛为「启动协议」——load_course 一次性披露
   「定位 / 价值 / 情景设定 / 准备」四小节，系统通用约束交给系统注入，执行细节下放章节文件。
   资源依赖声明落在章节 frontmatter（ChapterMeta.resources），由 next_chapter / jump_chapter
-  进章时按当前章注入【当前章资源】，course 层不再持有资源。讨论中，非最终结论。
+  进章时按当前章注入【当前章资源】，course 层不再持有资源。设计已定案并落地。
 ---
 
 # Course Md Bootstrap Protocol
@@ -225,6 +226,12 @@ course 的 next_chapter 引用时，暴露出 COURSE.md 模板本身的结构问
     - 落地：course.py / moshi.py / 模板 / 测试 / 「新的眼睛切分」8 资源迁移到各章 frontmatter
       （按使用点，02 章无素材不写）。108 测试全绿。资源落点演进：course.resources.yml → COURSE.md
       frontmatter（course-resources-injection）→ 章节 frontmatter（本轮）。
+36. **收尾关闭（2026-08-11）**：最后一项在范围内任务 `total_duration` 空值悬挂逗号修复
+    （moshi.py 列表渲染空时长只渲染章数，补两条测试，113 全绿）。设计已全部落地，feature 升
+    completed。去向盘点——authoring 态创作流程 → 专项 feature（创作流程）待设计；长会话越
+    history 边界状态摘要/重注入、跨会话多轮 course 状态持久化 → 未来项（非本 feature 职责）；
+    摩托车/新的眼睛的 COURSE.md 重构 → 用户拍板暂缓。后续工作承接在
+    chapter-structure-protocol（chapter 三元素/模板 v2 默认）。
 
 ## 决策方式
 
@@ -350,8 +357,9 @@ course 的 next_chapter 引用时，暴露出 COURSE.md 模板本身的结构问
 - ~~**frontmatter `description` vs 定位节 双份维护（待做）**~~ **不做（2026-08-10 用户拍板不用管）**：
   `新的眼睛切分` 的 description 与定位节近乎逐字重复（列表视图用 description、演出用定位）——
   接受既有分工，不统一措辞、不生成，放任现状。
-- **`total_duration` 空值渲染（待做）**：模板声明可选（开放式情景不写），但 `_context_messages`
-  无条件渲染 `{len}章, {total_duration}`——空时长显示「（2章, ）」悬挂逗号（摩托车已复现）。
+- ✅ **`total_duration` 空值渲染（2026-08-11 修复）**：`_context_messages` 列表渲染空时长不再输出
+  「（2章, ）」悬挂逗号——`moshi.py` 空 duration 只渲染章数，有则「（N章, 时长）」；补两条测试
+  （空时长无悬挂逗号 / 有时长正常渲染），113 测试全绿。
 - **两套正文格式并存（待做）**：authoring.md 教【舞台指示】行内格式（`【先·上屏】…` + `→ "台词"`），
   现有课（新的眼睛切分）用三列分镜表格——creator AI 在 authoring 态被教 A 格式、读现有课见 B 格式。
   格式约定在系统层缺位，authoring 重写时需统一。
