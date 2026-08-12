@@ -214,6 +214,19 @@ class HearingPipeline:
                     else:
                         close_task.cancel()
                         peek = read_task.result()
+                        # read won the race, but gate may have closed by now.
+                        # Finalize immediately rather than entering a new ASR
+                        # session that would block the flush path at loop top.
+                        if not self._deliberate():
+                            flush = await self._turn_policy.on_silence(self._silence_timeout)
+                            if flush.complete and flush.text:
+                                accumulated_texts.append(flush.text)
+                            await self._finalize(
+                                utterance_id, " ".join(accumulated_texts), held_audio, ts_start,
+                                deliberate=deliberate,
+                            )
+                            _reset()
+                            continue
                 else:
                     peek = await self._read_chunk()
 
