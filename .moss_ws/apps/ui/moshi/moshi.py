@@ -390,10 +390,8 @@ class Moshi:
 
     async def next_chapter(self) -> Observe:
         """
-        进入下一章并返回该章正文全文。
-
-        无当前章时进入第 1 章；有当前章则推进到下一章；已在最后一章则不再推进。
-        正文全文直接作为返回值返回，同时把当前章指向该章，驱动【当前章资源】随章切换。
+        把当前章推进到下一章（无当前章时进第 1 章），返回新章的正文全文；已在最后一章则不再推进。
+        当前章指向随之更新，【当前章资源】随章切换。
         """
         if not self.current_course:
             return Observe.new("尚未加载 course。请先 load_course。")
