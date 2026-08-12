@@ -775,3 +775,64 @@ class TestChunkBatching:
 
         assert all(s == 320 for s in on_chunk_sizes), f"on_chunk 应全 320, got {on_chunk_sizes}"
         assert len(on_chunk_sizes) == 4
+
+
+# -- 测试: PTT 松键提交 --
+
+class _PTTActiveGate:
+    """PTT 按住态闸门:初始 ptt_active, wait_closed 在首轮调度即切 passive。
+
+    模拟竞速中 read 赢但闸门已关的场景:
+    - 构造时 state=ptt_active → _ptt_held()=True → 进入竞速
+    - wait_closed() 首行即切 passive, 然后阻塞 → close_task 不完成但状态已变
+    - read_task 立刻完成(chunk 已就绪) → read 赢
+    - 新检查线(第 220 行)发现闸门已关 → 直接提交, 不进 ASR session
+    """
+
+    def __init__(self):
+        self.state = "ptt_active"
+        self.is_open = True
+
+    async def wait_closed(self):
+        self.state = "passive"
+        self.is_open = False
+        await asyncio.Event().wait()
+
+    def on_close(self, cb):
+        pass
+
+
+class TestPTTRelease:
+    """PTT 松键提交:按住时累积 segment, 松键后立即提交。"""
+
+    @pytest.mark.asyncio
+    async def test_release_during_race_finalizes_immediately(self):
+        """竞速中 read 赢但闸门已切 passive → 直接提交, 不卡在 ASR session。"""
+        session = _FakeSession()
+        asr = _MultiSegmentASR(["今天天气"], chunks_per_segment=5)
+        pipeline = HearingPipeline(
+            asr=asr,
+            turn_policy=SilenceThresholdPolicy(0.1),
+            config=_cfg(),
+            source="test",
+            transport=_FakeTransport(),
+            session=session,
+            attributor=_FakeAttributor(),
+            gate=_PTTActiveGate(),
+        )
+
+        signals = await _collect(pipeline, _make_chunks(30))
+
+        kinds = [s.metadata["hearing"]["kind"] for s in signals]
+        assert kinds == ["started", "final"], f"expected [started, final], got {kinds}"
+        final = signals[-1].metadata["hearing"]
+        assert "今天天气" in final["text"]
+
+        speech_topics = [
+            t for t in session.topics.published
+            if type(t).__name__ == "SpeechTopic"
+        ]
+        assert len(speech_topics) == 1, (
+            f"expected 1 SpeechTopic, got {len(speech_topics)} — "
+            "accumulated text was not finalized, likely stuck in ASR session"
+        )
