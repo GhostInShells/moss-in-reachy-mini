@@ -1,7 +1,8 @@
 """Course bundle export/import — offline .moss-course.zip packaging.
 
-导出：扫描 course body 中的 locator 引用收集关联素材，打 zip 包。
-导入：解包 zip，course 写回 CourseResourceStorage，素材写回各 scheme 存储目录并更新 JSONL 索引。
+导出：zip 内 manifest.json + course/（完整课程文件夹整体拷贝，含任意命名的知识子目录）
++ assets/（从 course body 提取 locator 引用的 scheme 素材）。
+导入：course/ 整体解包写回 CourseResourceStorage，assets/ 写回各 scheme 存储目录并更新 JSONL 索引。
 
 纯 Python，不依赖 Qt — moshi UI 和 CLI 都能复用。
 
@@ -26,7 +27,6 @@ from ghoshell_moss.contracts.resource import ResourceRegistry
 from framework.resources.course import (
     CourseResourceInfo,
     CourseResourceStorage,
-    COURSE_META_FILENAME,
 )
 
 __all__ = ["export_course", "import_course", "BUNDLE_FORMAT"]
@@ -108,7 +108,7 @@ async def export_course(
     1. 从 storage 获取 COURSE.md + 所有章节 md
     2. 对每份 md body 做正则提取 locator
     3. 去重后通过 registry 收集素材二进制
-    4. 写 manifest.json + zip
+    4. 写 manifest.json + zip（course/ 完整课程文件夹 + assets/ 素材）
 
     Args:
         storage: course 存储
@@ -138,11 +138,10 @@ async def export_course(
     course_raw = await course_item.get()
     course_fm = dict(frontmatter.loads(course_raw).metadata or {})
 
-    # 读所有章节原文；locator 收集分两级：
+    # 资产 locator 收集分两级：
     # - COURSE.md 原文（含 frontmatter）始终正则扫描——兼容老 course 的 course 级内联引用
     # - 章节有 frontmatter resources 声明 → 以声明为准，不再正则扫描该章（声明即权威依赖清单）；
     #   无声明（legacy 章）→ 回退正则扫描该章原文，向前兼容老课程
-    chapter_files: dict[str, str] = {}  # filename → raw content
     locators: set[str] = set(_extract_locators(course_raw))
     for ch in chapters:
         ch_path = f"{name}/{ch.id}.md"
@@ -150,7 +149,6 @@ async def export_course(
         if item is None:
             continue
         raw = await item.get()
-        chapter_files[f"{ch.id}.md"] = raw
         if ch.resources:
             locators.update(_extract_locators("\n".join(ch.resources)))
         else:
@@ -235,13 +233,20 @@ async def export_course(
         "assets": manifest_assets,
     }
 
-    # 写 zip（不压缩 — 视频已编码，再压无益且慢）
+    # 写 zip（不压缩 — 视频已编码，再压无益且慢）。
+    # 布局：manifest.json + course/（完整课程文件夹，COURSE.md/章节/任意命名的知识子目录
+    # 相对路径原样保留）+ assets/（scheme 素材）。导入时 course/ 整体写回课程目录、
+    # assets/ 写回素材存储，互不干扰。
     target_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target_path, "w", zipfile.ZIP_STORED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        zf.writestr(COURSE_META_FILENAME, course_raw)
-        for filename, content in chapter_files.items():
-            zf.writestr(filename, content)
+        course_dir = storage._root / name
+        if course_dir.is_dir():
+            for f in sorted(course_dir.rglob("*")):
+                if not f.is_file() or f.name.startswith("."):
+                    continue
+                rel = f.relative_to(course_dir).as_posix()
+                zf.writestr(f"course/{rel}", f.read_bytes())
         for entry, raw in zip(manifest_assets, asset_binaries):
             zf.writestr(entry["file"], raw)
 
@@ -271,7 +276,7 @@ async def import_course(
 
     1. 解包读 manifest.json，校验 format
     2. 检查目标 course 是否已存在（非 force 则报错）
-    3. 写 COURSE.md + 章节 md 到 storage 根目录
+    3. 写完整 course 文件夹到 storage 根目录（新版 course/ 前缀整体解包，兼容旧版根布局）
     4. 写素材文件到各 scheme 对应目录并更新 JSONL 索引
     5. storage.refresh() 刷新内存索引
 
@@ -315,11 +320,29 @@ async def import_course(
         # 3. 写 course 文件
         course_dir = storage._root / course_name
         course_dir.mkdir(parents=True, exist_ok=True)
-        (course_dir / COURSE_META_FILENAME).write_bytes(
-            zf.read(COURSE_META_FILENAME)
-        )
-        for ch in manifest["chapters"]:
-            (course_dir / ch["file"]).write_bytes(zf.read(ch["file"]))
+
+        # 新版 bundle：course/ 前缀下是完整课程文件夹（COURSE.md + 章节 + 任意命名的知识
+        # 子目录），整体解包、剥前缀写回；旧版 bundle：章节/COURSE.md 在 zip 根，同样写回
+        # course 目录。越界路径（绝对路径 / ..）防护，防恶意 zip 写到 course_dir 之外。
+        has_course_dir = any(n.startswith("course/") for n in zf.namelist())
+        for info in zf.infolist():
+            if info.is_dir() or info.filename == "manifest.json":
+                continue
+            if info.filename.startswith("assets/"):
+                continue  # scheme 素材走下方素材写回
+            if has_course_dir:
+                if not info.filename.startswith("course/"):
+                    continue
+                rel = info.filename[len("course/"):]
+            else:
+                rel = info.filename
+            rel_path = Path(rel)
+            if not rel_path.parts or rel_path.is_absolute() or ".." in rel_path.parts:
+                _logger.warning("导入 '%s': 跳过越界路径 — %s", course_name, info.filename)
+                continue
+            dest = course_dir / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(zf.read(info.filename))
 
         # 4. 写素材文件
         for asset in manifest.get("assets", []):

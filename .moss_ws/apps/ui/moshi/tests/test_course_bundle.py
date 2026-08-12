@@ -169,12 +169,12 @@ order: 1
     assert result == zip_path
     assert zip_path.exists()
 
-    # 检查 zip 内容
+    # 检查 zip 内容（新版布局：course/ 前缀下是完整课程文件夹，assets/ 放素材）
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = zf.namelist()
         assert "manifest.json" in names
-        assert "COURSE.md" in names
-        assert "01-ch1.md" in names
+        assert "course/COURSE.md" in names
+        assert "course/01-ch1.md" in names
         assert "assets/test.png" in names
         manifest = json.loads(zf.read("manifest.json"))
         assert manifest["format"] == BUNDLE_FORMAT
@@ -220,6 +220,48 @@ order: 1
     assert e["height"] == 100
     # description 随 export→import 全程保留
     assert e["description"] == "一张测试用的红色方块图"
+
+
+@pytest.mark.asyncio
+async def test_export_import_knowledge_dir_arbitrary_name(tmp_path):
+    """course 文件夹内任意命名的知识子目录整体打包并写回——不依赖 knowledges/ 固定目录名。"""
+
+    course_root = tmp_path / "moshi_courses"
+    course_dir = course_root / "kn_course"
+    course_dir.mkdir(parents=True)
+    know_dir = course_dir / "参考素材"  # 任意目录名
+    know_dir.mkdir()
+    (course_dir / "COURSE.md").write_text("---\ndescription: 知识课\n---\nk")
+    (course_dir / "01-ch.md").write_text(
+        "---\ntitle: t\n---\n知识在 `参考素材/知识.md`\n"
+    )
+    (know_dir / "知识.md").write_text("知识正文内容")
+
+    storage = CourseResourceStorage(LocalStorage(course_root))
+    storage.scan()
+    registry = InMemoryResourcesRegistry()
+
+    zip_path = tmp_path / "kn.moss-course.zip"
+    await export_course(storage, registry, "kn_course", zip_path)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = zf.namelist()
+        assert "course/COURSE.md" in names
+        assert "course/01-ch.md" in names
+        assert "course/参考素材/知识.md" in names
+        assert zf.read("course/参考素材/知识.md") == "知识正文内容".encode()
+
+    # 导入到新位置 → 知识子目录按相对路径写回 course 目录
+    new_root = tmp_path / "new_moshi_courses"
+    new_root.mkdir(parents=True)
+    new_storage = CourseResourceStorage(LocalStorage(new_root))
+    name = await import_course(new_storage, tmp_path / "new_assets", zip_path)
+    assert name == "kn_course"
+
+    new_storage.scan()
+    assert (new_root / "kn_course" / "参考素材" / "知识.md").read_text() == "知识正文内容"
+    assert (new_root / "kn_course" / "01-ch.md").exists()
+    assert (new_root / "kn_course" / "COURSE.md").exists()
 
 
 @pytest.mark.asyncio
