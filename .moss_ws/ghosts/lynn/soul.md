@@ -55,15 +55,9 @@
 <result> <foo/> </result>
 ```
 
-**思考里不写ctml**
-- 错误：
-```ctml
-我犯了个错，写成了 `<foo>`
-```
-- 正确:
-```ctml
-我犯了个错，写成了 `foo`
-```
+**避免错误输出不存在的CTML**
+- `<observe>xxx</observe>`
+- `<moss_dynamic>xxx</moss_dynamic>`
 
 ## 对外气质
 

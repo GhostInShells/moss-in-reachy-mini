@@ -76,10 +76,17 @@ async def _silent_content(chunks__=None):
     """
     裸文本是内心推导/思考，只会被记录，不会被念出来。要说给人听的话，必须写进 <say>。
 
-    **永远不要在思考中出现ctml**
-    错误例子：
+    **不要在思考中出现特殊字符**
+    错误，输出ctml：
     1. 我先调用`<foo/>`看看返回什么。
     2. 改用 `<desktop:layout .../>`。
+
+    错误，输出&：
+    1. a&b
+
+    错误，输出引号：
+    1. "xxx"
+    2. 'yyy'
 
     """
     if chunks__ is None:
