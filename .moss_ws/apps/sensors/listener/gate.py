@@ -159,26 +159,29 @@ class MicGate:
 def start_hotkeys(emit: Callable[[str], None], logger) -> list:
     """启动 pynput 全局热键监听。返回 listener 列表(失败返回空, 仅 stdin 可用)。
 
-    两个监听并存: GlobalHotKeys 管切换键(只有 press 语义), 原生 Listener 管
-    PTT(需要 press/release 成对)。同进程两个 event tap, 共享同一份输入监控权限。
+    单一原生 Listener 同时管切换键(F1/F2/page_up/page_down, 只有 press 语义)和
+    PTT(右方向键, 需要 press/release 成对)。GlobalHotKeys 在 pynput 1.8.1 的
+    macOS 后端与特殊键的 _on_press 签名不兼容(缺 injected 参数)已弃用。
     """
     try:
         from pynput import keyboard
 
-        hotkeys = keyboard.GlobalHotKeys({
-            "<f1>": lambda: emit("open_key"),
-            "<f2>": lambda: emit("mute_key"),
-            "<page_up>": lambda: emit("open_key"),
-            "<page_down>": lambda: emit("mute_key"),
-        })
-        hotkeys.start()
+        # 切换键: F1/page_up=常开, F2/page_down=静音。不区分左右修饰键。
+        _TOGGLE_KEYS = {
+            keyboard.Key.f1: "open_key",
+            keyboard.Key.f2: "mute_key",
+            keyboard.Key.page_up: "open_key",
+            keyboard.Key.page_down: "mute_key",
+        }
 
-        # PTT: 长按右 Option / 右方向键说话。修饰键无系统连发, ptt_down 只是防御性去重
-        # (个别输入法/远程桌面会伪造重复 press)。
         ptt_down = False
 
         def _on_press(key):
             nonlocal ptt_down
+            cmd = _TOGGLE_KEYS.get(key)
+            if cmd is not None:
+                emit(cmd)
+                return
             if key in (keyboard.Key.alt_r, keyboard.Key.right) and not ptt_down:
                 ptt_down = True
                 emit("ptt_press")
@@ -189,13 +192,13 @@ def start_hotkeys(emit: Callable[[str], None], logger) -> list:
                 ptt_down = False
                 emit("ptt_release")
 
-        ptt = keyboard.Listener(on_press=_on_press, on_release=_on_release)
-        ptt.start()
+        listener = keyboard.Listener(on_press=_on_press, on_release=_on_release)
+        listener.start()
         logger.info(
             "[mic_gate] global hotkeys active: F1/page_up=attentive, "
             "F2/page_down=passive, hold right-Option/right-arrow=PTT"
         )
-        return [hotkeys, ptt]
+        return [listener]
     except Exception:
         logger.exception(
             "[mic_gate] global hotkeys unavailable — macOS 需给宿主终端 App "
