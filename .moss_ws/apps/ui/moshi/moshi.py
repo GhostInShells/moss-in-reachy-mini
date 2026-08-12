@@ -437,8 +437,7 @@ class Moshi:
 
     # ── switch_state 补丁 ──────────────────────────────────────────────────
 
-    @staticmethod
-    def _patch_switch_state(channel: Channel) -> None:
+    def _patch_switch_state(self, channel: Channel) -> None:
         _orig_materialize = channel.materialize
 
         def _patched_materialize(container):
@@ -454,9 +453,16 @@ class Moshi:
                 result = await _orig_switch(name)
                 if not isinstance(result, str):
                     return result
+                # 无课程时切态没有可续的事——observe=False 不产生回调轮，从根上关掉
+                # 「切态回调后自选装载」的机会（回调文本不写课程有无的断言，避免
+                # switch+load_course 同回合时交付时过期矛盾）；装了课才 observe=True 供续讲。
+                if self.current_course is None:
+                    return CommandTaskResult(
+                        result=result + "\n\n[切态回调——状态已切换。]",
+                        observe=False,
+                    )
                 return CommandTaskResult(
-                    result=result
-                    + "\n\n[切态回调——状态已切换。]",
+                    result=result + "\n\n[切态回调——状态已切换。]",
                     observe=True,
                 )
 

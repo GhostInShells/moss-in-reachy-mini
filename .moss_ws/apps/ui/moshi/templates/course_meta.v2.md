@@ -7,7 +7,6 @@ total_duration: {total_duration}  # 可选——仅对有时长的内容写；�
 # {name}
 
 > 本文件是 course 的「启动协议」：`load_course` 装载时一次性披露 course 身份与开课前准备。
-> 它不是 course 正文——开讲靠按章读取 `0N-*.md` 章节文件（讲某章前先读该章全文）；
 > 读到本文件不会自动进入讲课/创作状态，通过 `switch_state(default)` 卸载。
 
 ## 定位

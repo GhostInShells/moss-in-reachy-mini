@@ -119,6 +119,17 @@ class _Harness:
         tasks = await self.run(ctml)
         return str(await tasks[0])
 
+    async def observe(self, ctml: str) -> bool:
+        """运行 ctml，返回该次运行是否产生「需要 AI 观察」的回调轮（observe==True 结果）。"""
+        interp = await self._shell.interpreter(clear_after_exit=True)
+        async with interp:
+            interp.feed(ctml)
+            interp.commit()
+            tasks = await interp.wait_tasks(throw=True)
+            for task in tasks.values():
+                await task
+            return interp.interpretation().observe
+
     async def meta(self):
         await self._shell.refresh_metas()
         return self._shell.channel_metas()["moshi"]
@@ -344,6 +355,33 @@ async def test_switch_unknown_state_reports_not_found(tmp_path):
     async with moshi_harness(tmp_path) as h:
         msg = await h.result('<moshi:switch_state name="nope"/>')
         assert "not found" in msg
+
+
+# ── 切态回调轮：无课程不 observe（防自选装载）──────────────────────────────
+
+@pytest.mark.asyncio
+async def test_switch_state_no_course_does_not_observe(tmp_path):
+    # 课程未加载时切态 → observe=False：不产生回调轮，从根上关掉
+    # 「切态回调后自选装载课程」的机会（此时无课可续，切完静默等人点名）。
+    async with moshi_harness(tmp_path) as h:
+        assert await h.observe('<moshi:switch_state name="narrating"/>') is False
+
+
+@pytest.mark.asyncio
+async def test_switch_state_with_course_keeps_observe(tmp_path):
+    # 课程已加载时切态 → observe=True 保留：续讲流程靠回调轮续命，不破。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:load_course name="show"/>')
+        assert await h.observe('<moshi:switch_state name="narrating"/>') is True
+
+
+@pytest.mark.asyncio
+async def test_switch_same_state_noop_never_observe(tmp_path):
+    # 切同态是无操作（补丁首个分支）：无论课程是否加载都不 observe。
+    async with moshi_harness(tmp_path) as h:
+        await h.run('<moshi:switch_state name="narrating"/>')
+        await h.run('<moshi:load_course name="show"/>')
+        assert await h.observe('<moshi:switch_state name="narrating"/>') is False
 
 
 # ── 两轴正交：切态不丢 course 槽 ─────────────────────────────────────────────
