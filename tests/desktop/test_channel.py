@@ -220,6 +220,8 @@ class _RecordingUI:
         self._windows = windows
         self._window_frame = window_frame
         self.calls = []
+        self.activations = []
+        self.trace = []
 
     def screens(self):
         return self._screens
@@ -236,8 +238,13 @@ class _RecordingUI:
     def running_pid(self, window_name):
         return self._windows[0].pid if self._windows else None
 
+    def activate(self, pid):
+        self.activations.append(pid)
+        self.trace.append(("activate", pid))
+
     def set_frame(self, pid, x, y, w, h, animate=True):
         self.calls.append((pid, x, y, w, h))
+        self.trace.append(("set_frame", pid))
 
 
 def _fake_win_on_ext():
@@ -261,8 +268,10 @@ async def test_set_frame_default_uses_windows_current_screen(cache):
 
     chan = DesktopChannel(ui, cache, DesktopAppsConfig())
     await chan.set_frame("ai_eye", 100, 80, 500, 400)
-    # 期望:换算成副屏(ext, frame 原点 -394,-1440)的全局坐标
+    # 期望:换算成副屏(ext, frame 原点 -394,-1440)的全局坐标;先置顶再移动
     assert ui.calls == [(os.getpid(), -394 + 100, -1440 + 80, 500, 400)]
+    assert ui.activations == [os.getpid()]
+    assert ui.trace == [("activate", os.getpid()), ("set_frame", os.getpid())]
 
 
 @pytest.mark.asyncio
@@ -273,8 +282,9 @@ async def test_set_frame_explicit_screen_offsets_by_that_screen(cache):
 
     chan = DesktopChannel(ui, cache, DesktopAppsConfig())
     await chan.set_frame("ai_eye", 100, 80, 500, 400, screen=0)
-    # 显式指定主屏:按主屏 frame 原点(0,0)偏移
+    # 显式指定主屏:按主屏 frame 原点(0,0)偏移;先置顶再移动
     assert ui.calls == [(os.getpid(), 0 + 100, 38 + 80, 500, 400)]
+    assert ui.activations == [os.getpid()]
 
 
 @pytest.mark.asyncio
@@ -291,6 +301,74 @@ async def test_set_frame_window_on_other_space_uses_ax_frame(cache):
     chan = DesktopChannel(ui, cache, DesktopAppsConfig())
     await chan.set_frame("ai_eye", 100, 80, 500, 400)
     assert ui.calls == [(os.getpid(), -394 + 100, -1440 + 80, 500, 400)]
+    assert ui.activations == [os.getpid()]
+
+
+# --- 移动命令默认先置顶再移动:动画在可见处进行 ------------------------
+
+
+@pytest.mark.asyncio
+async def test_layout_brings_to_front_before_move(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    from framework.desktop.models import WindowInfo
+
+    main = _screen(0, 0, 38, 1512, 864, main=True)
+    win = WindowInfo(
+        wid=1, pid=os.getpid(), owner="ai_eye",
+        x=100, y=100, width=800, height=600,
+    )
+    ui = _RecordingUI([main], [win])
+    chan = DesktopChannel(ui, cache, DesktopAppsConfig())
+    result = await chan.layout("ai_eye", "left-half", screen=0)
+    assert result is None
+    assert ui.trace == [("activate", os.getpid()), ("set_frame", os.getpid())]
+    assert ui.activations == [os.getpid()]
+
+
+@pytest.mark.asyncio
+async def test_layout_side_by_side_brings_primary_to_front(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    register_window("games/gomoku", matrix=fake_matrix(cache))
+    from framework.desktop.models import WindowInfo
+
+    main = _screen(0, 0, 38, 1512, 864, main=True)
+    win1 = WindowInfo(
+        wid=1, pid=os.getpid(), owner="ai_eye", x=100, y=100, width=400, height=300
+    )
+    win2 = WindowInfo(
+        wid=2, pid=os.getpid(), owner="gomoku", x=600, y=100, width=400, height=300
+    )
+    ui = _RecordingUI([main], [win1, win2])
+    chan = DesktopChannel(ui, cache, DesktopAppsConfig())
+    result = await chan.layout("ai_eye", "side-by-side", "gomoku", screen=0)
+    assert result is None
+    assert ui.trace == [
+        ("activate", os.getpid()),
+        ("set_frame", os.getpid()),
+        ("set_frame", os.getpid()),
+    ]
+    assert ui.activations == [os.getpid()]
+
+
+@pytest.mark.asyncio
+async def test_move_back_brings_to_front(cache):
+    register_window("games/ai_eye", matrix=fake_matrix(cache))
+    from framework.desktop.models import WindowInfo
+
+    main = _screen(0, 0, 38, 1512, 864, main=True)
+    win = WindowInfo(
+        wid=1, pid=os.getpid(), owner="ai_eye",
+        x=100, y=100, width=800, height=600,
+    )
+    ui = _RecordingUI([main], [win])
+    chan = DesktopChannel(ui, cache, DesktopAppsConfig())
+    await chan.set_frame("ai_eye", 300, 200, 800, 600, screen=0)
+    ui.trace.clear()
+    ui.activations.clear()
+    result = await chan.move_back("ai_eye")
+    assert result is None
+    assert ui.trace == [("activate", os.getpid()), ("set_frame", os.getpid())]
+    assert ui.activations == [os.getpid()]
 
 
 # --- 命令绝不抛异常:窗口不可用返回错误串,意外异常被 wrapper 兜底 -------

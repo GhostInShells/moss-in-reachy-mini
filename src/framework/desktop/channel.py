@@ -196,7 +196,7 @@ class DesktopChannel:
         await asyncio.to_thread(self.ui.restore, pid)
 
     async def layout(self, app: str, position: str, secondary: str = "", screen: int = -1) -> str | None:
-        """语义布局:把窗口平滑拖到某块屏幕的指定区域(自动避开菜单栏/Dock)。
+        """语义布局:把窗口平滑拖到某块屏幕的指定区域(自动避开菜单栏/Dock),并带到前台。
 
         成功无回显(fire-and-forget),位置以每轮桌面状态为准。撤销移动用 move_back。
 
@@ -241,19 +241,21 @@ class DesktopChannel:
                 return f"'{secondary}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
             self._remember(app, win)
             self._remember(secondary, win2)
+            await asyncio.to_thread(self.ui.activate, pid)
             x, y, w, h = compute_layout_frame(Layout.LEFT_HALF, target)
             await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
             x, y, w, h = compute_layout_frame(Layout.RIGHT_HALF, target)
             await asyncio.to_thread(self.ui.set_frame, pid2, x, y, w, h)
             return
         self._remember(app, win)
+        await asyncio.to_thread(self.ui.activate, pid)
         x, y, w, h = compute_layout_frame(lay, target)
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
 
     async def set_frame(
         self, app: str, x: float, y: float, width: float, height: float, screen: int = -1
     ) -> str | None:
-        """像素级移动+缩放目标主窗口(平滑动画)。
+        """像素级移动+缩放目标主窗口(平滑动画),并带到前台。
 
         成功无回显(fire-and-forget),位置以每轮桌面状态为准。撤销移动用 move_back。
 
@@ -281,10 +283,11 @@ class DesktopChannel:
                 x = s.frame_x + x
                 y = s.frame_y + y
         self._remember(app, win)
+        await asyncio.to_thread(self.ui.activate, pid)
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, width, height)
 
     async def move_back(self, app: str) -> str | None:
-        """把窗口移回上一次移动/缩放之前的位置(平滑动画)。
+        """把窗口移回上一次移动/缩放之前的位置(平滑动画),并带到前台。
 
         成功无回显(fire-and-forget),位置以每轮桌面状态为准。
         "移回去/还原位置"用这个,不要自己猜坐标。一格记忆:layout /
@@ -303,6 +306,7 @@ class DesktopChannel:
         if win is None:
             return f"'{app}' 当前没有可操作的窗口(可能已隐藏或未打开主窗口)"
         self._remember(app, win)
+        await asyncio.to_thread(self.ui.activate, pid)
         x, y, w, h = prev
         await asyncio.to_thread(self.ui.set_frame, pid, x, y, w, h)
 
@@ -472,7 +476,9 @@ def _new_desktop_chan() -> PyChannel:
         name="desktop",
         description=(
             "桌面窗口呈现层:移动/缩放/置顶/隐藏任意已纳管窗口,语义布局编排注意力舞台。"
+            "移动/缩放/move_back/show 都默认先把窗口带到屏幕最前再操作。"
             "只管 UI 呈现,进程生死走 apps channel。"
+            "ctml格式 <desktop:xxx .../>"
         ),
         blocking=True,
     )
