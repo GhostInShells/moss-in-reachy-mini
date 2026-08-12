@@ -99,6 +99,15 @@ JSON: `{"text":"...","dock":"top"}`, dock 取 top/bottom = 被顶替后退居的
 `<apps.ui_reflex:append_diagrams>单行</apps.ui_reflex:append_diagrams>` 仅单行短内容
 改图先 remove 再 stream。
 
+**节点多行标签**：`<br>` 必须在方括号**里面**——`A[第一行<br>第二行]`；写在 `]` 外面（`A[第一行]<br>第二行`）Mermaid parse 失败。
+**边连到节点**：`-->`、`-.-`、`==>` 右边是节点 ID 或 `ID[标签]`，不能是裸文本——`A -.- E[切换口令: 创作]` 正确；`A -.- 切换口令: 创作` 错误。
+多节点示例：
+    flowchart TD
+      M[MOSHI] --> A[创作<br>共写大纲与详情]
+      M --> B[AI讲<br>按大纲逐行讲解]
+      A -.- C[切换口令: 创作]
+      B -.- D[切换口令: 讲课]
+
 ### chart — ECharts 数据图(并列级)
 `<apps.ui_reflex:append_charts>{"title":{"text":"标题","subtext":"副标题"},"xAxis":{},"yAxis":{},"series":[{"type":"bar","data":[120,200,150]}]}</apps.ui_reflex:append_charts>`
 推荐 line/bar/pie/radar/gauge。暗底透明主题自动套用,不写 backgroundColor。**必须带 title**,无标题图表信息密度不足。
