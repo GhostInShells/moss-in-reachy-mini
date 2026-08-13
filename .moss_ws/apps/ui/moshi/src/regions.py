@@ -1,6 +1,5 @@
 """布局区域 — 舞台浮层（Apple 式无框）。
 
-TrafficLights：左上角悬浮窗控三灯（关闭/最小化/全屏）。
 FlowTimeline：左下角剧本风格时间线——Ghost/人/环境的对话流按时间序排列，
 每条为标签条 + 居中正文，无框无盒，如舞台上的台词投影。
 AppRail：右缘 app 状态铭文。
@@ -21,49 +20,6 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .panel_spec import SlotKind, StreamSlot, slots_of
-
-
-class TrafficLights(QWidget):
-    """左上角悬浮窗控三灯（红黄绿），无框窗口的关闭/最小化/全屏。"""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-
-        close_btn = self._dot("#FF5F57", "#FF7B73")
-        close_btn.setToolTip("关闭")
-        close_btn.clicked.connect(lambda: self.window().close())
-        layout.addWidget(close_btn)
-        min_btn = self._dot("#FEBC2E", "#FFD059")
-        min_btn.setToolTip("最小化")
-        min_btn.clicked.connect(lambda: self.window().showMinimized())
-        layout.addWidget(min_btn)
-        full_btn = self._dot("#28C840", "#5FD675")
-        full_btn.setToolTip("全屏 / 还原")
-        full_btn.clicked.connect(self._toggle_fullscreen)
-        layout.addWidget(full_btn)
-
-        self.adjustSize()
-
-    def _toggle_fullscreen(self) -> None:
-        win = self.window()
-        if win.isFullScreen():
-            win.showNormal()
-        else:
-            win.showFullScreen()
-
-    @staticmethod
-    def _dot(color: str, hover: str) -> QPushButton:
-        btn = QPushButton()
-        btn.setFixedSize(12, 12)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setStyleSheet(
-            f"QPushButton {{ background: {color}; border: none; border-radius: 6px; }}"
-            f"QPushButton:hover {{ background: {hover}; }}"
-        )
-        return btn
 
 
 _TL_MAX_ENTRIES = 24

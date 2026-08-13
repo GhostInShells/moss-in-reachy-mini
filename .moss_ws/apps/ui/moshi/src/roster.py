@@ -201,7 +201,8 @@ class RosterPanel(QWidget):
 
         self._cards = {pid: self._cards[pid] for pid in new_ids if pid in self._cards}
         self._update_stats()
-        self.show()
+        if self._vision_ready:
+            self.show()
 
     def update_presence(self, present_keys: set, strangers: int, ready: bool) -> None:
         """更新在场状态。present_keys: {person_id, ...}。"""
@@ -210,6 +211,10 @@ class RosterPanel(QWidget):
         for pid, card in self._cards.items():
             card.set_present(ready and pid in present_keys)
         self._update_stats()
+        if ready and self._cards:
+            self.show()
+        else:
+            self.hide()
 
     def _update_stats(self) -> None:
         n_present = sum(1 for c in self._cards.values()

@@ -18,15 +18,15 @@
 import sys
 
 from PySide6.QtWidgets import (
-    QApplication, QGraphicsOpacityEffect, QLabel, QMainWindow,
+    QApplication, QFrame, QLabel, QMainWindow,
     QStackedWidget, QVBoxLayout, QWidget,
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtCore import (
-    QEasingCurve, QPropertyAnimation, QTimer, Qt, QUrl, Signal,
+    QTimer, Qt, QUrl, Signal,
 )
-from PySide6.QtGui import QColor, QKeySequence, QPainterPath, QRegion, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from . import theme
@@ -35,29 +35,23 @@ from .input_bar import InputBar
 from .panel_spec import DEFAULT_SLOTS, SlotKind, StreamSlot, slots_of
 from .regions import (
     AppRail, FlowTimeline, RailDivider, ShellButtons, StateGlyph,
-    TrafficLights,
 )
 from .roster import RosterPanel
 from .toolbox import ToolboxDrawer
 
 
 class _LoadingOverlay(QWidget):
-    """启动画面：纯底色 + 一词三义轮播字标 + 呼吸副标（无进度条）。
+    """启动画面：深色卡片托底 + 一词三义轮播字标 + 副标（无进度条）。
 
-    对称构型：每帧都是「字标 + 下方一行呼吸副标」。帧 1（MOSHI）副标为
-    状态文案"正在启动"，帧 2/3 副标换成该帧含义注释（魔师——会魔法的老师 /
-    もしもし——moshi moshi · 喂，听得见吗？），同一位置、同样呼吸闪烁。
-    节拍谐波对齐：换帧由副标呼吸动画的循环计数驱动（每 _BREATHS_PER_PHASE
-    次呼吸换一帧），字标淡出/淡入各占半个呼吸——字标最暗点与副标呼吸
-    最暗点重合，两条动画永远同拍。
-    每完整轮播一轮发射 round_completed——壳窗口以此做切换节拍：
-    Reflex 就绪也要等当前一轮播完才切入舞台。
+    透明宿主下,字幕若直接浮在桌面上既看不清,又因 QGraphicsOpacityEffect
+    在透明窗口上留白残影,故改为:字幕包进半透明深底卡片(同 glass 语言),
+    白字有底可读;相位轮转用 QTimer 驱动,不再用 opacity 动画(去残影)。
+    每完整轮播一轮发射 round_completed——壳窗口以此做切换节拍。
     """
 
     round_completed = Signal()
 
     _BREATH_MS = 1500
-    _BREATHS_PER_PHASE = 1
 
     # (字标, 副标——空串则显示状态文案, 字距px)
     _PHASES = (
@@ -68,65 +62,54 @@ class _LoadingOverlay(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setAutoFillBackground(True)
-        p = self.palette()
-        p.setColor(self.backgroundRole(), QColor(theme.BG))
-        self.setPalette(p)
+        self.setAutoFillBackground(False)
 
         layout = QVBoxLayout(self)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(14)
         layout.addStretch(3)
+
+        # 字幕卡片:半透明深底,托住白字(透明窗口下必读)
+        card = QFrame()
+        card.setObjectName("loadingCard")
+        card.setStyleSheet(
+            "QFrame#loadingCard {"
+            f"  background: rgba(20, 22, 36, 0.78);"
+            "  border: none;"
+            f"  border-radius: {theme.RADIUS + 4}px;"
+            "  min-width: 300px;"
+            "}"
+        )
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(30, 22, 30, 22)
+        card_layout.setSpacing(12)
+        card_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self._word = QLabel()
         self._word.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self._word)
-        layout.addSpacing(18)
+        card_layout.addWidget(self._word)
 
         self._status = "正在启动"
         self._sub = QLabel(self._status)
         self._sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._sub.setStyleSheet(theme.body_qss(size=12, color=theme.TEXT_LO))
-        layout.addWidget(self._sub)
+        self._sub.setStyleSheet(theme.body_qss(size=12, color=theme.TEXT_MID))
+        card_layout.addWidget(self._sub)
 
+        layout.addWidget(card, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(4)
 
-        # 副标呼吸动画（同时是全页的节拍器）
-        effect = QGraphicsOpacityEffect(self._sub)
-        self._sub.setGraphicsEffect(effect)
-        self._breath = QPropertyAnimation(effect, b"opacity", self)
-        self._breath.setDuration(self._BREATH_MS)
-        self._breath.setStartValue(1.0)
-        self._breath.setKeyValueAt(0.5, 0.25)
-        self._breath.setEndValue(1.0)
-        self._breath.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self._breath.setLoopCount(-1)
-        self._breath.currentLoopChanged.connect(self._on_breath_loop)
-        self._breath.start()
-
-        # 三义轮播：渐隐 → 换词 → 渐显（字标层），各占半个呼吸
+        # 相位轮转:定时器驱动(不用 opacity 动画,透明窗口下会留白残影)
         self._phase = 0
         self._apply_phase(0)
-        self._brand_fx = QGraphicsOpacityEffect(self._word)
-        self._word.setGraphicsEffect(self._brand_fx)
+        self._timer = QTimer(self)
+        self._timer.setInterval(self._BREATH_MS)
+        self._timer.timeout.connect(self._advance)
+        self._timer.start()
 
-        half_breath = self._BREATH_MS // 2
-        self._fade_out = QPropertyAnimation(self._brand_fx, b"opacity", self)
-        self._fade_out.setDuration(half_breath)
-        self._fade_out.setStartValue(1.0)
-        self._fade_out.setEndValue(0.0)
-        self._fade_out.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self._fade_out.finished.connect(self._swap_phase)
-
-        self._fade_in = QPropertyAnimation(self._brand_fx, b"opacity", self)
-        self._fade_in.setDuration(half_breath)
-        self._fade_in.setStartValue(0.0)
-        self._fade_in.setEndValue(1.0)
-        self._fade_in.setEasingCurve(QEasingCurve.Type.InOutSine)
-
-    def _on_breath_loop(self, loop: int) -> None:
-        if loop and loop % self._BREATHS_PER_PHASE == 0:
-            self._fade_out.start()
+    def _advance(self) -> None:
+        self._phase = (self._phase + 1) % len(self._PHASES)
+        if self._phase == 0:
+            self.round_completed.emit()
+        self._apply_phase(self._phase)
 
     def _apply_phase(self, index: int) -> None:
         word, caption, spacing = self._PHASES[index]
@@ -137,13 +120,6 @@ class _LoadingOverlay(QWidget):
             f"padding-left: {spacing}px;"  # 补偿末字符字距，保持视觉居中
         )
         self._sub.setText(caption or self._status)
-
-    def _swap_phase(self) -> None:
-        self._phase = (self._phase + 1) % len(self._PHASES)
-        if self._phase == 0:
-            self.round_completed.emit()
-        self._apply_phase(self._phase)
-        self._fade_in.start()
 
     def set_message(self, text: str) -> None:
         self._status = text
@@ -161,7 +137,9 @@ class StageContainer(QWidget):
 
         self.loading = _LoadingOverlay()
         self.webview = QWebEngineView()
-        self.webview.page().setBackgroundColor(QColor(theme.BG))
+        self.webview.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.webview.setStyleSheet("background: transparent;")
+        self.webview.page().setBackgroundColor(QColor("transparent"))
         # 有声视频自动播放:AI 驱动的窗口没有"用户手势",放开 Chromium 的 autoplay 门槛
         self.webview.settings().setAttribute(
             QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False,
@@ -183,7 +161,6 @@ class StageContainer(QWidget):
         self.rail = AppRail(self)
         self.rail_divider = RailDivider(self)
         self.state_glyph = StateGlyph(self)
-        self.traffic_lights = TrafficLights(self)
         self.roster = RosterPanel(self)
         self.shell_buttons = ShellButtons(self)
         self.timeline = FlowTimeline(slots, self)
@@ -240,19 +217,16 @@ class StageContainer(QWidget):
         self._layout_overlays()
 
     def _layout_overlays(self) -> None:
-        """左下列（时间线/字幕）+ 输入条 + 左上窗控灯布局，只给实际可见的浮层让位。"""
-        # 窗控三灯：左上角悬浮
-        self.traffic_lights.move(theme.PIP_INSET, theme.PIP_INSET)
-        self.traffic_lights.raise_()
-
+        """左下列（时间线/字幕）+ 输入条布局，只给实际可见的浮层让位。"""
         # 身份名册：右侧浮层，PiP 下方与 ShellButtons 之间
         w = self.width()
         h = self.height()
         x_roster = w - self.roster.width() - theme.PIP_INSET
-        # PiP 区底缘
+        # PiP 区底缘（未就绪的视觉小窗不占位）
         pip_bottom = theme.PIP_INSET
         for pip in self.pips.values():
-            pip_bottom = pip.y() + pip.height() + 10
+            if pip.isVisible():
+                pip_bottom = pip.y() + pip.height() + 10
         # 右下区顶缘（ShellButtons 往上：buttons → rail → divider → glyph）
         shelf_top = h - theme.PIP_INSET - self.shell_buttons.height()
         if self.rail.isVisible():
@@ -305,6 +279,7 @@ class MoshiWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(title)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(width, height)  # 退出最大化/全屏后的恢复尺寸
         if fullscreen:
             self.setWindowState(Qt.WindowState.WindowFullScreen)
@@ -315,7 +290,7 @@ class MoshiWindow(QMainWindow):
         central = QWidget()
         central.setObjectName("moshiRoot")
         central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        central.setStyleSheet(f"QWidget#moshiRoot {{ background: {theme.BG}; }}")
+        central.setStyleSheet("QWidget#moshiRoot { background: transparent; }")
         self.setCentralWidget(central)
 
         layout = QVBoxLayout(central)
@@ -417,17 +392,6 @@ class MoshiWindow(QMainWindow):
 
     def eval_js(self, code: str) -> None:
         self.webview.page().runJavaScript(code)
-
-    # ---- 无边框窗口的圆角遮罩 ----
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 (Qt override)
-        super().resizeEvent(event)
-        if self.isFullScreen():
-            self.clearMask()
-            return
-        path = QPainterPath()
-        path.addRoundedRect(0, 0, self.width(), self.height(), theme.RADIUS, theme.RADIUS)
-        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
 
 _DEMO_FEED = (

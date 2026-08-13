@@ -69,6 +69,9 @@ class PiPCard(QFrame):
         self._probe_timer.start()
         QTimer.singleShot(0, self._probe)
 
+        # 视觉流未就绪前整枚隐藏：不展示「待接入」占位小窗
+        self.hide()
+
     def _apply_style(self, dim: bool) -> None:
         bg = "rgba(20, 20, 24, 0.55)" if dim else theme.MATERIAL
         self.setStyleSheet(
@@ -107,6 +110,7 @@ class PiPCard(QFrame):
         )
         self._view.setHtml(html)
         self._view.show()
+        self.show()
 
     def deactivate(self) -> None:
         if not self._active:
@@ -117,3 +121,4 @@ class PiPCard(QFrame):
         self._view.hide()
         self._apply_style(dim=True)
         self._hint.setText("待接入")
+        self.hide()
