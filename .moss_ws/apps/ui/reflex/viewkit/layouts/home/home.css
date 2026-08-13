@@ -1,39 +1,20 @@
+/* 透明宿主：壳窗口 WA_TranslucentBackground + 桌面透出，body/radix 默认底一并压掉 */
+html, body {
+  background: transparent !important;
+}
+.radix-themes {
+  background: transparent !important;
+}
 .home-root {
   position: relative;
   width: 100%;
   height: 100vh;
   overflow: hidden;
-  background: radial-gradient(120% 120% at 50% 30%, #0b0d20 0%, #04050e 70%);
+  background: transparent;
   color: #e8eaff;
   font-family: -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
 }
-.home-root::before, .home-root::after {
-  content: "";
-  position: absolute;
-  width: 55vw; height: 55vw;
-  border-radius: 50%;
-  filter: blur(40px);
-  opacity: 0.16;
-  pointer-events: none;
-  z-index: 0;
-}
-.home-root::before {
-  background: #35f5d8;
-  top: -20vw; left: -15vw;
-  animation: home-drift-a 52s ease-in-out infinite alternate;
-}
-.home-root::after {
-  background: #6d5cff;
-  bottom: -22vw; right: -12vw;
-  animation: home-drift-b 64s ease-in-out infinite alternate;
-}
-@keyframes home-drift-a { to { transform: translate(9vw, 7vh) scale(1.15); } }
-@keyframes home-drift-b { to { transform: translate(-8vw, -6vh) scale(0.9); } }
-/* 聚焦态隐藏背景光晕:dim 遮罩 + 毛玻璃窗完全遮住,继续渲染纯浪费 GPU */
-html.home-focused .home-root::before,
-html.home-focused .home-root::after {
-  display: none;
-}
+/* 底色光晕已移除：透明宿主透出桌面，左上的青与右下的紫会成杂色块 */
 
 .home-orb-canvas {
   position: fixed;
@@ -55,7 +36,7 @@ html.home-focused .home-root::after {
 .home-eyebrow {
   font-size: 12px;
   letter-spacing: 0.42em;
-  color: rgba(180, 188, 235, 0.55);
+  color: rgba(203, 211, 250, 0.9);
   font-weight: 600;
 }
 .home-clock {
@@ -63,12 +44,12 @@ html.home-focused .home-root::after {
   font-size: 12px;
   letter-spacing: 0.3em;
   font-variant-numeric: tabular-nums;
-  color: rgba(180, 188, 235, 0.45);
+  color: rgba(198, 205, 245, 0.8);
 }
 .home-mood-dot {
   width: 8px; height: 8px;
   border-radius: 50%;
-  background: #8896ff;
+  background: #9aa7ff;
   margin-right: 6px;
   transition: background 0.4s;
 }
@@ -76,14 +57,14 @@ html.home-focused .home-root::after {
   font-size: 12px;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: rgba(180, 188, 235, 0.7);
+  color: rgba(213, 219, 251, 0.95);
 }
 
 /* ── 毛玻璃窗口基底 ── */
 .glass-win {
-  background: rgba(18, 20, 40, 0.52);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
-  backdrop-filter: blur(14px) saturate(1.25);
+  background: rgba(18, 20, 40, 0.34);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  backdrop-filter: blur(20px) saturate(1.35);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 22px;
   box-shadow: 0 24px 70px rgba(0, 0, 5, 0.55),
@@ -93,9 +74,9 @@ html.home-focused .home-root::after {
 /* 焦点窗比基底更透一档:底色减淡 + blur 减半,让常驻星河/轨道真正透进来
    (浮卡浮在星河密集区,保持基底浊度以保内容可读) */
 .glass-win.focus-win {
-  background: rgba(14, 16, 34, 0.35);
-  -webkit-backdrop-filter: blur(8px) saturate(1.2);
-  backdrop-filter: blur(8px) saturate(1.2);
+  background: rgba(14, 16, 34, 0.22);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(14px) saturate(1.25);
 }
 /* 入场动画禁用 filter：blur(0) 残留会强制合成层，破坏 backdrop-filter 圆角裁剪（四角灰底） */
 @keyframes win-condense {
@@ -123,12 +104,8 @@ html.home-focused .home-root::after {
   z-index: 3;
   pointer-events: none;
   opacity: 0;
-  /* 不加 backdrop blur:1px 的轨道线经不起任何模糊,一糊就没(实机验证) */
-  background: radial-gradient(
-    ellipse at center,
-    rgba(6, 8, 20, 0.16) 0%,
-    rgba(6, 8, 20, 0.40) 100%
-  );
+  /* 透明宿主:去掉压暗遮罩——桌面透出时它就是一层灰蒙 */
+  background: none;
   transition: opacity 0.45s ease;
 }
 .home-dim-on {
@@ -140,11 +117,12 @@ html.home-focused .home-root::after {
   position: absolute;
   inset: 0;
   z-index: 3;
+  display: none;  /* 极简态:轨道图标已移除(与 orb.js SHOW_ORBIT=false 对应) */
 }
 .orbit-chip {
   position: absolute;
   top: 0; left: 0;
-  will-change: transform, opacity, filter;
+  will-change: transform, opacity;
 }
 .chip-disc {
   position: relative;
@@ -153,19 +131,19 @@ html.home-focused .home-root::after {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(22, 25, 48, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  box-shadow: 0 10px 30px rgba(0, 0, 5, 0.4);
-  color: rgba(212, 218, 255, 0.85);
-  transition: transform 0.25s, border-color 0.25s, color 0.25s, box-shadow 0.25s;
+  background: transparent;
+  border: none;
+  color: var(--mood-a, rgb(104, 168, 250));
+  box-shadow: 0 0 12px var(--mood-glow, rgba(104, 168, 250, 0.28));
+  transition: transform 0.25s, color 0.25s, box-shadow 0.25s;
 }
 .orbit-chip:hover .chip-disc {
   transform: scale(1.18);
-  border-color: rgba(140, 160, 255, 0.55);
   color: #fff;
-  box-shadow: 0 10px 34px rgba(90, 110, 255, 0.35);
+  box-shadow: 0 0 18px var(--mood-glow, rgba(104, 168, 250, 0.45)),
+              0 0 44px var(--mood-glow, rgba(104, 168, 250, 0.22));
 }
-.chip-glyph { width: 26px; height: 26px; }
+.chip-glyph { width: 28px; height: 28px; }
 .chip-glyph svg { width: 100%; height: 100%; }
 .chip-hover-label {
   position: absolute;
@@ -307,6 +285,11 @@ html.home-focused .home-root::after {
   width: min(100%, 820px);
   height: fit-content;
   min-height: 140px;
+  /* 素黑文字需浅底托住:文字窗改乳白磨砂,不再透桌面导致糊字 */
+  background: rgba(248, 249, 253, 0.82);
+  -webkit-backdrop-filter: blur(22px) saturate(1.15);
+  backdrop-filter: blur(22px) saturate(1.15);
+  border-color: rgba(255, 255, 255, 0.55);
 }
 .stage-cell[data-stage-kind="folder"] .focus-win {
   width: min(100%, 720px);
@@ -361,11 +344,12 @@ html.home-focused .home-root::after {
   overflow-y: auto;
   padding: 6px 12px;
 }
-.home-prose { max-width: 760px; margin: 0 auto; }
-.home-prose p { color: #d4daf7; line-height: 2.0; font-size: 16px; }
-.home-prose h1, .home-prose h2, .home-prose h3 { color: #f0f2ff; letter-spacing: 0.02em; }
-.home-prose code { background: rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 1px 6px; }
-.home-prose pre { background: rgba(6, 8, 20, 0.7); border-radius: 12px; padding: 14px; }
+.home-prose { max-width: 760px; margin: 0 auto; color: #111111; }
+.home-prose a { color: inherit; }
+.home-prose p { line-height: 2.0; font-size: 18px; }
+.home-prose h1, .home-prose h2, .home-prose h3 { color: #000000; letter-spacing: 0.02em; }
+.home-prose code { background: rgba(28, 34, 70, 0.5); color: #dfe3ff; border-radius: 6px; padding: 1px 6px; }
+.home-prose pre { background: rgba(18, 24, 52, 0.72); color: #d6dbf5; border-radius: 12px; padding: 14px; }
 
 /* 结构图:mermaid SVG 容器,居中 + contain-fit(竖长图等比缩到格高,一屏包住不裁) */
 .diagram-scroll {

@@ -11,7 +11,7 @@
 (function () {
   // 版本化单例：Reflex 热更新不刷新页面，旧循环靠版本号检查自行退出，
   // 新代码总能接管。（首次从无版本号的旧版升级需手动刷新一次页面。）
-  var VER = 44;
+  var VER = 45;
   if (window.__mossHomeOrbVer === VER) return;
   window.__mossHomeOrbVer = VER;
   var myVer = VER;
@@ -64,15 +64,16 @@
   // 杀死整个 IIFE（版本号已写入，重试被单例守卫挡掉）→ 球体与轨道全灭。
 
   var MOODS = {
-    idle:      { a: [138, 152, 255], b: [70, 76, 168],  c: [120, 240, 220], breath: 6.0, ring: 0.05, wobble: 0.14, dust: 26, energy: 0.22, fil: 3, bias: 0 },
-    listening: { a: [80, 245, 210],  b: [25, 160, 145],  c: [200, 255, 245], breath: 2.5, ring: 0.16, wobble: 0.45, dust: 54, energy: 0.60, fil: 6, bias: -0.9 },
-    thinking:  { a: [180, 84, 250],  b: [96, 32, 180],   c: [255, 185, 255], breath: 4.2, ring: 0.20, wobble: 0.32, dust: 60, energy: 0.60, fil: 8, bias: -0.35 },
-    speaking:  { a: [255, 196, 130], b: [186, 92, 118], c: [255, 238, 200], breath: 2.8, ring: 0.13, wobble: 0.42, dust: 54, energy: 0.72, fil: 6, bias: 0.7 },
-    executing: { a: [84, 226, 175],  b: [22, 142, 132], c: [190, 255, 220], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7, bias: 0 }
+    idle:      { a: [104, 168, 250], b: [40, 68, 170],   c: [184, 222, 252], breath: 6.0, ring: 0.05, wobble: 0.14, dust: 26, energy: 0.22, fil: 3, bias: 0 },
+    listening: { a: [52, 216, 186],  b: [18, 132, 120],  c: [182, 244, 234], breath: 2.5, ring: 0.16, wobble: 0.45, dust: 54, energy: 0.60, fil: 6, bias: -0.9 },
+    thinking:  { a: [158, 66, 232],  b: [78, 24, 154],   c: [232, 162, 238], breath: 4.2, ring: 0.20, wobble: 0.32, dust: 60, energy: 0.60, fil: 8, bias: -0.35 },
+    speaking:  { a: [242, 174, 100], b: [158, 74, 96],   c: [248, 222, 186], breath: 2.8, ring: 0.13, wobble: 0.42, dust: 54, energy: 0.72, fil: 6, bias: 0.7 },
+    executing: { a: [56, 206, 150],  b: [16, 116, 106],  c: [172, 238, 208], breath: 2.0, ring: 0.30, wobble: 0.32, dust: 40, energy: 0.75, fil: 7, bias: 0 }
   };
   var MAX_DUST = 40;
   var YF = 0.46;              // 轨道纵向压扁率（canvas 轨道线与 DOM 图标共用）
   var BALL = 0.145;           // 球体半径系数（须 < YF * 轨道半径系数，保证后侧图标不被挡）
+  var SHOW_ORBIT = false;     // 透明宿主极简态:去掉轨道环与图标,只留心核(改 true 恢复)
 
   var cur = {
     a: MOODS.idle.a.slice(), b: MOODS.idle.b.slice(), c: MOODS.idle.c.slice(),
@@ -306,25 +307,35 @@
     // 轨道环随 bias 收扩
     var ringScale = Math.max(0.6, 1 + cur.bias * 0.30);
 
+    // 深色衬底光晕：透明宿主下给心核一个暗部锚点，让辉光与膜面有对照
+    var halo = ctx.createRadialGradient(cx, cy, R * 0.15, cx, cy, R * 1.9);
+    halo.addColorStop(0, 'rgba(0,0,0,0.16)');
+    halo.addColorStop(0.55, 'rgba(0,0,0,0.09)');
+    halo.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, W, H);
+
     // 外层辉光星云
     var glow = ctx.createRadialGradient(cx, cy, R * 0.2, cx, cy, R * 2.8);
-    glow.addColorStop(0, rgba(cur.a, 0.22 + pulse * 0.14 + moodBg * 0.25));
-    glow.addColorStop(0.5, rgba(cur.b, 0.08 + moodBg * 0.12));
+    glow.addColorStop(0, rgba(cur.a, 0.34 + pulse * 0.18 + moodBg * 0.25));
+    glow.addColorStop(0.5, rgba(cur.b, 0.14 + moodBg * 0.12));
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, W, H);
 
     // ── 后段：被球体遮住的部分先画 ──
     // ctx.globalCompositeOperation = 'lighter';  -- 试验:换默认 source-over 省 GPU
-    if (orbitEl) {
-      ringPass(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.a, 1.0, 0.16, false);
-      ringComets(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.c, t, false, 3, 0.14);
-      ringPass(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.b, 0.9, 0.13, false);
-      ringComets(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.a, t, false, 2, -0.10);
+    if (SHOW_ORBIT) {
+      if (orbitEl) {
+        ringPass(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.a, 1.0, 0.36, false);
+        ringComets(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.c, t, false, 3, 0.14);
+        ringPass(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.b, 0.9, 0.30, false);
+        ringComets(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.a, t, false, 2, -0.10);
+      }
+      ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.55 + pulse * 0.24, false);
+      ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.42, false);
+      ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, false, 2, 1);
     }
-    ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.30 + pulse * 0.2, false);
-    ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.20, false);
-    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, false, 2, 1);
     // ctx.globalCompositeOperation = 'source-over';
     drawDust(ctx, cx, cy, R, t, dt, false);
 
@@ -345,7 +356,7 @@
       if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
     }
     ctx.closePath();
-    ctx.fillStyle = rgba(cur.b, 0.16 + pulse * 0.08);
+    ctx.fillStyle = rgba(cur.b, 0.30 + pulse * 0.12);
     ctx.fill();
     // ctx.globalCompositeOperation = 'source-over';
 
@@ -363,13 +374,13 @@
     }
     ctx.closePath();
     var core = ctx.createRadialGradient(cx - R * 0.25, cy - R * 0.3, R * 0.1, cx, cy, R * 1.15);
-    core.addColorStop(0, 'rgba(240,244,255,' + (0.85 + pulse * 0.15) + ')');
-    core.addColorStop(0.35, rgba(cur.a, 0.78));
-    core.addColorStop(1, rgba(cur.b, 0.30));
+    core.addColorStop(0, rgba(cur.a, 0.96 + pulse * 0.04));
+    core.addColorStop(0.5, rgba(cur.b, 0.90));
+    core.addColorStop(1, rgba(cur.b, 0.62));
     ctx.fillStyle = core;
     ctx.fill();
-    ctx.lineWidth = 1.2;
-    ctx.strokeStyle = rgba(cur.a, 0.5 + pulse * 0.3);
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = rgba(cur.a, 0.80 + pulse * 0.3);
     ctx.stroke();
 
     // ctx.globalCompositeOperation = 'lighter';  -- 试验:换默认 source-over 省 GPU
@@ -425,14 +436,16 @@
     // ── 前段 ──
     drawDust(ctx, cx, cy, R, t, dt, true);
     // ctx.globalCompositeOperation = 'lighter';  -- 试验:换默认 source-over 省 GPU
-    ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.42 + pulse * 0.25, true);
-    ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.28, true);
-    ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, true, 2, 1);
-    if (orbitEl) {
-      ringPass(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.a, 1.0, 0.26, true);
-      ringComets(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.c, t, true, 3, 0.14);
-      ringPass(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.b, 0.9, 0.20, true);
-      ringComets(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.a, t, true, 2, -0.10);
+    if (SHOW_ORBIT) {
+      ringPass(ctx, cx, cy, R * 1.34, cosP, sinP, cur.a, 1.4, 0.72 + pulse * 0.30, true);
+      ringPass(ctx, cx, cy, R * 1.62, cosP, sinP, cur.b, 1.0, 0.55, true);
+      ringComets(ctx, cx, cy, R * 1.34, cosP, sinP, cur.c, cometPh, true, 2, 1);
+      if (orbitEl) {
+        ringPass(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.a, 1.0, 0.52, true);
+        ringComets(ctx, cx, cy, Rt * ringScale, cosP, sinP, cur.c, t, true, 3, 0.14);
+        ringPass(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.b, 0.9, 0.45, true);
+        ringComets(ctx, cx, cy, Rt2 * ringScale, cosP, -sinP, cur.a, t, true, 2, -0.10);
+      }
     }
 
     // 火花：能量高（如 speaking）时从膜面喷出
@@ -467,6 +480,12 @@
       dot.style.background = rgba(cur.a, 1);
       dot.style.boxShadow = '0 0 10px ' + rgba(cur.a, 0.8);
     }
+
+    // 轨道图标联动：mood 色写进 CSS 变量，chip-disc 的环/辉光随心情色换色
+    var de = document.documentElement;
+    de.style.setProperty('--mood-a', rgba(cur.a, 1));
+    de.style.setProperty('--mood-ring', rgba(cur.a, 0.42));
+    de.style.setProperty('--mood-glow', rgba(cur.a, 0.32));
 
     // 聚焦态：dim 遮罩压住背景光晕，暂停 CSS blur 动画省 GPU
     if (focused !== window.__mossHomeFocused) {
@@ -1247,7 +1266,7 @@
         kid.style.transform = 'translate(' + x + 'px,' + y + 'px) translate(-50%,-50%) scale(' + (0.62 + 0.5 * f) + ')';
         kid.style.opacity = (0.42 + 0.58 * f).toFixed(3);
         kid.style.zIndex = 120 + Math.round(d * 40);
-        kid.style.filter = d < -0.2 ? 'blur(' + ((-d - 0.2) * 1.6).toFixed(2) + 'px)' : 'none';
+        // 透明宿主下 filter:blur 会留白色重影,深度改用 opacity 单独表达
       }
     }
   }
