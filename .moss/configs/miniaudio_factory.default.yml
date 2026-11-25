@@ -1,0 +1,15 @@
+# dump from `ghoshell_moss.host.audios.miniaudio_impl.configs:MiniAudioFactoryConfig`
+capture:
+  sample_rate: 16000
+  channels: 1
+  format: pcm_s16le
+  frame_duration_ms: 50
+  device_pattern: $MOSS_AUDIO_CAPTURE_DEVICE
+player:
+  samplerate: 16000
+  safety_delay: 0.1
+  device_pattern: $MOSS_AUDIO_PLAYER_DEVICE
+aec:
+  enabled: true
+  stream_delay_ms: 0
+  far_capacity_s: 2.0

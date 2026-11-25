@@ -1,0 +1,22 @@
+name: Bug report
+description: Report a reproducible installation, mesh or robot issue.
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/architecture, Python, commit, SDK/daemon versions, Lite or Wireless; simulation or real hardware.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction and expected behavior
+      description: Include commands, chosen launch mode and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs
+      description: Remove keys, cookies, private addresses and personal audio/video. Include both node and daemon logs for media errors.

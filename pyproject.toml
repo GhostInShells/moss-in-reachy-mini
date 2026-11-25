@@ -1,0 +1,58 @@
+[project]
+name = "moss-body-reachy-mini"
+version = "0.1.0"
+description = "A MOSS body node for Reachy Mini: motion, speech, perception and media"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+requires-python = ">=3.12"
+dependencies = [
+    "ghoshell-moss[host,ghost,cli,matrix]==0.1.0b3",
+    "python-dotenv",
+    "numpy",
+    "Pillow",
+    "scipy==1.17.1",
+    "requests",
+]
+
+[project.optional-dependencies]
+hardware = [
+    "huggingface-hub",
+    "reachy-mini==1.14.0",
+    "reachy-mini-dances-library==0.2.1",
+    "opencv-python>=4.10.0",
+    "av>=14.0.0",
+    "librosa>=0.10.2",
+    "soundfile",
+]
+
+# The Linux-only SDK dependency is source-only. Resolve it on macOS without
+# invoking its Linux native build backend just to obtain metadata.
+[[tool.uv.dependency-metadata]]
+name = "pygobject"
+version = "3.46.0"
+requires-dist = ["pycairo>=1.16.0"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.26"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reachy_node"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/.ai_partners",
+    "/.local-private",
+    "/.moss/**/runtime",
+    "/.moss/ghosts/*/journal/Y*",
+    "/.moss/ghosts/*/people/*/",
+    "/.moss/ghosts/*/.dsh",
+    "/.moss/networks/*.local.json",
+]

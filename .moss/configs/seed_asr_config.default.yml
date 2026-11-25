@@ -1,0 +1,22 @@
+# dump from `ghoshell_moss.host.listener.volcengine_sauc.config:VolcengineSaucConfig`
+api_key: $SEED_API_KEY
+url: wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async
+sample_rate: 16000
+bits: 16
+channel: 1
+model_name: bigmodel
+resource_id: volc.seedasr.sauc.duration
+params:
+  end_window_size: 800
+  force_to_speech_time: 0
+  enable_nonstream: false
+  enable_itn: true
+  enable_punc: true
+  enable_ddc: false
+  show_utterances: true
+  result_type: full
+  vad_segment_duration: 3000
+tail_grace_seconds: 5.0
+max_connect_retries: 10
+connect_backoff_initial: 0.5
+connect_backoff_cap: 8.0

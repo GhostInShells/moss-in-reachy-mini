@@ -1,0 +1,75 @@
+# dump from `ghoshell_moss.contracts.llms:LLMConfig`
+default:
+  service:
+    name: deepseek
+    base_url: $DEEPSEEK_ANTHROPIC_BASE_URL
+    api_key: $DEEPSEEK_API_KEY
+    protocol: anthropic
+  default:
+    model: deepseek-flash
+    description: DeepSeek Flash — default fast model, text + image
+    tags:
+      small_fast_model: deepseek-flash
+    context_window: 200000
+    max_output_tokens: 4096
+    content_types:
+    - text
+    - image
+    converters: {}
+  models:
+    deepseek-v4-pro:
+      model: deepseek-v4-pro
+      description: DeepSeek V4 Pro — reasoning, text + image
+      tags: {}
+      context_window: 200000
+      max_output_tokens: 4096
+      content_types:
+      - text
+      - image
+      converters: {}
+providers:
+  anthropic:
+    service:
+      name: anthropic
+      base_url: $ANTHROPIC_BASE_URL
+      api_key: $ANTHROPIC_API_KEY
+      protocol: anthropic
+    default:
+      model: $ANTHROPIC_MODEL
+      description: Anthropic model — general-purpose, multimodal (text + image)
+      tags:
+        small_fast_model: $ANTHROPIC_SMALL_FAST_MODEL
+      context_window: 200000
+      max_output_tokens: 4096
+      content_types:
+      - text
+      converters: {}
+    models: {}
+  deepseek_openai:
+    service:
+      name: deepseek_openai
+      base_url: $DEEPSEEK_OPENAI_BASE_URL
+      api_key: $DEEPSEEK_API_KEY
+      protocol: openai
+    default:
+      model: deepseek-flash
+      description: DeepSeek Flash — default fast model, text + image (OpenAI protocol)
+      tags:
+        small_fast_model: deepseek-flash
+      context_window: 200000
+      max_output_tokens: 4096
+      content_types:
+      - text
+      - image
+      converters: {}
+    models:
+      deepseek-v4-pro:
+        model: deepseek-v4-pro
+        description: DeepSeek V4 Pro — reasoning, text + image
+        tags: {}
+        context_window: 200000
+        max_output_tokens: 4096
+        content_types:
+        - text
+        - image
+        converters: {}

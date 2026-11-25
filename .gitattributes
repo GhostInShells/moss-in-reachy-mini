@@ -1,0 +1,3 @@
+# Source only; third-party motion assets are downloaded to an external cache.
+* text=auto
+*.png binary

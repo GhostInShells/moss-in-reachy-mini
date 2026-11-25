@@ -1,0 +1,24 @@
+name: Offline checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: offline-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.21'
+          enable-cache: true
+      - run: uv sync --locked --python 3.12
+      - run: uv run --locked --no-sync python -m compileall -q src main.py
+      - run: uv run --locked --no-sync pytest -q tests/test_matrix_smoke.py tests/test_publication.py tests/test_emotion_assets.py
+      - run: python3 scripts/check_publication.py
+      - run: python3 scripts/check_assets.py

@@ -1,0 +1,28 @@
+version: 1
+disable_existing_loggers: false
+
+formatters:
+  standard:
+    format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s [%(filename)s:%(lineno)d]"
+    datefmt: "%Y-%m-%d %H:%M:%S"
+
+handlers:
+  # Handler dedicated to debug output
+  debug:
+    class: logging.FileHandler
+    level: DEBUG
+    formatter: standard
+    filename: "debug.log" # Defaults to the CWD
+    mode: "w"  # Overwrite by default.
+    encoding: "utf-8"
+
+loggers:
+  # Allow different modules to use different log levels
+  root:
+    level: WARNING
+    handlers: [ ]
+
+  moss:
+    level: INFO
+    handlers: [ debug ]
+    propagate: false

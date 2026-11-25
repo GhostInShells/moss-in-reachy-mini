@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MOSS · 音乐律动</title>
+<style>
+/* The page is the content background of this window: the background color consumes the
+   ui_theme surface_panel **raw value** (including α), and follows theme switches/hot reloads.
+   All colors/font sizes go through --mv-*, with values injected by /theme; fallback values
+   use the design-language defaults (surface_panel ≈ neutral200, headline 18, number 16, caption 12). */
+:root{
+  --mv-surface: rgba(24,25,30,.80);
+  --mv-text: rgba(255,255,255,.92);
+  --mv-muted: rgba(255,255,255,.55);
+  --mv-faint: rgba(255,255,255,.28);
+  --mv-accent: rgba(120,160,255,.95);
+  --mv-hairline: rgba(255,255,255,.10);
+  --mv-family: -apple-system, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  --mv-title-size: 18px; --mv-title-weight: 600; --mv-title-color: var(--mv-text);
+  --mv-number-size: 16px; --mv-caption-size: 12px;
+  --mv-data-family: "SF Mono", "Menlo", ui-monospace, monospace; --mv-data-size: 10px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+body{font-family:var(--mv-family);color:var(--mv-text);-webkit-font-smoothing:antialiased}
+
+.wrap{position:relative;height:100%;display:flex;flex-direction:column;
+  padding:3.4vh 4vw 3vh;gap:1.2vh;background:var(--mv-surface);overflow:hidden}
+
+/* ── Four background layers: aurora (90s self-rotation, pure compositor animation) + bass soft glow + fade + vignette ── */
+.aurora{position:absolute;left:-45%;top:-45%;width:190%;height:190%;pointer-events:none;
+  background:conic-gradient(from 0deg,
+    var(--mv-accent), transparent 22%, var(--mv-accent) 48%,
+    transparent 72%, var(--mv-accent));
+  filter:blur(72px);opacity:.12;will-change:transform;
+  animation:aurora-spin 90s linear infinite}
+@keyframes aurora-spin{to{transform:rotate(360deg)}}
+/* Bass-driven soft glow: only changes opacity, never transform (saves a full-image repaint). */
+.glow{position:absolute;left:-10%;right:-10%;top:-16%;bottom:-8%;pointer-events:none;
+  background:radial-gradient(44% 40% at 50% 48%, var(--mv-accent), transparent 72%);
+  filter:blur(40px);opacity:0;will-change:opacity;contain:paint}
+.veil{position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(180deg, var(--mv-surface) 0%, transparent 22%,
+    transparent 74%, var(--mv-surface) 100%)}
+.vignette{position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(72% 62% at 50% 46%, transparent 42%, var(--mv-surface) 100%)}
+
+/* ── Main stage: spectrum ring (Canvas) + track title inside the ring + BPM ─────────────── */
+.stage{position:relative;z-index:1;flex:1 1 auto;min-height:0;display:flex;
+  flex-direction:column;align-items:center;justify-content:center;gap:1.8vh}
+.ring{position:relative;width:min(52vh,48vw);aspect-ratio:1}
+.ring canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+/* Text inside the ring sits in the stable zone of the waveform's "inner circle", so it is not pushed around by the breathing. */
+.caption{position:absolute;inset:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:.4em;text-align:center;
+  padding:0 24%;pointer-events:none}
+.caption-title{font-size:var(--mv-title-size);font-weight:var(--mv-title-weight);
+  color:var(--mv-title-color);line-height:1.28;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.caption-artist{font-size:var(--mv-caption-size);color:var(--mv-muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+
+.tempo{position:relative;display:flex;align-items:baseline;gap:.42em}
+.tempo-num{font-size:var(--mv-number-size);font-weight:600;line-height:1;
+  font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.tempo-unit{font-size:var(--mv-caption-size);color:var(--mv-muted);letter-spacing:.12em}
+
+/* ── Footer: four beat dots + time (progress is now carried by the outer arc, no longer a duplicate progress bar) ── */
+footer{position:relative;z-index:1;flex:none;display:flex;align-items:center;
+  justify-content:space-between;gap:1.3vw;
+  padding-top:1.4vh;border-top:1px solid var(--mv-hairline)}
+.dots{display:flex;gap:.5em;flex:none}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--mv-faint);
+  transition:background-color 200ms linear, transform 200ms linear}
+.dot.on{background:var(--mv-accent)}
+.dot.down.on{transform:scale(1.45)}
+.time{font-family:var(--mv-data-family);font-size:var(--mv-data-size);
+  color:var(--mv-muted);font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.time .sep{color:var(--mv-faint);margin:0 .35em}
+
+/* ── Idle: ring retracts, one line of text in the middle ─────────────── */
+.hint{position:absolute;left:0;right:0;bottom:9%;z-index:2;text-align:center;
+  font-size:var(--mv-caption-size);color:var(--mv-faint);opacity:0;
+  transition:opacity 320ms linear;pointer-events:none}
+.wrap.idle .hint{opacity:1}
+
+/* Only enabled when you want to inspect playback truth: /?debug=1 shows a raw status line in the top-right corner. */
+.debug{position:absolute;right:4vw;top:1.2vh;font-size:10px;color:var(--mv-faint);
+  font-variant-numeric:tabular-nums;display:none;z-index:3}
+.wrap.debug .debug{display:block}
+</style>
+</head>
+<body>
+<div class="wrap idle" id="wrap">
+  <div class="aurora"></div>
+  <div class="glow" id="glow"></div>
+  <div class="veil"></div>
+  <div class="vignette"></div>
+  <div class="debug" id="debug"></div>
+
+  <main class="stage">
+    <div class="ring" id="ringWrap">
+      <canvas id="ring"></canvas>
+      <div class="caption">
+        <div class="caption-title" id="title">等待播放</div>
+        <div class="caption-artist" id="artist"></div>
+      </div>
+    </div>
+    <div class="tempo"><span class="tempo-num" id="bpm">--</span><span class="tempo-unit">BPM</span></div>
+  </main>
+
+  <footer>
+    <div class="dots" id="dots"></div>
+    <div class="time"><span id="pos">0:00</span><span class="sep">/</span><span id="dur">--:--</span></div>
+  </footer>
+
+  <div class="hint" id="hint">待机</div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var DOTS = 4;
+  var BEATS_PER_BAR = 4;
+  var FALLBACK_INTERVAL = 0.44;
+  var RING_MIN = 0.60;      // Base radius of the ring edge (relative to R)
+  var RING_AMP = 0.46;      // Band bulge amplitude
+  var PEAK_KEEP = 0.30;     // Fraction of the raw value blended back after smoothing—preserves peaks, otherwise amplitude is cut by more than half
+  var BREATH = 0.016;       // Overall breathing amplitude (very small: don't steal the show from the spectrum)
+  var BASS_SCALE = 0.10;    // How much the bass expands the whole ring further
+  var ATTACK_MS = 45;       // Local smoothing: rise fast
+  var RELEASE_MS = 190;     // Fall slow
+  var DUST = 22;            // Number of orbiting dust particles (slow revolution, not flashing on the beat)
+
+  var el = {
+    wrap: document.getElementById("wrap"),
+    glow: document.getElementById("glow"),
+    wrapRing: document.getElementById("ringWrap"),
+    canvas: document.getElementById("ring"),
+    bpm: document.getElementById("bpm"),
+    title: document.getElementById("title"),
+    artist: document.getElementById("artist"),
+    dots: document.getElementById("dots"),
+    pos: document.getElementById("pos"),
+    dur: document.getElementById("dur"),
+    hint: document.getElementById("hint"),
+    debug: document.getElementById("debug")
+  };
+  var ctx = el.canvas.getContext("2d");
+
+  var dots = [];
+  for (var d = 0; d < DOTS; d++) {
+    var s = document.createElement("span");
+    s.className = "dot" + (d === 0 ? " down" : "");
+    el.dots.appendChild(s);
+    dots.push(s);
+  }
+
+  // Dust: deterministic initialization (no randomness, same image on reopening the page), each with a different radius/speed/phase.
+  var dust = [];
+  for (var u = 0; u < DUST; u++) {
+    var g = (u + 1) / (DUST + 1);
+    dust.push({
+      a0: g * Math.PI * 2,
+      speed: 0.05 + 0.11 * ((u * 7) % 5) / 5,
+      r0: 0.80 + 0.30 * ((u * 5) % 7) / 7,
+      size: 0.006 + 0.010 * ((u * 3) % 4) / 4,
+      phase: (u * 1.7) % (Math.PI * 2)
+    });
+  }
+
+  var st = { playing: false, state: "idle", beat_in_bar: -1, beat_index: -1,
+             since_beat: 0, beat_interval: 0, position_s: 0, duration_s: 0,
+             bands: [] };
+  var themeVersion = null;
+  var showDebug = location.search.indexOf("debug") >= 0;
+
+  // Phase: advanced by local integration; polling only does gentle alignment (so 15Hz sampling jitter never reaches the screen).
+  var beatsElapsed = 0, phaseAnchored = false, lastFrame = performance.now();
+
+  // Spectrum: target values come from /state (15Hz); locally smoothed per ballistics to 60fps—so the edge moves continuously.
+  var bands = [], bandsTarget = [];
+  var bass = 0, energy = 0;   // Low-frequency / total energy (both smoothed), drives the background and dust
+
+  // Everything used each frame is **cached**: getComputedStyle / clientWidth / classList all
+  // force a style recalculation or layout, and placing them in a 60fps loop is the main source of "jank".
+  var color = { accent: "rgba(120,160,255,.95)", faint: "rgba(255,255,255,.28)" };
+  var view = { w: 0, h: 0 };
+  var lastDotBar = -99, lastGlow = -1, lastTitle = "";
+  // Reused buffers: `new`-ing two 64-element arrays per frame = 3800 small allocations per second, pure GC jitter.
+  var smoothBuf = [], ptsBuf = [];
+
+  function refreshColors() {
+    color.accent = css("--mv-accent") || "rgba(120,160,255,.95)";
+    color.faint = css("--mv-faint") || "rgba(255,255,255,.28)";
+  }
+  function interval() {
+    return st.beat_interval > 0.05 ? st.beat_interval : FALLBACK_INTERVAL;
+  }
+  function mmss(sec) {
+    if (!isFinite(sec) || sec < 0) sec = 0;
+    var m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+  function applyMeta() {
+    var hasTrack = !!(st.title);
+    var title = hasTrack ? st.title : "等待播放";
+    if (title !== lastTitle) {          // Don't write to the DOM if the text hasn't changed
+      lastTitle = title;
+      el.title.textContent = title;
+      el.artist.textContent = st.artist || "";
+    }
+    el.bpm.textContent = st.bpm ? String(st.bpm) : "--";
+    el.pos.textContent = mmss(st.position_s);
+    el.dur.textContent = st.duration_s > 0 ? mmss(st.duration_s) : "--:--";
+
+    el.wrap.classList.toggle("idle", !st.playing);
+    el.hint.textContent = st.playing ? "" : (st.state === "paused" ? "已暂停"
+                          : (hasTrack ? "已停止" : "待机"));
+    if (showDebug) {
+      el.debug.textContent = "state=" + st.state + " pos=" + st.position_s
+        + " beats=" + beatsElapsed.toFixed(2) + " bands=" + st.bands.length
+        + " bass=" + bass.toFixed(2) + " energy=" + energy.toFixed(2);
+    }
+  }
+
+  function applyTheme(snap) {
+    if (!snap) return;
+    var c = snap.colors || {};
+    var style = document.documentElement.style;
+    var map = {
+      "--mv-surface": c.surface_panel,
+      "--mv-text": c.text_primary, "--mv-muted": c.text_secondary,
+      "--mv-faint": c.text_tertiary, "--mv-accent": c.accent,
+      "--mv-hairline": c.hairline
+    };
+    for (var key in map) { if (map[key]) style.setProperty(key, map[key]); }
+    refreshColors();   // Recompute colors once only when the theme changes, not reading them live in the frame
+    var h = snap.headline || {};
+    if (h.family) style.setProperty("--mv-family", h.family);
+    if (h.size) style.setProperty("--mv-title-size", h.size + "px");
+    if (h.weight) style.setProperty("--mv-title-weight", String(h.weight));
+    if (h.color) style.setProperty("--mv-title-color", h.color);
+    if (snap.number && snap.number.size) style.setProperty("--mv-number-size", snap.number.size + "px");
+    if (snap.caption && snap.caption.size) style.setProperty("--mv-caption-size", snap.caption.size + "px");
+    var dt2 = snap.data || {};
+    if (dt2.family) style.setProperty("--mv-data-family", dt2.family);
+    if (dt2.size) style.setProperty("--mv-data-size", dt2.size + "px");
+  }
+
+  function syncBands() {
+    var incoming = Array.isArray(st.bands) ? st.bands : [];
+    if (incoming.length !== bandsTarget.length) {
+      bandsTarget = incoming.slice();
+      bands = bandsTarget.slice();
+      return;
+    }
+    for (var i = 0; i < incoming.length; i++) bandsTarget[i] = +incoming[i] || 0;
+  }
+
+  async function pollState() {
+    try {
+      var r = await fetch("/state", { cache: "no-store" });
+      var data = await r.json();
+      if (!data || data.error) return;   // Provider broken: keep the previous frame
+      st = data;
+      syncBands();
+      var iv = interval();
+      if (st.playing && st.beat_index >= 0) {
+        var serverBeats = st.beat_index + (st.since_beat || 0) / iv;
+        var drift = Math.abs(serverBeats - beatsElapsed);
+        if (!phaseAnchored || drift > 2) beatsElapsed = serverBeats;
+        else beatsElapsed += (serverBeats - beatsElapsed) * 0.12;
+        phaseAnchored = true;
+      } else {
+        phaseAnchored = false;
+      }
+      applyMeta();
+    } catch (e) { /* Network hiccup: wait for the next poll */ }
+  }
+
+  async function pollTheme() {
+    try {
+      var r = await fetch("/theme", { cache: "no-store" });
+      var snap = await r.json();
+      if (snap && !snap.error && snap.version !== themeVersion) {
+        themeVersion = snap.version;
+        applyTheme(snap);
+      }
+    } catch (e) { /* If unavailable, keep using the fallback values */ }
+  }
+
+  function measure() {
+    view.w = el.wrapRing.clientWidth;
+    view.h = el.wrapRing.clientHeight;
+  }
+
+  function resize() {
+    if (view.w <= 0 || view.h <= 0) return;
+    // DPR capped at 2: higher only doubles the stroke pixels, invisible to the eye, yet costs quadruple the fill.
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var size = Math.max(1, Math.round(Math.min(view.w, view.h) * dpr));
+    if (el.canvas.width !== size || el.canvas.height !== size) {
+      el.canvas.width = size;
+      el.canvas.height = size;
+    }
+  }
+
+  function frame(now) {
+    var dt = Math.min(0.25, Math.max(0, (now - lastFrame) / 1000));
+    lastFrame = now;
+    resize();
+
+    if (st.playing && phaseAnchored) beatsElapsed += dt / interval();
+
+    // Spectrum smoothing: rise-fast/fall-slow ballistics → the ring edge "pops" out and slowly retracts, rather than jumping frame by frame.
+    var kA = 1 - Math.exp(-dt * 1000 / ATTACK_MS);
+    var kR = 1 - Math.exp(-dt * 1000 / RELEASE_MS);
+    var n = bands.length;
+    var lowCount = Math.max(1, Math.round(n * 0.18));
+    var sumLow = 0, sumAll = 0;
+    for (var i = 0; i < n; i++) {
+      var target = bandsTarget[i] || 0;
+      bands[i] += (target - bands[i]) * (target > bands[i] ? kA : kR);
+      sumAll += bands[i];
+      if (i < lowCount) sumLow += bands[i];
+    }
+    var live = st.playing && n > 0 ? 1 : 0;
+    // Background/dust drivers each go through another slow smooth (time constant ~600ms): they follow only the music, never flash on the beat.
+    var kSlow = 1 - Math.exp(-dt * 1000 / 600);
+    bass += ((n ? sumLow / lowCount : 0) * live - bass) * kSlow;
+    energy += ((n ? sumAll / n : 0) * live - energy) * kSlow;
+
+    var glowTarget = 0.05 + 0.30 * bass;
+    if (Math.abs(glowTarget - lastGlow) > 0.004) {   // Don't touch the style if the value hasn't changed
+      lastGlow = glowTarget;
+      el.glow.style.opacity = glowTarget.toFixed(3);
+    }
+
+    var accent = color.accent, faint = color.faint;
+    var cx = el.canvas.width / 2, cy = el.canvas.height / 2;
+    // Leave room outside R: the tick ring reaches up to 1.15R, and it must still be within the canvas.
+    var R = Math.min(cx, cy) * 0.82;
+    var t = now / 1000;
+
+    ctx.clearRect(0, 0, el.canvas.width, el.canvas.height);
+
+    // Playback progress arc: a thin arc outside the ring (starting from the top, clockwise), which feels more whole than a linear progress bar.
+    var ratio = st.duration_s > 0
+      ? Math.min(1, Math.max(0, st.position_s / st.duration_s)) : 0;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R * 1.02, 0, Math.PI * 2);
+    ctx.strokeStyle = faint;
+    ctx.globalAlpha = 0.30;
+    ctx.lineWidth = Math.max(1, R * 0.006);
+    ctx.stroke();
+    if (ratio > 0) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, R * 1.02, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = 0.85;
+      ctx.lineWidth = Math.max(1.6, R * 0.012);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Very fine tick ring: rotates 1/16 turn per bar, just to keep the image "alive", not as a tempo indicator.
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate((beatsElapsed / BEATS_PER_BAR) * (Math.PI * 2 / 16));
+    ctx.strokeStyle = faint;
+    ctx.globalAlpha = 0.30;
+    ctx.lineWidth = Math.max(1, R * 0.004);
+    ctx.beginPath();                        // 96 ticks combined into one path: a single stroke, saving 95 calls
+    for (var k = 0; k < 96; k++) {
+      var long = (k % 8 === 0);
+      var r1 = R * 1.09, r2 = R * (long ? 1.15 : 1.12);
+      var a = (Math.PI * 2 * k) / 96;
+      ctx.moveTo(r1 * Math.cos(a), r1 * Math.sin(a));
+      ctx.lineTo(r2 * Math.cos(a), r2 * Math.sin(a));
+    }
+    ctx.stroke();
+    ctx.restore();
+    ctx.globalAlpha = 1;
+
+    // Dust: slow revolution + breathing radius, with opacity following the overall energy (a continuous quantity).
+    ctx.fillStyle = accent;
+    ctx.beginPath();                        // Combine into one path, fill only once
+    for (var q2 = 0; q2 < dust.length; q2++) {
+      var p = dust[q2];
+      var ang = p.a0 + t * p.speed;
+      var rr = R * (p.r0 + 0.03 * Math.sin(t * 0.5 + p.phase));
+      var rad = Math.max(1, R * p.size * (0.7 + 0.6 * energy));
+      var dx = cx + rr * Math.cos(ang), dy = cy + rr * Math.sin(ang);
+      ctx.moveTo(dx + rad, dy);
+      ctx.arc(dx, dy, rad, 0, Math.PI * 2);
+    }
+    ctx.globalAlpha = 0.10 + 0.30 * energy;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    var breath = st.playing && phaseAnchored
+      ? 1 + BREATH * (0.5 + 0.5 * Math.cos(2 * Math.PI * beatsElapsed / BEATS_PER_BAR))
+      : 1;
+
+    if (n >= 8) {
+      // Directional band smoothing (3-tap), then **blend back the raw value to preserve peaks**:
+      // a pure 5-tap binomial kernel cuts an isolated peak by about 2/3, making the amplitude look "small".
+      // Clamp at the edges instead of wrapping, so low frequencies don't bleed to the high-frequency end.
+      if (smoothBuf.length !== n) { smoothBuf = new Array(n); ptsBuf = new Array(n); }
+      var smooth = smoothBuf;
+      for (var i2 = 0; i2 < n; i2++) {
+        var b2 = bands[Math.max(0, i2 - 1)], d2 = bands[Math.min(n - 1, i2 + 1)];
+        var soft = (b2 + 2 * bands[i2] + d2) / 4;
+        smooth[i2] = soft * (1 - PEAK_KEEP) + bands[i2] * PEAK_KEEP;
+      }
+
+      var pts = ptsBuf;
+      for (var j = 0; j < n; j++) {
+        // Low frequencies (band 0) are on the left, going counterclockwise upward; the whole ring expands slightly with the bass.
+        var theta = Math.PI + (Math.PI * 2 * j) / n;
+        var r = R * RING_MIN * breath * (1 + BASS_SCALE * bass + RING_AMP * smooth[j]);
+        pts[j] = [cx + r * Math.cos(theta), cy + r * Math.sin(theta)];
+      }
+      var path = new Path2D();
+      var mid0 = [(pts[0][0] + pts[n - 1][0]) / 2, (pts[0][1] + pts[n - 1][1]) / 2];
+      path.moveTo(mid0[0], mid0[1]);
+      for (var m = 0; m < n; m++) {
+        var cur = pts[m], nxt = pts[(m + 1) % n];
+        path.quadraticCurveTo(cur[0], cur[1], (cur[0] + nxt[0]) / 2, (cur[1] + nxt[1]) / 2);
+      }
+      path.closePath();
+
+      // Outer glow: stroke the same path once with a thick, low-opacity pen (cheaper than shadowBlur, and softer).
+      ctx.strokeStyle = accent;
+      ctx.lineJoin = "round";
+      ctx.globalAlpha = 0.05 + 0.12 * bass;
+      ctx.lineWidth = Math.max(5, R * 0.055);
+      ctx.stroke(path);
+
+      // Inner core: very faint at the center with a thicker soft ring at the edge—reads as "glowing water surface" rather than a blue pie.
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.05;
+      ctx.fill(path);
+      ctx.globalAlpha = 0.10;
+      ctx.lineWidth = Math.max(4, R * 0.030);
+      ctx.stroke(path);
+
+      ctx.globalAlpha = 0.85;
+      ctx.lineWidth = Math.max(1.2, R * 0.008);
+      ctx.stroke(path);
+      ctx.globalAlpha = 1;
+    }
+
+    // Beat dots: don't touch the class if the value hasn't changed (classList writes invalidate styles)
+    var bar = st.playing ? st.beat_in_bar : -1;
+    if (bar !== lastDotBar) {
+      for (var q = 0; q < DOTS; q++) dots[q].classList.toggle("on", bar >= q);
+      lastDotBar = bar;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  el.wrap.classList.toggle("debug", showDebug);
+  refreshColors();
+  measure();
+  if (window.ResizeObserver) new ResizeObserver(measure).observe(el.wrapRing);
+  else window.addEventListener("resize", measure);
+  pollState();
+  pollTheme();
+  setInterval(pollState, 66);    // 15Hz poll spectrum + phase; smoothing is done locally
+  setInterval(pollTheme, 3000);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

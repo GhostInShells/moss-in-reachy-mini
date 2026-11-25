@@ -1,0 +1,26 @@
+# ReachyMini vision pipeline configuration (VisionSettings)
+# No MOSS host restart needed after changes; takes effect when the app restarts
+
+# Whether to enable the vision pipeline. When disabled, the Perceiver/HeadTracker/Vision components are skipped
+enabled: true
+
+# Who computes face tracking (all node-owned modes pause for body actions):
+#   auto      use external detection when reachable, otherwise local SDK YuNet face boxes
+#   local     offline anonymous face boxes; no identity/gesture recognition
+#   external  require vision_infer; supports identity when supplied by that service
+#   off       no face tracking
+# Default idle behavior: auto-select a visible face; pause, neutralize, act, then resume.
+head_tracking: auto
+
+# Camera frame capture rate (Hz); higher is more real-time, controls the refresh rate of _latest.image
+capture_fps: 30.0
+
+# Vision detection rate (Hz); lower saves compute, controls how often vision_infer is called over HTTP
+detect_fps: 5.0
+
+# vision_infer HTTP endpoint
+endpoint: "http://127.0.0.1:19876"
+
+# MJPEG vision stream port (robot-view frames, kept on together with the vision pipeline;
+# open http://<IP>:<port>/ in a browser to view the annotated frames; reachy_mini registers directly into the shared index as video-stream://webcam/reachymini)
+stream_port: 8088

@@ -1,0 +1,10 @@
+name: Feature request
+description: Suggest an improvement and its use case.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use case and proposed behavior
+      description: What should a user be able to do? Mention hardware or external services required.
+    validations:
+      required: true

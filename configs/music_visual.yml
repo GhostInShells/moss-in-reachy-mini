@@ -1,0 +1,15 @@
+# ReachyMini music visualizer display configuration (MusicVisualSettings)
+# No MOSS host restart needed after changes; takes effect when the app restarts
+
+# Whether to start the visualizer HTTP service.
+# The page is a passive display surface: it only reads playback state (track name/BPM/play position) and accepts no commands,
+# and is opened by the webview (the page with name=music in configs/pages.yml).
+enabled: true
+
+# Listen address. When reachy_mini and the webview run on the same machine, either 127.0.0.1 or 0.0.0.0 works;
+# for split deployment (reachy_mini on the board), change it to however the board is reachable on the LAN.
+host: "0.0.0.0"
+
+# Visualizer display port (avoid vision's 8088).
+# Changing this requires updating the music entry url in the webview's configs/pages.yml as well.
+port: 8090

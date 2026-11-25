@@ -1,0 +1,211 @@
+# dump from `ghoshell_moss.host.listener.etiquette:EtiquetteConfig`
+etiquettes:
+- name: once
+  description: one utterance — commit on the first clause
+  onset:
+    emit: false
+    interrupt: true
+    priority: 2
+  stop:
+    silence: 0.0
+    keywords: []
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: notify
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: always
+  description: interruptible turn-taking — commit after 1.5s of quiet; never idle
+    out (常开麦：空房间也不退化)
+  onset:
+    emit: true
+    interrupt: true
+    priority: 2
+  stop:
+    silence: 1.5
+    keywords: []
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: notify
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 0.0
+- name: aside
+  description: listen without interrupting — annotate, never take over
+  onset:
+    emit: true
+    interrupt: false
+    priority: 1
+  stop:
+    silence: 1.5
+    keywords: []
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: aside
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: notify
+  description: keep working — answer only when idle
+  onset:
+    emit: true
+    interrupt: false
+    priority: 0
+  stop:
+    silence: 2.0
+    keywords: []
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: notify
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: scribe
+  description: long dictation — keep working, take the next turn
+  onset:
+    emit: true
+    interrupt: false
+    priority: 0
+  stop:
+    silence: 2.5
+    keywords: []
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: next
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: observer
+  description: transcribe only — never signal, keep recent heard text
+  onset:
+    emit: false
+    interrupt: true
+    priority: 2
+  stop:
+    silence: 2.0
+    keywords: []
+  deliver:
+    emit: false
+    history: 16
+    interrupt: false
+    priority: 0
+    mode: notify
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: keyword_end
+  description: walkie-talkie — commit only on an explicit end keyword
+  onset:
+    emit: true
+    interrupt: true
+    priority: 2
+  stop:
+    silence: 30.0
+    keywords:
+    - over
+    - 完毕
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: notify
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: scored
+  description: classifier-decided endpoint over a silence fallback
+  onset:
+    emit: true
+    interrupt: true
+    priority: 2
+  stop:
+    silence: 3.0
+    keywords: []
+    classifier:
+      instruction: |-
+        Rate how complete the speaker's thought is, from one utterance of a live speech transcript, as a single integer 0-9.
+        0-3 = clearly unfinished — cut mid-phrase, ends on a trailing conjunction or an open condition (because…, if…, 如果…, 因为…), or is only fillers.
+        4-6 = uncertain — could honestly stop here or continue.
+        7-9 = clearly finished — a complete statement, an answerable question, a greeting, or a closed short answer (yes / no / okay).
+        Judge by meaning: ASR renders homophones and near-sounds (谐音); never trust surface spelling. If <context> declares an explicit end signal, hearing it is strong evidence of completion. Output ONLY the digit, no punctuation, no prose.
+      context: ''
+      threshold: 7
+      delay: 0.3
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: notify
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: murmur
+  description: keep working — commit each clause, annotate without interrupting
+  onset:
+    emit: true
+    interrupt: false
+    priority: 1
+  stop:
+    silence: 0.0
+    keywords: []
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: aside
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 300.0
+- name: knock
+  description: idle gate — detect sound, knock, let the model decide whether to re-engage
+  onset:
+    emit: true
+    interrupt: true
+    priority: 2
+  stop:
+    silence: 1.5
+    keywords: []
+    detect:
+      enabled: true
+      threshold_db: -50.0
+      priority: 1
+      cooldown: 10.0
+  deliver:
+    emit: true
+    history: 8
+    interrupt: false
+    priority: 0
+    mode: notify
+    barge_in_while_speaking: false
+    per_clause: false
+    barge_in_boost: 2
+  idle_timeout: 0.0
+default: always

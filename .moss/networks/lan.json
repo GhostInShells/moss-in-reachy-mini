@@ -1,0 +1,15 @@
+{
+  "name": "lan",
+  "description": "LAN communication — host listens on all interfaces + multicast discovery",
+  "driver": "zenoh",
+  "scope": "lan",
+  "config": {
+    "host": {
+      "listen": "tcp/0.0.0.0:20380",
+      "multicast": true
+    },
+    "worker": {
+      "connect": "tcp/127.0.0.1:20380"
+    }
+  }
+}

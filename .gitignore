@@ -1,0 +1,71 @@
+*.log
+venv/
+.venv/
+.idea
+# Local credentials; only sanitized examples belong in Git.
+.env
+.env.*
+!.env.example
+!.env.*.example
+.envrc
+credentials.json
+credentials.*.json
+secrets.json
+secrets.*.json
+*.pem
+*.key
+*.p12
+*.pfx
+.credentials/
+.secrets/
+.pytest_cache/
+.DS_Store
+
+# Local IDE/share outputs
+.trae/
+.trae-html-share-packages/
+
+# Per-machine integration settings and generated media indexes
+.moss/networks/lynn.json
+.moss/networks/*.local.json
+.moss/assets/streams/
+.moss/project_id
+.moss/**/runtime/
+.node_id
+
+# ── b1 node contract: mirror of upstream `stubs/node/.gitignore` ──
+# .installed: local install-completion marker. Each machine installs on its own —
+# committing it would leak one machine's install state into others.
+.installed
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# runtime artifacts (ledger, logs): keep the dir, ignore the contents
+# Node identity and install markers are per-machine and remain ignored.
+runtime/*
+!runtime/.gitignore
+
+# Build and local audit/export artifacts
+build/
+dist/
+*.egg-info/
+.ruff_cache/
+.coverage
+htmlcov/
+.local-private/
+
+# Ghost-generated memories are local, not distributable scaffolding.
+# Already tracked memories still require a clean public export (see docs/RELEASING.md).
+.moss/ghosts/*/journal/Y*/
+.moss/ghosts/*/people/*/
+.moss/ghosts/*/.dsh/
+
+# Internal development records and obsolete handoff artifacts stay local.
+.ai_partners/
+PROMPT_*.md
+architecture-overview.html
+PUBLIC_SOURCE_MANIFEST.json
+# Third-party motions belong in the external Hugging Face cache, never in Git.
+configs/reachy_mini_emotions/
