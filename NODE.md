@@ -1,5 +1,6 @@
 ---
 name: bodies_reachy_mini
+title: "Reachy Mini"
 description: "ReachyMini body node: speak (say), onboard mic capture and streaming, visual tracking, head motion, dance, music playback, video recording"
 category: bodies
 singleton: true

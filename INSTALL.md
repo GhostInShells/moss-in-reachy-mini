@@ -1,5 +1,15 @@
 # Installation
 
+## Get the code
+
+```bash
+git clone https://github.com/GhostInShells/moss-in-reachy-mini.git
+cd moss-in-reachy-mini
+git checkout v0.1.0
+```
+
+Everything below runs from that directory.
+
 ## Emotion motion data and optional audio
 
 Emotion recordings are not stored in this repository. `configs/emotions.lock.json`
