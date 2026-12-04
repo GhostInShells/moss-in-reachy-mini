@@ -5,7 +5,7 @@
 ```bash
 git clone https://github.com/GhostInShells/moss-in-reachy-mini.git
 cd moss-in-reachy-mini
-git checkout v0.1.0
+git checkout v0.1.1
 ```
 
 Everything below runs from that directory.
